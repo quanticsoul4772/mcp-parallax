@@ -814,7 +814,10 @@ pub async fn run_turn(
     // is logged (inside and here) and the turn's result is still returned.
     if drift_due {
         if let Err(error) = turn_review_drift(deps).await {
-            tracing::warn!(%error, "turn-review drift check failed; the turn's result stands");
+            tracing::warn!(
+                %error,
+                "turn-review drift check could not complete (storage error); the turn's result stands"
+            );
         }
     }
     Ok((
