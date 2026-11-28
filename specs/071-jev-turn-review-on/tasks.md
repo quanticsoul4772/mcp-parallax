@@ -34,6 +34,7 @@ Every code task is test first: the test is written, run and seen to fail before 
 - [ ] T013 Full gate: `cargo fmt --all -- --check && cargo clippy -j 2 --all-features --all-targets -- -D warnings && cargo test -j 2 --all-features --tests`
 - [ ] T014 Independent review (fresh subagent, brief shown first); each finding asked
 - [ ] T015 Commit, count-only check, push, PR (text shown first)
+- [x] T015a Owner setup: PARALLAX_JEV_MODE_TURN_REVIEW removed from the Parallax entry (backup first, only that key)
 - [ ] T016 After merge, rebuild and restart: live check SC-001 (quickstart.md)
 - [ ] T016a One week after the site goes on: the manual early check (quickstart step 4)
 
