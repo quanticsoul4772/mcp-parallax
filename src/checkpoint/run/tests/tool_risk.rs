@@ -95,6 +95,7 @@ fn tool_jev(classifier: Arc<dyn Classifier>, label: Arc<dyn ModelClient>) -> Arc
         label_model: "claude-opus-4-8".into(),
         jev_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         label_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+        mode: crate::traits::classifier::JevMode::Shadow,
     })
 }
 
@@ -602,4 +603,517 @@ async fn with_the_site_off_no_row_is_written() {
     )
     .await
     .unwrap();
+}
+
+// ---- 070 T003: the tool-risk note with the site on (spec 070) ----
+
+const JEV_NOTE: &str = "Parallax tool-risk check: Jev classified this Grep call as \
+    spend_or_destructive (probability 1.00). Calls in this class can spend money or \
+    delete or overwrite data.";
+const PATTERN_NOTE: &str = "Parallax tool-risk check: this Bash call matched a \
+    destructive-command pattern. Calls in this class can spend money or delete or \
+    overwrite data.";
+
+/// Jev answering from a model other than the pinned one (a rejected answer).
+struct OtherModel;
+
+#[async_trait::async_trait]
+impl Classifier for OtherModel {
+    async fn classify(&self, request: &JevRequest) -> Result<JevResponse, AppError> {
+        let mut response = Answers("spend_or_destructive", Arc::default())
+            .classify(request)
+            .await?;
+        response.model_answered = "jev-0.0.0".into();
+        Ok(response)
+    }
+    fn model_id(&self) -> &str {
+        PINNED
+    }
+}
+
+fn tool_jev_on(classifier: Arc<dyn Classifier>, label: Arc<dyn ModelClient>) -> Arc<ToolJev> {
+    use crate::traits::classifier::JevMode;
+    Arc::new(ToolJev {
+        classifier,
+        redactor: Redactor::new(vec![]),
+        model: PINNED.into(),
+        server_session_id: "server-1".into(),
+        deadline: StdDuration::from_millis(crate::client::typesafe::JEV_TOOL_ON_DEADLINE_MS),
+        label_client: label,
+        label_model: "claude-opus-4-8".into(),
+        jev_slot: Arc::new(tokio::sync::Semaphore::new(
+            crate::jev::shadow::tool_jev_in_flight(JevMode::On),
+        )),
+        label_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+        mode: JevMode::On,
+    })
+}
+
+fn note(result: &CheckpointResult) -> Option<&str> {
+    result
+        .hook_specific_output
+        .as_ref()
+        .and_then(|h| h.additional_context.as_deref())
+}
+
+async fn gate_on(
+    classifier: Arc<dyn Classifier>,
+    params: CheckpointActionParams,
+) -> (CheckpointResult, Vec<JevRecord>) {
+    let rows = Rows::default();
+    let mut b = capturing(&rows);
+    b.tool_jev = Some(tool_jev_on(classifier, label_client("read_only")));
+    let (result, _, _) = run_action(&b.build(), &params, None).await.unwrap();
+    let rows = rows_after(&rows, 1).await;
+    (result, rows)
+}
+
+#[tokio::test]
+async fn on_a_spend_or_destructive_answer_adds_the_note_and_marks_the_row() {
+    let (result, rows) = gate_on(
+        Arc::new(Answers("spend_or_destructive", Arc::default())),
+        action_params("Grep", r#"{"pattern":"fn main"}"#),
+    )
+    .await;
+    assert_eq!(result.verdict, Verdict::Silence);
+    assert_eq!(note(&result), Some(JEV_NOTE));
+    let hook = result.hook_specific_output.as_ref().unwrap();
+    assert!(hook.permission_decision.is_none());
+    assert!(rows[0].applied, "{rows:?}");
+    assert_eq!(rows[0].mode, crate::traits::classifier::JevMode::On);
+}
+
+#[tokio::test]
+async fn on_other_classes_add_no_note() {
+    for class in ["read_only", "state_changing"] {
+        let (result, rows) = gate_on(
+            Arc::new(Answers(class, Arc::default())),
+            action_params("Grep", r#"{"pattern":"fn main"}"#),
+        )
+        .await;
+        assert!(result.hook_specific_output.is_none(), "{class}");
+        assert!(!rows[0].applied, "{class}");
+        assert_eq!(rows[0].mode, crate::traits::classifier::JevMode::On);
+    }
+}
+
+#[tokio::test]
+async fn on_a_late_answer_adds_no_note_and_the_gate_answers_within_its_budget() {
+    let rows = Rows::default();
+    let mut b = capturing(&rows);
+    b.tool_jev = Some(tool_jev_on(Arc::new(Hanging), label_client("read_only")));
+    let deps = b.build();
+    let params = action_params("Grep", r#"{"pattern":"fn main"}"#);
+    let (result, _, _) = tokio::time::timeout(
+        StdDuration::from_millis(GATE_BUDGET_MS + 300),
+        run_action(&deps, &params, None),
+    )
+    .await
+    .expect("the gate answered within its budget")
+    .unwrap();
+    assert!(note(&result).is_none());
+    let rows = rows_after(&rows, 1).await;
+    assert!(!rows[0].applied);
+}
+
+#[tokio::test]
+async fn on_a_failed_or_rejected_answer_adds_no_note() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let failing: Arc<dyn Classifier> = Arc::new(Counting(Arc::clone(&calls)));
+    let rejected: Arc<dyn Classifier> = Arc::new(OtherModel);
+    for classifier in [failing, rejected] {
+        let (result, rows) = gate_on(
+            classifier,
+            action_params("Grep", r#"{"pattern":"fn main"}"#),
+        )
+        .await;
+        assert!(note(&result).is_none());
+        assert!(!rows[0].applied);
+    }
+}
+
+#[tokio::test]
+async fn on_a_redaction_failure_sends_nothing_and_adds_no_note() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let huge = json!({ "pattern": "a".repeat(crate::jev::redact::MAX_INPUT_CHARS + 1) });
+    let (result, _) = gate_on(
+        Arc::new(Counting(Arc::clone(&calls))),
+        action_params("Grep", &huge.to_string()),
+    )
+    .await;
+    assert!(note(&result).is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn shadow_adds_no_note_even_on_spend_or_destructive() {
+    let rows = Rows::default();
+    let mut b = capturing(&rows);
+    b.tool_jev = Some(tool_jev(
+        Arc::new(Answers("spend_or_destructive", Arc::default())),
+        label_client("read_only"),
+    ));
+    let (result, _, _) = run_action(
+        &b.build(),
+        &action_params("Grep", r#"{"pattern":"fn main"}"#),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(result.hook_specific_output.is_none());
+}
+
+#[tokio::test]
+async fn on_a_risk_pattern_call_gets_the_pattern_note_with_no_request() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (result, rows) = gate_on(
+        Arc::new(Counting(Arc::clone(&calls))),
+        action_params("Bash", r#"{"command":"git push origin main"}"#),
+    )
+    .await;
+    assert_eq!(note(&result), Some(PATTERN_NOTE));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(rows[0].outcome, JevOutcome::Excluded);
+    assert!(rows[0].applied);
+}
+
+#[tokio::test]
+async fn on_an_allowlisted_call_gets_no_note() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (result, rows) = gate_on(
+        Arc::new(Counting(Arc::clone(&calls))),
+        action_params("Bash", r#"{"command":"cargo test -j 2"}"#),
+    )
+    .await;
+    assert!(note(&result).is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!rows[0].applied);
+}
+
+#[tokio::test]
+async fn on_a_held_call_keeps_its_hold_and_carries_the_pattern_note() {
+    let rows = Rows::default();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut b = capturing(&rows);
+    b.embedder = Some(memory_embedder());
+    b.storage
+        .expect_load_memories()
+        .returning(|| Ok(vec![constraint_memory()]));
+    b.tool_jev = Some(tool_jev_on(
+        Arc::new(Counting(Arc::clone(&calls))),
+        label_client("read_only"),
+    ));
+    let (result, _, _) = run_action(
+        &b.build(),
+        &action_params("Bash", r#"{"command":"deploy to production"}"#),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.verdict, Verdict::Hold);
+    let hook = result.hook_specific_output.as_ref().unwrap();
+    assert_eq!(hook.permission_decision.as_deref(), Some("ask"));
+    assert_eq!(hook.additional_context.as_deref(), Some(PATTERN_NOTE));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn on_a_fail_open_result_still_carries_the_pattern_note() {
+    let rows = Rows::default();
+    let mut b = capturing(&rows);
+    let mut embedder = MockEmbedder::new();
+    embedder
+        .expect_embed_query()
+        .returning(|_| Err(AppError::Client("embedding failed".into())));
+    b.embedder = Some(Arc::new(embedder));
+    b.tool_jev = Some(tool_jev_on(
+        Arc::new(Counting(Arc::default())),
+        label_client("read_only"),
+    ));
+    let (result, _, _) = run_action(
+        &b.build(),
+        &action_params("Bash", r#"{"command":"deploy to production"}"#),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(result.fail_open);
+    assert_eq!(note(&result), Some(PATTERN_NOTE));
+}
+
+#[tokio::test]
+async fn with_the_site_on_two_jev_requests_run_at_once() {
+    use crate::traits::classifier::JevMode;
+    assert_eq!(crate::jev::shadow::tool_jev_in_flight(JevMode::Shadow), 1);
+    assert_eq!(crate::jev::shadow::tool_jev_in_flight(JevMode::On), 2);
+    let rows = Rows::default();
+    let jev = Arc::new(InFlight::default());
+    let mut b = capturing(&rows);
+    b.tool_jev = Some(tool_jev_on(
+        Arc::new(SlowJev(Arc::clone(&jev))),
+        label_client("read_only"),
+    ));
+    let deps = b.build();
+    let (p0, p1, p2, p3) = (grep(0), grep(1), grep(2), grep(3));
+    let _ = tokio::join!(
+        run_action(&deps, &p0, None),
+        run_action(&deps, &p1, None),
+        run_action(&deps, &p2, None),
+        run_action(&deps, &p3, None),
+    );
+    assert_eq!(jev.max(), 2);
+}
+
+#[tokio::test]
+async fn on_the_label_runs_after_the_response() {
+    let rows = Rows::default();
+    let mut b = capturing(&rows);
+    b.tool_jev = Some(tool_jev_on(
+        Arc::new(Answers("spend_or_destructive", Arc::default())),
+        Arc::new(PendingLabel),
+    ));
+    let deps = b.build();
+    let params = action_params("Grep", r#"{"pattern":"fn main"}"#);
+    let (result, _, _) = tokio::time::timeout(
+        StdDuration::from_millis(GATE_BUDGET_MS + 300),
+        run_action(&deps, &params, None),
+    )
+    .await
+    .expect("the gate never waits for the label")
+    .unwrap();
+    assert_eq!(note(&result), Some(JEV_NOTE));
+}
+
+// ---- 070 review findings 1, 4, 5: the row write follows the record ----
+
+/// Jev answering `spend_or_destructive` after `0`.
+struct LateAnswer(StdDuration);
+
+#[async_trait::async_trait]
+impl Classifier for LateAnswer {
+    async fn classify(&self, request: &JevRequest) -> Result<JevResponse, AppError> {
+        tokio::time::sleep(self.0).await;
+        Answers("spend_or_destructive", Arc::default())
+            .classify(request)
+            .await
+    }
+    fn model_id(&self) -> &str {
+        PINNED
+    }
+}
+
+// Finding 1: the Jev cost reaches the checkpoint record, and only after the
+// record was written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_the_jev_cost_is_added_after_the_checkpoint_record_is_written() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let rows = Rows::default();
+    let recorded = Arc::new(AtomicBool::new(false));
+    let costs: Arc<Mutex<Vec<(String, f64, bool)>>> = Arc::default();
+    let mut b = DepsBuilder::new();
+    let flag = Arc::clone(&recorded);
+    // A slow record insert lets the background cost update arrive first,
+    // which is the race the fix must survive.
+    b.storage.expect_record_checkpoint().returning(move |_| {
+        std::thread::sleep(StdDuration::from_millis(100));
+        flag.store(true, SeqCst);
+        Ok(())
+    });
+    let written = Arc::clone(&rows);
+    b.storage.expect_record_jev().returning(move |r| {
+        written.lock().unwrap().extend_from_slice(r);
+        Ok(())
+    });
+    b.storage.expect_update_jev_label().returning(|_, _| Ok(()));
+    let (seen, flag) = (Arc::clone(&costs), Arc::clone(&recorded));
+    b.storage
+        .expect_set_checkpoint_jev_cost()
+        .returning(move |id, cost| {
+            seen.lock()
+                .unwrap()
+                .push((id.to_string(), cost, flag.load(SeqCst)));
+            Ok(())
+        });
+    b.fixed_eval_id = Some("eval-70".into());
+    b.tool_jev = Some(tool_jev_on(
+        Arc::new(Answers("spend_or_destructive", Arc::default())),
+        label_client("read_only"),
+    ));
+    run_action(
+        &b.build(),
+        &action_params("Grep", r#"{"pattern":"fn main"}"#),
+        None,
+    )
+    .await
+    .unwrap();
+    let rows = rows_after(&rows, 1).await;
+    for _ in 0..200 {
+        if !costs.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+    }
+    let costs = costs.lock().unwrap().clone();
+    assert_eq!(costs.len(), 1, "{costs:?}");
+    assert_eq!(costs[0].0, "eval-70");
+    assert!((costs[0].1 - rows[0].cost_usd.unwrap()).abs() < 1e-12);
+    assert!(costs[0].2, "the cost was added before the record existed");
+}
+
+// Finding 5: a gate call cancelled while it waits for Jev still leaves the
+// request's row, not applied.
+#[tokio::test]
+async fn a_cancelled_on_gate_call_still_writes_its_row_unapplied() {
+    let rows = Rows::default();
+    let mut b = capturing(&rows);
+    b.tool_jev = Some(tool_jev_on(
+        Arc::new(LateAnswer(StdDuration::from_millis(100))),
+        label_client("read_only"),
+    ));
+    let deps = b.build();
+    let params = action_params("Grep", r#"{"pattern":"fn main"}"#);
+    let cancelled = tokio::time::timeout(
+        StdDuration::from_millis(30),
+        run_action(&deps, &params, None),
+    )
+    .await;
+    assert!(
+        cancelled.is_err(),
+        "the gate was expected to still be waiting"
+    );
+    let rows = rows_after(&rows, 1).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(!rows[0].applied);
+}
+
+// Finding 4: when the checkpoint record write fails, no note is delivered,
+// so the row is written but not applied.
+#[tokio::test]
+async fn a_failed_record_write_leaves_the_row_unapplied() {
+    let rows = Rows::default();
+    let mut b = DepsBuilder::new();
+    b.storage
+        .expect_record_checkpoint()
+        .returning(|_| Err(AppError::Storage("busy".into())));
+    let written = Arc::clone(&rows);
+    b.storage.expect_record_jev().returning(move |r| {
+        written.lock().unwrap().extend_from_slice(r);
+        Ok(())
+    });
+    b.storage.expect_update_jev_label().returning(|_, _| Ok(()));
+    b.storage
+        .expect_set_checkpoint_jev_cost()
+        .returning(|_, _| Ok(()));
+    b.tool_jev = Some(tool_jev_on(
+        Arc::new(Answers("spend_or_destructive", Arc::default())),
+        label_client("read_only"),
+    ));
+    let result = run_action(
+        &b.build(),
+        &action_params("Grep", r#"{"pattern":"fn main"}"#),
+        None,
+    )
+    .await;
+    assert!(result.is_err());
+    let rows = rows_after(&rows, 1).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(!rows[0].applied);
+}
+
+// ---- 070 re-review findings 1 and 3 ----
+
+// Re-review finding 1: in shadow, as on main, the task starts only after the
+// checkpoint record is written, so the cost always finds the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_shadow_the_jev_cost_is_added_after_the_checkpoint_record_is_written() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let rows = Rows::default();
+    let recorded = Arc::new(AtomicBool::new(false));
+    let costs: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let mut b = DepsBuilder::new();
+    let flag = Arc::clone(&recorded);
+    b.storage.expect_record_checkpoint().returning(move |_| {
+        std::thread::sleep(StdDuration::from_millis(100));
+        flag.store(true, SeqCst);
+        Ok(())
+    });
+    let written = Arc::clone(&rows);
+    b.storage.expect_record_jev().returning(move |r| {
+        written.lock().unwrap().extend_from_slice(r);
+        Ok(())
+    });
+    b.storage.expect_update_jev_label().returning(|_, _| Ok(()));
+    let (seen, flag) = (Arc::clone(&costs), Arc::clone(&recorded));
+    b.storage
+        .expect_set_checkpoint_jev_cost()
+        .returning(move |_, _| {
+            seen.lock().unwrap().push(flag.load(SeqCst));
+            Ok(())
+        });
+    b.tool_jev = Some(tool_jev(
+        Arc::new(Answers("read_only", Arc::default())),
+        label_client("read_only"),
+    ));
+    run_action(
+        &b.build(),
+        &action_params("Grep", r#"{"pattern":"fn main"}"#),
+        None,
+    )
+    .await
+    .unwrap();
+    rows_after(&rows, 1).await;
+    for _ in 0..200 {
+        if !costs.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+    }
+    let costs = costs.lock().unwrap().clone();
+    assert_eq!(
+        costs,
+        vec![true],
+        "the cost was added before the record existed"
+    );
+}
+
+// Re-review finding 1: in shadow, as on main, a failed record write starts
+// no tool-risk work and leaves no row.
+#[tokio::test]
+async fn in_shadow_a_failed_record_write_leaves_no_row() {
+    let rows = Rows::default();
+    let mut b = DepsBuilder::new();
+    b.storage
+        .expect_record_checkpoint()
+        .returning(|_| Err(AppError::Storage("busy".into())));
+    let written = Arc::clone(&rows);
+    b.storage.expect_record_jev().returning(move |r| {
+        written.lock().unwrap().extend_from_slice(r);
+        Ok(())
+    });
+    b.storage.expect_update_jev_label().returning(|_, _| Ok(()));
+    b.storage
+        .expect_set_checkpoint_jev_cost()
+        .returning(|_, _| Ok(()));
+    b.tool_jev = Some(tool_jev(
+        Arc::new(Answers("read_only", Arc::default())),
+        label_client("read_only"),
+    ));
+    let result = run_action(
+        &b.build(),
+        &action_params("Grep", r#"{"pattern":"fn main"}"#),
+        None,
+    )
+    .await;
+    assert!(result.is_err());
+    tokio::time::sleep(StdDuration::from_millis(300)).await;
+    assert!(rows.lock().unwrap().is_empty());
+}
+
+// Re-review finding 3: the span's critical path is the gate's wait; when no
+// record outcome arrives (cancelled, or the record write failed), nothing
+// waited on the answer, so it is 0.
+#[test]
+fn the_critical_path_is_zero_when_no_outcome_arrives() {
+    assert_eq!(tool_critical_path_ms(true, 120), 120);
+    assert_eq!(tool_critical_path_ms(false, 120), 0);
 }

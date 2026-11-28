@@ -318,6 +318,7 @@ async fn main() {
             label_slot: Arc::new(tokio::sync::Semaphore::new(
                 mcp_parallax::jev::shadow::LABEL_IN_FLIGHT,
             )),
+            mode: mcp_parallax::traits::classifier::JevMode::Shadow,
         })),
         signals_jev: None,
     };

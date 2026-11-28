@@ -13,6 +13,14 @@ arc.
 
 ### Added
 
+* **Jev's tool-risk answer acts** (070) — with `PARALLAX_JEV_MODE_TOOL_RISK=on`, now
+  the default with `TYPESAFE_API_KEY`, the PreToolUse gate waits up to 400 ms (typically 94–159 ms, on every matched call) for
+  Jev's class and, when it is `spend_or_destructive` or the call matched a risk
+  pattern, adds a factual note to Claude's context next to the call's result
+  (`hookSpecificOutput.additionalContext`). The call is never blocked; a late or
+  failed answer adds nothing. Up to 2 tool-risk requests run at once when on. The
+  tool-risk span reports the gate's wait and a new `parallax.jev.applied`.
+
 * **Turn signals asked of Jev** (068) — with `PARALLAX_JEV_MODE_TURN_SIGNALS=shadow`
   (off by default; needs `TYPESAFE_API_KEY`), each non-continuation turn end asks
   Jev two yes/no questions, `pushback_reversal` and `unverified_fact`, one request

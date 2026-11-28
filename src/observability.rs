@@ -762,34 +762,40 @@ pub fn emit_checkpoint(
 
 /// Mirror one tool-risk row (067) as a span at the same exit point as its write.
 ///
-/// The row is written off the gate's response path, after the checkpoint
-/// record, so it is its own span with no caller trace; the critical path is
-/// zero by design.
-pub fn emit_tool_risk(row: &crate::storage::jev::JevRecord) {
-    emit_off_path_row(row, "parallax.jev.tool_risk");
+/// The row is written off the gate's response path, so it is its own span
+/// with no caller trace. With the site on (070), `critical_path_ms` is the
+/// time the gate waited for Jev; in shadow it is zero.
+pub fn emit_tool_risk(row: &crate::storage::jev::JevRecord, critical_path_ms: u64) {
+    emit_off_path_row(row, "parallax.jev.tool_risk", critical_path_ms, true);
 }
 
 /// Mirror one turn-signal row (068 plan D7a) as its own span when it is
 /// written, off the Stop hook's response path; the critical path is zero.
 pub fn emit_turn_signals(row: &crate::storage::jev::JevRecord) {
-    emit_off_path_row(row, "parallax.jev.turn_signals");
+    emit_off_path_row(row, "parallax.jev.turn_signals", 0, false);
 }
 
 /// One Jev row written off a hook's response path, as a span named `name`
-/// with no caller trace.
-fn emit_off_path_row(row: &crate::storage::jev::JevRecord, name: &'static str) {
+/// with no caller trace. The mode is the row's; `critical_path_ms` is the
+/// time the hook waited for Jev (070: the tool-risk gate when on, else 0);
+/// `with_applied` adds `parallax.jev.applied` (070 FR-013).
+fn emit_off_path_row(
+    row: &crate::storage::jev::JevRecord,
+    name: &'static str,
+    critical_path_ms: u64,
+    with_applied: bool,
+) {
     if !ENABLED.load(Ordering::Acquire) {
         return;
     }
     let Some(handles) = HANDLES.get() else {
         return;
     };
-    let summary = JevSpanSummary::from_rows(
-        std::slice::from_ref(row),
-        0,
-        crate::traits::classifier::JevMode::Shadow,
-    );
+    let summary = JevSpanSummary::from_rows(std::slice::from_ref(row), critical_path_ms, row.mode);
     let mut attributes = summary.attributes(true);
+    if with_applied {
+        attributes.push(KeyValue::new("parallax.jev.applied", row.applied));
+    }
     attributes.push(KeyValue::new(
         "parallax.session_id",
         row.harness_session_id.clone().unwrap_or_default(),
@@ -1849,7 +1855,7 @@ mod tests {
         let mut row = crate::jev::shadow::tests_support::claim_row();
         row.site = crate::traits::classifier::JevSite::ToolRisk;
         row.harness_session_id = Some("tool-risk-span-probe".into());
-        emit_tool_risk(&row);
+        emit_tool_risk(&row, 0);
         guard.tracer_provider.force_flush().unwrap();
 
         let exported = spans.get_finished_spans().unwrap();
@@ -1869,6 +1875,38 @@ mod tests {
             int(attrs, "parallax.jev.critical_path_ms").as_deref(),
             Some("0")
         );
+        assert_eq!(int(attrs, "parallax.jev.applied").as_deref(), Some("false"));
+    }
+
+    // 070 T008 (FR-013): an on row reports its mode, the gate's wait and
+    // whether the note was sent.
+    #[test]
+    fn an_on_tool_risk_row_reports_its_mode_wait_and_applied() {
+        let (spans, _, guard) = test_handles();
+        let mut row = crate::jev::shadow::tests_support::claim_row();
+        row.site = crate::traits::classifier::JevSite::ToolRisk;
+        row.mode = crate::traits::classifier::JevMode::On;
+        row.applied = true;
+        row.harness_session_id = Some("tool-risk-on-probe".into());
+        emit_tool_risk(&row, 120);
+        guard.tracer_provider.force_flush().unwrap();
+
+        let exported = spans.get_finished_spans().unwrap();
+        let span = exported
+            .iter()
+            .find(|s| {
+                s.name == "parallax.jev.tool_risk"
+                    && int(&s.attributes, "parallax.session_id").as_deref()
+                        == Some("tool-risk-on-probe")
+            })
+            .expect("tool-risk span exported");
+        let attrs = &span.attributes;
+        assert_eq!(int(attrs, "parallax.jev.mode").as_deref(), Some("on"));
+        assert_eq!(
+            int(attrs, "parallax.jev.critical_path_ms").as_deref(),
+            Some("120")
+        );
+        assert_eq!(int(attrs, "parallax.jev.applied").as_deref(), Some("true"));
     }
 
     // 068 T012 (plan D7a): a turn-signal row is exported when it is written,

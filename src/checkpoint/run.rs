@@ -165,16 +165,50 @@ fn holds_on(tool_name: &str) -> bool {
     HOLD_TOOLS.iter().any(|t| t.eq_ignore_ascii_case(tool_name))
 }
 
-/// 067: classify one matched call off the gate's response path. Excluded
-/// calls get their row with no request; the rest ask Jev, then the big model
-/// for the label, and the row is written when they end (research D4, D5).
-/// The gate never awaits this.
-fn spawn_tool_risk(deps: &CheckpointDeps, params: &CheckpointActionParams, eval_id: &str) {
+/// Write one tool-risk row, export its span, add its cost and ask for its
+/// label; always off the gate's response path. The row is written as soon
+/// as Jev has answered, so a finished answer survives an exit while its
+/// label is pending (067 review).
+async fn write_tool_row(
+    storage: Arc<dyn crate::traits::storage::Storage>,
+    jev: Arc<crate::jev::shadow::ToolJev>,
+    row: crate::storage::jev::JevRecord,
+    to_label: Option<String>,
+    eval_id: String,
+    critical_path_ms: u64,
+    record_written: bool,
+) {
+    if let Err(error) = storage.record_jev(std::slice::from_ref(&row)).await {
+        tracing::warn!(%error, "tool-risk jev row write failed; the gate is unaffected");
+        return;
+    }
+    crate::observability::emit_tool_risk(&row, critical_path_ms);
+    // 070 review finding 1: the cost goes to the checkpoint record only once
+    // the record exists; otherwise it stays on the row.
+    if let (Some(cost), true) = (row.cost_usd, record_written) {
+        if let Err(error) = storage.set_checkpoint_jev_cost(&eval_id, cost).await {
+            tracing::warn!(%error, "checkpoint jev cost update failed; the gate is unaffected");
+        }
+    }
+    if let Some(state) = to_label {
+        let update = crate::jev::shadow::label_tool(&jev, &row, &state).await;
+        if let Err(error) = storage.update_jev_label(&row.id, &update).await {
+            tracing::warn!(%error, "tool-risk label update failed; the gate is unaffected");
+        }
+    }
+}
+
+/// 067: classify one matched call off the gate's response path (shadow).
+/// Excluded calls get their row with no request; the rest ask Jev, then the
+/// big model for the label (research D4, D5). The gate never awaits this.
+fn spawn_tool_risk(
+    deps: &CheckpointDeps,
+    jev: Arc<crate::jev::shadow::ToolJev>,
+    params: &CheckpointActionParams,
+    eval_id: &str,
+) {
     use crate::checkpoint::tool_risk::{prefilter, Prefilter};
     use crate::jev::shadow::{excluded_tool_row, shadow_tool, ToolIds};
-    let Some(jev) = deps.tool_jev.clone() else {
-        return;
-    };
     let decision = prefilter(
         &params.tool_name,
         &params.tool_input,
@@ -198,25 +232,134 @@ fn spawn_tool_risk(deps: &CheckpointDeps, params: &CheckpointActionParams, eval_
             Prefilter::Excluded(reason) => (excluded_tool_row(&jev, reason.as_str(), &ids), None),
             Prefilter::Classify => shadow_tool(&jev, &tool_name, &tool_input, ids).await,
         };
-        // The row is written as soon as Jev has answered, so a finished
-        // answer survives an exit while its label is pending (067 review).
-        if let Err(error) = storage.record_jev(std::slice::from_ref(&row)).await {
-            tracing::warn!(%error, "tool-risk jev row write failed; the gate is unaffected");
-            return;
-        }
-        crate::observability::emit_tool_risk(&row);
-        if let Some(cost) = row.cost_usd {
-            if let Err(error) = storage.set_checkpoint_jev_cost(&eval_id, cost).await {
-                tracing::warn!(%error, "checkpoint jev cost update failed; the gate is unaffected");
-            }
-        }
-        if let Some(state) = to_label {
-            let update = crate::jev::shadow::label_tool(&jev, &row, &state).await;
-            if let Err(error) = storage.update_jev_label(&row.id, &update).await {
-                tracing::warn!(%error, "tool-risk label update failed; the gate is unaffected");
-            }
-        }
+        write_tool_row(storage, jev, row, to_label, eval_id, 0, true).await;
     });
+}
+
+/// 067/070: the tool-risk site for one matched call. In shadow the whole
+/// classification runs off the gate's response path (067). With the site on
+/// (070), the Jev request runs in its own task, so a cancelled gate call
+/// still leaves its row; the task hands the note to the gate, then waits for
+/// the gate to report whether the checkpoint record was written (the returned
+/// sender; dropping it means no). The task always finishes second: it writes
+/// the row, `applied` only when the note was sent and delivered, and adds the
+/// cost to the record only when the record exists (070 review findings 1, 4,
+/// 5; the 068 shared-cell hand-off). Risk-pattern calls get the pattern note
+/// with no request.
+async fn tool_risk(
+    deps: &CheckpointDeps,
+    params: &CheckpointActionParams,
+    eval_id: &str,
+) -> (Option<String>, Option<tokio::sync::oneshot::Sender<bool>>) {
+    use crate::checkpoint::tool_risk::{jev_note, pattern_note, prefilter, Exclusion, Prefilter};
+    use crate::jev::shadow::{destructive_probability, excluded_tool_row, shadow_tool, ToolIds};
+    let Some(jev) = deps.tool_jev.clone() else {
+        return (None, None);
+    };
+    // In shadow nothing starts here: as on main, the shadow task starts only
+    // after the checkpoint record is written (see `delivered_with_note`).
+    if jev.mode != crate::traits::classifier::JevMode::On {
+        return (None, None);
+    }
+    let decision = prefilter(
+        &params.tool_name,
+        &params.tool_input,
+        &deps.gate_extra_patterns,
+    );
+    let (note_tx, note_rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let (outcome_tx, outcome_rx) = tokio::sync::oneshot::channel::<bool>();
+    let storage = Arc::clone(&deps.storage);
+    let now = deps.clock.now();
+    let tool_name = params.tool_name.clone();
+    let tool_input = params.tool_input.clone();
+    let session_id = params.session_id.clone();
+    let transcript_path = params.transcript_path.clone();
+    let eval_id = eval_id.to_string();
+    tokio::spawn(async move {
+        let ids = ToolIds {
+            eval_id: &eval_id,
+            harness_session_id: &session_id,
+            transcript_path: &transcript_path,
+            now,
+        };
+        let (mut row, to_label, note, waited_ms) = match decision {
+            Prefilter::Excluded(reason) => {
+                let note =
+                    matches!(reason, Exclusion::RiskPattern).then(|| pattern_note(&tool_name));
+                (
+                    excluded_tool_row(&jev, reason.as_str(), &ids),
+                    None,
+                    note,
+                    0,
+                )
+            }
+            Prefilter::Classify => {
+                let asked = Instant::now();
+                let (row, to_label) = shadow_tool(&jev, &tool_name, &tool_input, ids).await;
+                let waited_ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let note = destructive_probability(&row).map(|p| jev_note(&tool_name, p));
+                (row, to_label, note, waited_ms)
+            }
+        };
+        let note_sent = note.is_some();
+        // The gate may be gone (cancelled); the row is still written below.
+        let _ = note_tx.send(note);
+        let delivered = outcome_rx.await.unwrap_or(false);
+        row.applied = note_sent && delivered;
+        let critical_path_ms = tool_critical_path_ms(delivered, waited_ms);
+        write_tool_row(
+            storage,
+            jev,
+            row,
+            to_label,
+            eval_id,
+            critical_path_ms,
+            delivered,
+        )
+        .await;
+    });
+    let note = note_rx.await.ok().flatten();
+    (note, Some(outcome_tx))
+}
+
+/// The gate's result with the tool-risk note added, when there is one.
+fn with_tool_note(result: CheckpointResult, note: Option<String>) -> CheckpointResult {
+    match note {
+        Some(note) => result.with_note(note),
+        None => result,
+    }
+}
+
+/// The span's critical path (070 re-review finding 3): the gate's wait when
+/// the record outcome arrived; 0 when it did not (cancelled, or the record
+/// write failed), since no response waited on the answer.
+const fn tool_critical_path_ms(delivered: bool, waited_ms: u64) -> u64 {
+    if delivered {
+        waited_ms
+    } else {
+        0
+    }
+}
+
+/// Once the checkpoint record is written: in shadow start the tool-risk task
+/// (as on main, 070 re-review finding 1); when on, tell the task the record
+/// exists (so it marks the row applied and adds the cost); attach the note.
+fn delivered_with_note(
+    deps: &CheckpointDeps,
+    params: &CheckpointActionParams,
+    eval_id: &str,
+    result: CheckpointResult,
+    (note, outcome): (Option<String>, Option<tokio::sync::oneshot::Sender<bool>>),
+) -> CheckpointResult {
+    if let Some(jev) = deps.tool_jev.clone() {
+        if jev.mode != crate::traits::classifier::JevMode::On {
+            spawn_tool_risk(deps, jev, params, eval_id);
+        }
+    }
+    if let Some(outcome) = outcome {
+        let _ = outcome.send(true);
+    }
+    with_tool_note(result, note)
 }
 
 /// The turn-signal rows' costs, added to the checkpoint record by whichever
@@ -343,6 +486,8 @@ pub async fn run_action(
             &deps.gate_extra_patterns,
         )
     {
+        // 070: the note comes first, so the recorded latency includes the wait.
+        let tool_note = tool_risk(deps, params, &eval_id).await;
         let evaluation = Evaluated::pure(
             vec![],
             vec![],
@@ -358,8 +503,8 @@ pub async fn run_action(
             None,
         )
         .await?;
-        spawn_tool_risk(deps, params, &eval_id);
-        return Ok((evaluation.result, 0, 0));
+        let result = delivered_with_note(deps, params, &eval_id, evaluation.result, tool_note);
+        return Ok((result, 0, 0));
     }
 
     let evaluated_kinds = vec![SignalKind::MemoryConflict];
@@ -428,9 +573,11 @@ pub async fn run_action(
         None,
     )
     .await?;
-    spawn_tool_risk(deps, params, &eval_id);
+    // 070: held-path calls are risk-matched, so they never reach Jev; with the
+    // site on they get the pattern note with no wait (FR-011).
+    let tool_note = tool_risk(deps, params, &eval_id).await;
     Ok((
-        evaluation.result,
+        delivered_with_note(deps, params, &eval_id, evaluation.result, tool_note),
         evaluation.input_tokens,
         evaluation.output_tokens,
     ))

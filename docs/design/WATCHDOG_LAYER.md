@@ -63,6 +63,8 @@ instead of an in-process bus. The concept map:
 > **2026-11-27 amendment (068).** Stance exception: the turn-signal question `pushback_reversal` sees the user's prompt from that turn, which breaks the rule that judges stay blind to the user's stance. A reversal after pushback cannot be judged without the pushback. The exception covers that one question and that turn's user text only, redacted, and sent only with `PARALLAX_JEV_SEND_USER_TEXT=true`; no other Jev question sees user text.
 >
 > **2026-11-27 amendment (067).** With `PARALLAX_JEV_MODE_TOOL_RISK=shadow` and the widened `PreToolUse` matcher (every tool except Parallax's own), each matched call gets a code exclusion (risk pattern or allowlisted whole command) or one Jev `action_class` answer on its redacted projection, plus a big-model label for the same projection. Both run off the gate's response path: the gate never waits for them and neither changes the verdict. The memory hold stays on risk-matched `Bash`, `Write` and `Edit` only.
+>
+> **2026-11-28 amendment (070).** With `PARALLAX_JEV_MODE_TOOL_RISK=on` (the default with `TYPESAFE_API_KEY`), the gate waits up to 400 ms of its 500 ms budget for Jev's `action_class` answer on calls that reach Jev, and adds a factual, non-blocking note (`hookSpecificOutput.additionalContext`) when the answer is `spend_or_destructive` or the call matched a risk pattern. The verdict never changes: the gate still only holds or stays silent, and holds stay deterministic (the memory constraint). This is the gate's first model-informed output; it went on by owner decision without the Jev plan's §7 measurement.
 
 Deliverable shape: hook configuration shipped alongside the server
 (`integrations/claude-code/`; plugin packaging is a named deferral until the

@@ -69,9 +69,13 @@ pub fn startup_lines(settings: &JevSettings) -> Vec<String> {
                     JevSite::ResearchInjection => {
                         "pages at or above the pinned threshold carry an advisory warning"
                     }
-                    // Config refuses `on` for tool risk (067); the wording
-                    // is the generic one should that change.
-                    JevSite::ResearchClaims | JevSite::ToolRisk | JevSite::TurnSignals => {
+                    // 070: the note, and the label model still sees the projection.
+                    JevSite::ToolRisk => {
+                        "the gate waits for the answer and notes spend_or_destructive and \
+                         risk-pattern calls to Claude, and the same projection goes to the \
+                         configured model backend for the label"
+                    }
+                    JevSite::ResearchClaims | JevSite::TurnSignals => {
                         "answers are used against the site's pinned thresholds"
                     }
                 },
@@ -252,6 +256,23 @@ mod tests {
             lines[0]
         );
         assert!(!lines[0].contains("advisory warning"), "{}", lines[0]);
+    }
+
+    // 070 review finding 2: an `on` tool-risk site says what the note does
+    // and that the projection also goes to the label model.
+    #[test]
+    fn the_tool_risk_on_line_describes_the_note_and_the_label_model() {
+        let mut s = settings(Some("ts-key-value-123"), JevMode::Off, JevMode::Off);
+        s.tool_risk = JevMode::On;
+        let lines = startup_lines(&s);
+        let line = lines.iter().find(|l| l.contains("tool_risk")).unwrap();
+        assert!(line.starts_with("Jev on for tool_risk"), "{line}");
+        assert!(line.contains("notes"), "{line}");
+        assert!(
+            line.contains("configured model backend for the label"),
+            "{line}"
+        );
+        assert!(!line.contains("pinned thresholds"), "{line}");
     }
 
     #[test]
