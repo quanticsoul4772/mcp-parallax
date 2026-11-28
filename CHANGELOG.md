@@ -13,6 +13,17 @@ arc.
 
 ### Added
 
+* **Jev's turn-review skip acts** (071) — with `PARALLAX_JEV_MODE_TURN_REVIEW=on`, now
+  the default with `TYPESAFE_API_KEY` when a threshold entry and an order check are pinned for the
+  Jev and review models (pinned for `jev-1.14.0` with `claude-sonnet-5-5` and `claude-opus-4-8`),
+  the end-of-turn big-model review is skipped when Jev's two answers are below 0.3 and no candidate,
+  missing memory or truncated state blocks it, except a 10% audit share. Each turn-review row
+  records its `skip_decision` (`skip`, `audit`, `answers`, `blocked`); a drift check over the last
+  60 positives stores a revert (new `jev_reverts` table) that keeps the site recording only until
+  the key changes, also across restarts. The turn checkpoint span reports the row's mode,
+  `parallax.jev.applied` and `parallax.jev.skip_decision`; a revert is exported as its own
+  `parallax.jev.turn_review_revert` span. An explicit `on` with no matching entries is a startup
+  error.
 * **Jev's tool-risk answer acts** (070) — with `PARALLAX_JEV_MODE_TOOL_RISK=on`, now
   the default with `TYPESAFE_API_KEY`, the PreToolUse gate waits up to 400 ms (typically 94–159 ms, on every matched call) for
   Jev's class and, when it is `spend_or_destructive`, or a Bash, Write or Edit call or a tool's

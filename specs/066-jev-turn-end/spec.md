@@ -146,3 +146,4 @@ Quoted verbatim from the Jev roadmap §7 (shadow → on, per question):
 - Tool-call risk classes are 067.
 - The promotion feature fixes the skip's server wiring when it lifts the `on` refusal: today the turn-review Jev client is built only for `shadow`, a missing threshold entry falls back to no thresholds instead of failing startup, and `order_checked` has no production caller.
 - The promotion feature also records a skipped turn's Jev row and span as mode `on` (both say `shadow` today) and settles `wait_ms`, which today means total Jev time on the skip path but Jev time beyond the review on the side-by-side path.
+- 2026-11-28: 071 is the promotion feature; it fixed the server wiring (T010a), records `on` rows and spans, and settled `wait_ms` (the time the turn waited on Jev on each path).

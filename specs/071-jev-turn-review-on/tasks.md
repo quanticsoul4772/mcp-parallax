@@ -26,8 +26,8 @@ Every code task is test first: the test is written, run and seen to fail before 
 
 ## Phase 4: Docs and corpus
 
-- [ ] T011 Contracts and docs: `specs/006` checkpoint contract and `specs/007` telemetry contract, README Jev table, CLAUDE.md (runtime paragraph and a 071 Active-feature paragraph), `--help` text and its test in `src/main.rs`, CHANGELOG `[Unreleased]` (FR-009)
-- [ ] T012 Design corpus: Jev plan §6.2 and a §7 exception item, `docs/design/MEMORY_LAYER.md` and a 017 spec note (the review hop no longer runs every turn end when skipped), a 066 spec note (FR-010's refusal replaced) (Constitution I)
+- [x] T011 Contracts and docs: `specs/006` checkpoint contract and `specs/007` telemetry contract, README Jev table, CLAUDE.md (runtime paragraph and a 071 Active-feature paragraph), `--help` text and its test in `src/main.rs`, CHANGELOG `[Unreleased]` (FR-009)
+- [x] T012 Design corpus: Jev plan §6.2 and a §7 exception item, `docs/design/MEMORY_LAYER.md` and a 017 spec note (the review hop no longer runs every turn end when skipped), a 066 spec note (FR-010's refusal replaced) (Constitution I)
 
 ## Phase 5: Finish
 
