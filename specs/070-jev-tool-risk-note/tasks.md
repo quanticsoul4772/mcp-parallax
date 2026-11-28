@@ -28,9 +28,9 @@ Tests are written first and must fail before the code that makes them pass. Ever
 
 - [x] T012 Full gate: fmt, clippy, all tests
 - [x] T013 Independent review (fresh subagent, brief shown first); each finding asked
-- [ ] T014 Commit, count-only check, push, PR (text shown first)
-- [ ] T015 After merge, rebuild and restart: live checks SC-002 and SC-001 (quickstart.md)
-- [ ] T016 Owner setup: `PARALLAX_JEV_MODE_TOOL_RISK` removed from the Parallax entry or set to `on` (backup first, only that key, shown first)
+- [x] T014 Commit, count-only check, push, PR (text shown first): #192, and the pattern-note fix in #193
+- [x] T015 After merge, rebuild and restart: live checks SC-002 and SC-001 (quickstart.md): SC-001 pass (83 calls reached Jev with the site on, gate p99 288 ms, max 288 ms, none over 500 ms); SC-002 pass (a `shred -u` of a scratch file: `spend_or_destructive` 0.94, note delivered, row applied; 69 `read_only` rows, none applied)
+- [x] T016 Owner setup: `PARALLAX_JEV_MODE_TOOL_RISK` removed from the Parallax entry or set to `on` (backup first, only that key, shown first): removed, backup taken
 
 ## Dependencies
 
