@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "jev-revert.schema.json",
+  "title": "JevRevert",
+  "description": "One stored drift-check revert of a Jev site for one key (071). A revert for the configured key keeps the site in shadow until the key changes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "created_at", "site", "jev_model", "big_model", "question_version", "caught", "audited_misses", "estimate", "bound", "target"],
+  "properties": {
+    "id": { "type": "string", "description": "UUID." },
+    "created_at": { "type": "string", "description": "RFC 3339 time of the revert." },
+    "site": { "type": "string", "enum": ["turn_review"] },
+    "jev_model": { "type": "string" },
+    "big_model": { "type": "string", "description": "The checkpoint-review model of the key." },
+    "question_version": { "type": "integer", "minimum": 1 },
+    "caught": { "type": "integer", "minimum": 0, "description": "Caught positives in the window." },
+    "audited_misses": { "type": "integer", "minimum": 0, "description": "Audited misses in the window." },
+    "estimate": { "type": "number", "minimum": 0, "maximum": 1, "description": "caught / (caught + 10 x audited_misses)." },
+    "bound": { "type": "number", "minimum": 0, "maximum": 1, "description": "One-sided 95% Wilson lower bound on the weighted counts." },
+    "target": { "type": "number", "minimum": 0, "maximum": 1, "description": "The recall target (0.90)." }
+  }
+}
