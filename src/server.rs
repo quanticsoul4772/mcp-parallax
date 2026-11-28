@@ -410,7 +410,11 @@ impl Parallax {
             } else {
                 None
             };
-        let turn_jev = if config.jev.turn_review == shadow {
+        // 071 T010a: the turn Jev is needed beside the review (shadow) and
+        // before it (on, the skip path).
+        let turn_jev = if config.jev.turn_review == crate::traits::classifier::JevMode::Off {
+            None
+        } else {
             typesafe.clone().map(|client| {
                 crate::jev::shadow::TurnJev::new(
                     client,
@@ -418,8 +422,6 @@ impl Parallax {
                     session_id.clone(),
                 )
             })
-        } else {
-            None
         };
         let claim_jev = if config.jev.research_claims == shadow {
             typesafe.clone().map(|client| {
@@ -1424,6 +1426,32 @@ mod tests {
                 .turn_review_reverted
                 .load(std::sync::atomic::Ordering::SeqCst);
             assert_eq!(flag, reverted);
+        }
+    }
+
+    // 071 T010a (066 deferred list): with the key, the turn-review Jev client
+    // is built when turn review is shadow or on, and not when it is off.
+    #[tokio::test]
+    async fn the_turn_review_jev_is_built_for_shadow_and_on_but_not_off() {
+        use crate::traits::classifier::JevMode;
+        for (mode, built) in [
+            (JevMode::Shadow, true),
+            (JevMode::On, true),
+            (JevMode::Off, false),
+        ] {
+            let mut config = test_config();
+            config.jev.api_key = Some("ts-test-key".into());
+            config.jev.turn_review = mode;
+            let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+            let server = Parallax::new(
+                Arc::new(MockModelClient::new()),
+                storage,
+                Arc::new(SystemClock),
+                &config,
+                false,
+            )
+            .unwrap();
+            assert_eq!(server.checkpoint.jev.is_some(), built, "{mode:?}");
         }
     }
 

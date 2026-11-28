@@ -22,6 +22,7 @@ Every code task is test first: the test is written, run and seen to fail before 
 ## Phase 3: Order check
 
 - [x] T010 Run `jev_backtest turn-order` with `DATABASE_PATH` set to the live database, then `reproduce`; read both questions' flip rates at 0.3. Add the two order-check entries to `TURN_REVIEW_ORDER_CHECKED` only if both are 5% or less; otherwise stop and ask (FR-004, research R5): run 2026-11-28, 100 items per question (7 rows skipped, fingerprint mismatch); flips at 0.3: contradiction 0/100, capture_worthy 1/100; both entries recorded
+- [x] T010a Server wiring, test first: the turn-review Jev client is built when turn review is shadow or on (066 deferred list)
 
 ## Phase 4: Docs and corpus
 
