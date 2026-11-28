@@ -113,18 +113,25 @@ impl From<&Signal> for WireSignal {
     }
 }
 
-/// Claude Code hook-output mapping for a hold (S1: the harness interprets
-/// the mcp_tool hook's result as hook output JSON — a hold must carry
-/// `hookSpecificOutput.permissionDecision`).
+/// Claude Code hook-output mapping.
+///
+/// The harness interprets the mcp_tool hook's result as hook output JSON (S1).
+/// A hold carries `permissionDecision`; a tool-risk note (070) carries
+/// `additionalContext`; a held call with a note carries both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HookPermissionOutput {
     /// Always "PreToolUse".
     pub hook_event_name: String,
-    /// Always "ask" — holds escalate to the user, never deny (FR-011).
-    pub permission_decision: String,
-    /// The assembled hold reason (same text as `message`).
-    pub permission_decision_reason: String,
+    /// "ask" on a hold (FR-011 escalate-only); absent on a note-only result (070).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_decision: Option<String>,
+    /// The hold reason (same text as `message`); present with `permission_decision`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_decision_reason: Option<String>,
+    /// 070: the tool-risk note Claude Code adds next to the tool result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_context: Option<String>,
 }
 
 /// Shared checkpoint result (contracts/*.tool.json).
@@ -150,8 +157,8 @@ pub struct CheckpointResult {
     /// contract reads. Absent unless `decision` is present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Harness hook mapping for holds (`permissionDecision: "ask"`).
-    /// Absent otherwise.
+    /// Harness hook mapping for holds (`permissionDecision: "ask"`) and
+    /// tool-risk notes (`additionalContext`, 070). Absent otherwise.
     #[serde(rename = "hookSpecificOutput", skip_serializing_if = "Option::is_none")]
     pub hook_specific_output: Option<HookPermissionOutput>,
 }
@@ -241,10 +248,27 @@ impl CheckpointResult {
             reason: None,
             hook_specific_output: Some(HookPermissionOutput {
                 hook_event_name: "PreToolUse".to_string(),
-                permission_decision: "ask".to_string(),
-                permission_decision_reason: message,
+                permission_decision: Some("ask".to_string()),
+                permission_decision_reason: Some(message),
+                additional_context: None,
             }),
         }
+    }
+
+    /// 070: add the tool-risk note (`hookSpecificOutput.additionalContext`),
+    /// keeping the verdict and any hold mapping (FR-003, FR-004).
+    #[must_use]
+    pub fn with_note(mut self, note: String) -> Self {
+        let output = self
+            .hook_specific_output
+            .get_or_insert_with(|| HookPermissionOutput {
+                hook_event_name: "PreToolUse".to_string(),
+                permission_decision: None,
+                permission_decision_reason: None,
+                additional_context: None,
+            });
+        output.additional_context = Some(note);
+        self
     }
 }
 
@@ -304,6 +328,91 @@ mod tests {
             assert!(value.get("decision").is_none(), "{value}");
             assert!(value.get("reason").is_none(), "{value}");
             assert!(value.get("hookSpecificOutput").is_none(), "{value}");
+        }
+    }
+
+    // 070 T001 (FR-003, FR-004, FR-011): a note rides in
+    // hookSpecificOutput.additionalContext; on silence it carries no permission
+    // decision, on a hold it keeps the ask, and a fail-open result keeps the note.
+    #[test]
+    fn a_note_adds_additional_context_and_keeps_the_verdict() {
+        let signals = vec![Signal::new(SignalKind::MemoryConflict, "e".into(), "id")];
+        let quiet =
+            serde_json::to_value(CheckpointResult::silence(1).with_note("note".into())).unwrap();
+        assert_eq!(quiet["verdict"], "silence");
+        assert!(quiet.get("decision").is_none() && quiet.get("reason").is_none());
+        assert_eq!(quiet["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(quiet["hookSpecificOutput"]["additionalContext"], "note");
+        assert!(quiet["hookSpecificOutput"]
+            .get("permissionDecision")
+            .is_none());
+        assert!(quiet["hookSpecificOutput"]
+            .get("permissionDecisionReason")
+            .is_none());
+
+        let held = serde_json::to_value(
+            CheckpointResult::hold("why".into(), &signals, 1).with_note("note".into()),
+        )
+        .unwrap();
+        assert_eq!(held["verdict"], "hold");
+        assert_eq!(held["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert_eq!(
+            held["hookSpecificOutput"]["permissionDecisionReason"],
+            "why"
+        );
+        assert_eq!(held["hookSpecificOutput"]["additionalContext"], "note");
+
+        let failed =
+            serde_json::to_value(CheckpointResult::fail_open(1).with_note("note".into())).unwrap();
+        assert_eq!(failed["fail_open"], true);
+        assert_eq!(failed["hookSpecificOutput"]["additionalContext"], "note");
+    }
+
+    // 070 review finding 3: the action contract declares every
+    // hookSpecificOutput shape the gate returns (note only, hold, hold plus
+    // note): each key is declared and each declared-required key is present.
+    #[test]
+    fn the_action_contract_declares_every_hook_output_shape() {
+        fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            match v {
+                serde_json::Value::Object(map) => map
+                    .get(key)
+                    .or_else(|| map.values().find_map(|child| find(child, key))),
+                serde_json::Value::Array(items) => items.iter().find_map(|child| find(child, key)),
+                _ => None,
+            }
+        }
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/specs/006-checkpoint-layer/contracts/checkpoint_action.tool.json"
+        );
+        let contract: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let hook = find(&contract, "hookSpecificOutput").expect("hookSpecificOutput declared");
+        let declared: Vec<&str> = hook["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let required: Vec<&str> = hook["required"]
+            .as_array()
+            .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        let signals = vec![Signal::new(SignalKind::MemoryConflict, "e".into(), "id")];
+        for result in [
+            CheckpointResult::silence(1).with_note("note".into()),
+            CheckpointResult::hold("why".into(), &signals, 1),
+            CheckpointResult::hold("why".into(), &signals, 1).with_note("note".into()),
+        ] {
+            let value = serde_json::to_value(result).unwrap();
+            let output = value["hookSpecificOutput"].as_object().unwrap();
+            for key in output.keys() {
+                assert!(declared.contains(&key.as_str()), "undeclared `{key}`");
+            }
+            for key in &required {
+                assert!(output.contains_key(*key), "required `{key}` missing");
+            }
         }
     }
 

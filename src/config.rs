@@ -88,26 +88,27 @@ fn reject_unknown_jev_names(vars: &[(String, String)]) -> Result<(), ConfigError
 }
 
 /// The Jev sites' default modes (no feature is opt-in): with the key, every
-/// site starts at the highest mode its code allows, `shadow`, and `on` for
-/// the injection site when the model has a pinned threshold; without the
-/// key, `off`. An explicit `PARALLAX_JEV_MODE_*` overrides either.
+/// site starts at the highest mode its code allows: `shadow`; `on` for the
+/// injection site when the model has a pinned threshold; `on` for tool risk
+/// (070); without the key, `off`. An explicit `PARALLAX_JEV_MODE_*` overrides.
 fn default_modes(
     has_key: bool,
     model: &str,
 ) -> (
     crate::traits::classifier::JevMode,
     crate::traits::classifier::JevMode,
+    crate::traits::classifier::JevMode,
 ) {
     use crate::traits::classifier::JevMode;
     if !has_key {
-        return (JevMode::Off, JevMode::Off);
+        return (JevMode::Off, JevMode::Off, JevMode::Off);
     }
     let injection = if crate::jev::policy::injection_threshold(model).is_some() {
         JevMode::On
     } else {
         JevMode::Shadow
     };
-    (JevMode::Shadow, injection)
+    (JevMode::Shadow, injection, JevMode::On)
 }
 
 /// [`SEND_USER_TEXT`]: `true` | `false`, true when unset (no feature is
@@ -138,7 +139,7 @@ pub struct JevSettings {
     /// `PARALLAX_JEV_MODE_RESEARCH_INJECTION`, default `on` with the key and a pinned threshold (else `shadow`), `off` without; the only site
     /// that accepts `on`, and only with a pinned threshold (065).
     pub research_injection: crate::traits::classifier::JevMode,
-    /// `PARALLAX_JEV_MODE_TOOL_RISK`, default `shadow` with the key, `off` without; `off` or `shadow` (067).
+    /// `PARALLAX_JEV_MODE_TOOL_RISK`, default `on` with the key, `off` without; `off`, `shadow` or `on` (067; `on` 070).
     pub tool_risk: crate::traits::classifier::JevMode,
     /// `PARALLAX_JEV_MODE_TURN_SIGNALS`, default `shadow` with the key, `off` without; `off` or `shadow` (068).
     pub turn_signals: crate::traits::classifier::JevMode,
@@ -206,14 +207,14 @@ impl JevSettings {
         reject_unknown_jev_names(&vars)?;
         let send_user_text = parse_send_user_text(lookup(SEND_USER_TEXT).as_deref())?;
 
-        let (shadow, injection) = default_modes(api_key.is_some(), &model);
+        let (shadow, injection, tool_risk) = default_modes(api_key.is_some(), &model);
         let mut settings = Self {
             api_key,
             model,
             turn_review: shadow,
             research_claims: shadow,
             research_injection: injection,
-            tool_risk: shadow,
+            tool_risk,
             turn_signals: shadow,
             send_user_text,
         };
@@ -247,9 +248,11 @@ impl JevSettings {
                      and none exist yet; use `off` or `shadow`"
                 )));
             }
-            if mode == JevMode::On && site != JevSite::ResearchInjection {
+            if mode == JevMode::On
+                && !matches!(site, JevSite::ResearchInjection | JevSite::ToolRisk)
+            {
                 return Err(ConfigError::Jev(format!(
-                    "`{name}` is `on`, but only RESEARCH_INJECTION has a measured threshold; \
+                    "`{name}` is `on`, but only RESEARCH_INJECTION and TOOL_RISK accept `on`; \
                      use `off` or `shadow`"
                 )));
             }
@@ -1375,20 +1378,27 @@ mod tests {
 
         // 067 T002 (FR-010), defaults changed 2026-11-27 (no feature is
         // opt-in): with the key the tool-risk site is `shadow` by default,
-        // `off` turns it off, `on` is refused, it needs the key, rejects
+        // `off` turns it off, `on` is accepted (070), it needs the key, rejects
         // other values, and its model needs a price row like every site.
         #[test]
         fn the_tool_risk_site_defaults_on_and_takes_off() {
             let default = JevSettings::resolve(vars(&[KEY])).unwrap();
-            assert_eq!(default.tool_risk, JevMode::Shadow);
+            assert_eq!(default.tool_risk, JevMode::On);
             let s =
                 JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TOOL_RISK", "off")])).unwrap();
             assert_eq!(s.tool_risk, JevMode::Off);
+            let s = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TOOL_RISK", "shadow")]))
+                .unwrap();
+            assert_eq!(s.tool_risk, JevMode::Shadow);
         }
 
+        // 070 T002 (FR-001): tool risk accepts `on`, which needs the key.
         #[test]
-        fn tool_risk_on_is_a_startup_error_naming_the_variable() {
-            let err = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TOOL_RISK", "on")]))
+        fn tool_risk_accepts_on_and_needs_the_key() {
+            let s =
+                JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TOOL_RISK", "on")])).unwrap();
+            assert_eq!(s.tool_risk, JevMode::On);
+            let err = JevSettings::resolve(vars(&[("PARALLAX_JEV_MODE_TOOL_RISK", "on")]))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("PARALLAX_JEV_MODE_TOOL_RISK"), "{err}");
@@ -1494,7 +1504,7 @@ mod tests {
             assert_eq!(s.turn_review, JevMode::Shadow);
             assert_eq!(s.research_claims, JevMode::Shadow);
             assert_eq!(s.research_injection, JevMode::On);
-            assert_eq!(s.tool_risk, JevMode::Shadow);
+            assert_eq!(s.tool_risk, JevMode::On);
             assert_eq!(s.turn_signals, JevMode::Shadow);
             assert!(s.send_user_text);
             let off = JevSettings::resolve(vars(&[

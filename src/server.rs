@@ -463,6 +463,7 @@ impl Parallax {
                         .routing
                         .model_for(CallSite::CheckpointReview)
                         .to_string(),
+                    config.jev.tool_risk,
                 ))
             })
         };

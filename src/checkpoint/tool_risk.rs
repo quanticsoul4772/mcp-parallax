@@ -56,6 +56,25 @@ pub fn prefilter(tool_name: &str, tool_input: &str, extra_patterns: &[String]) -
     Prefilter::Classify
 }
 
+/// 070 FR-003: the note for a call Jev classified `spend_or_destructive`.
+#[must_use]
+pub fn jev_note(tool_name: &str, probability: f64) -> String {
+    format!(
+        "Parallax tool-risk check: Jev classified this {tool_name} call as \
+         spend_or_destructive (probability {probability:.2}). Calls in this class can \
+         spend money or delete or overwrite data."
+    )
+}
+
+/// 070 FR-010: the note for a call settled by a risk pattern.
+#[must_use]
+pub fn pattern_note(tool_name: &str) -> String {
+    format!(
+        "Parallax tool-risk check: this {tool_name} call matched a destructive-command \
+         pattern. Calls in this class can spend money or delete or overwrite data."
+    )
+}
+
 fn bash_command(tool_input: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(tool_input).ok()?;
     value.get("command")?.as_str().map(str::to_string)
@@ -508,6 +527,7 @@ mod tests {
             label_model: "claude-opus-4-8".into(),
             jev_slot: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             label_slot: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            mode: crate::traits::classifier::JevMode::Shadow,
         };
         let huge = "x".repeat(crate::jev::redact::MAX_INPUT_CHARS + 1);
         let (row, to_label) = shadow_tool(

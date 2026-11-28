@@ -101,7 +101,9 @@ data).
 
 ### `parallax.jev.tool_risk` — one per tool-risk row (kind INTERNAL)
 
-**Added 067.** Exported when the row is written, off the gate's response path and after the checkpoint record, so it is its own trace root with no caller trace. Attributes: `parallax.jev.mode` (`shadow`), `parallax.jev.requests` (0 or 1), `parallax.jev.failures`, `parallax.jev.cost_usd` (when known; equal to the row's `cost_usd`), `parallax.jev.latency_ms` (when a request ran), `parallax.jev.critical_path_ms` (0 by design), `parallax.session_id` (the harness session). Never the projection, the answer or the label.
+**Added 067.** Exported when the row is written, off the gate's response path and after the checkpoint record; with the site on (070), a gate call that was cancelled or whose record write failed leaves its row with no record, so it is its own trace root with no caller trace. Attributes: `parallax.jev.mode` (`shadow`), `parallax.jev.requests` (0 or 1), `parallax.jev.failures`, `parallax.jev.cost_usd` (when known; equal to the row's `cost_usd`), `parallax.jev.latency_ms` (when a request ran), `parallax.jev.critical_path_ms` (0 by design), `parallax.session_id` (the harness session). Never the projection, the answer or the label.
+
+**Amended 070.** With `PARALLAX_JEV_MODE_TOOL_RISK=on`, `parallax.jev.mode` is `on`, `parallax.jev.critical_path_ms` is the time the gate waited for Jev (0 in shadow and for calls settled in code), and a boolean `parallax.jev.applied` says whether the note was sent (equal to the row's `applied`). The span is still exported when the row is written, as its own trace root. Never the note text.
 
 ### `parallax.jev.turn_signals` — one per turn-signal row (kind INTERNAL)
 

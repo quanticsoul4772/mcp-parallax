@@ -33,6 +33,10 @@ pub const JEV_CLAIM_DEADLINE_MS: u64 = 2000;
 /// Deadline for a tool-risk request: the gate budget, one attempt (067, research D4).
 pub const JEV_TOOL_DEADLINE_MS: u64 = crate::checkpoint::GATE_BUDGET_MS;
 
+/// 070 review finding 6: the tool-risk Jev deadline when the site is on;
+/// the gate's other work fits in the rest of its 500 ms budget.
+pub const JEV_TOOL_ON_DEADLINE_MS: u64 = 400;
+
 /// Requests in flight at once. The server builds one client, so this holds
 /// per process.
 pub const MAX_IN_FLIGHT: usize = 4;

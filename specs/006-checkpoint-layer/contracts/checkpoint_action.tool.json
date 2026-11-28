@@ -96,7 +96,7 @@
           "object",
           "null"
         ],
-        "description": "Harness hook mapping for holds: { hookEventName: \"PreToolUse\", permissionDecision: \"ask\", permissionDecisionReason } (FR-011 escalate-only). Absent otherwise.",
+        "description": "Harness hook mapping: on a hold { hookEventName: \"PreToolUse\", permissionDecision: \"ask\", permissionDecisionReason } (FR-011 escalate-only); with a tool-risk note (070) also, or only, additionalContext. Absent otherwise.",
         "properties": {
           "hookEventName": {
             "type": "string"
@@ -106,12 +106,13 @@
           },
           "permissionDecisionReason": {
             "type": "string"
+          },
+          "additionalContext": {
+            "type": "string"
           }
         },
         "required": [
-          "hookEventName",
-          "permissionDecision",
-          "permissionDecisionReason"
+          "hookEventName"
         ],
         "additionalProperties": false
       }

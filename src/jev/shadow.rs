@@ -15,8 +15,9 @@ pub use claim::{
 pub use injection::{abandoned_row, screen_page, InjectionJev, Screening, CANCELLED_ERROR};
 pub use signals::{cooldown_suppressed, shadow_signals, SignalInputs, SignalsJev};
 pub use tool::{
-    excluded_tool_row, label_tool, shadow_tool, tool_questions, ToolIds, ToolJev, LABEL_BUSY,
-    LABEL_IN_FLIGHT, LABEL_PROMPT_VERSION, TOOL_JEV_IN_FLIGHT,
+    destructive_probability, excluded_tool_row, label_tool, shadow_tool, tool_jev_in_flight,
+    tool_questions, ToolIds, ToolJev, LABEL_BUSY, LABEL_IN_FLIGHT, LABEL_PROMPT_VERSION,
+    TOOL_JEV_IN_FLIGHT, TOOL_JEV_IN_FLIGHT_ON,
 };
 pub use turn::{
     no_memory_candidates, shadow_turn, turn_label, turn_state, ReviewOutcome, TurnIds, TurnInputs,

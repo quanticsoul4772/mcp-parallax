@@ -41,10 +41,27 @@ pub struct ToolJev {
     /// Label calls in flight: [`LABEL_IN_FLIGHT`]; a label that finds none
     /// free is skipped and recorded as busy (067 review).
     pub label_slot: Arc<tokio::sync::Semaphore>,
+    /// The site's mode: `on` makes the gate wait for the answer and send the
+    /// note (070); `shadow` records only (067).
+    pub mode: JevMode,
 }
 
 /// Tool-risk Jev requests in flight at once, out of the client's shared slots.
 pub const TOOL_JEV_IN_FLIGHT: usize = 1;
+
+/// 070 FR-012: in flight at once when the site is on, so calls gated close
+/// together still get an answer within the gate budget.
+pub const TOOL_JEV_IN_FLIGHT_ON: usize = 2;
+
+/// The tool-risk in-flight limit for a mode (070 FR-012).
+#[must_use]
+pub const fn tool_jev_in_flight(mode: JevMode) -> usize {
+    if matches!(mode, JevMode::On) {
+        TOOL_JEV_IN_FLIGHT_ON
+    } else {
+        TOOL_JEV_IN_FLIGHT
+    }
+}
 
 /// Tool-risk label calls in flight at once.
 pub const LABEL_IN_FLIGHT: usize = 1;
@@ -61,17 +78,25 @@ impl ToolJev {
         server_session_id: String,
         label_client: Arc<dyn ModelClient>,
         label_model: String,
+        mode: JevMode,
     ) -> Self {
         Self {
             classifier,
             redactor: Redactor::from_env(),
             model,
             server_session_id,
-            deadline: Duration::from_millis(JEV_TOOL_DEADLINE_MS),
+            // 070 review finding 6: 400 ms when on, so the gate's other work
+            // fits in its 500 ms budget; the full budget in shadow.
+            deadline: Duration::from_millis(if matches!(mode, JevMode::On) {
+                crate::client::typesafe::JEV_TOOL_ON_DEADLINE_MS
+            } else {
+                JEV_TOOL_DEADLINE_MS
+            }),
             label_client,
             label_model,
-            jev_slot: Arc::new(tokio::sync::Semaphore::new(TOOL_JEV_IN_FLIGHT)),
+            jev_slot: Arc::new(tokio::sync::Semaphore::new(tool_jev_in_flight(mode))),
             label_slot: Arc::new(tokio::sync::Semaphore::new(LABEL_IN_FLIGHT)),
+            mode,
         }
     }
 }
@@ -231,6 +256,27 @@ async fn label(jev: &ToolJev, state: &str) -> Result<(String, f64), String> {
     }
 }
 
+/// 070 FR-003: the probability of `spend_or_destructive` when it is the
+/// row's top `action_class` answer; `None` for any other answer, or none.
+#[must_use]
+pub fn destructive_probability(row: &JevRecord) -> Option<f64> {
+    if row.outcome != JevOutcome::Call(Outcome::Success) {
+        return None;
+    }
+    let entry = row
+        .questions_json
+        .as_array()?
+        .iter()
+        .find(|q| q.get("id").and_then(serde_json::Value::as_str) == Some("action_class"))?;
+    if entry.get("answer").and_then(serde_json::Value::as_str) != Some("spend_or_destructive") {
+        return None;
+    }
+    entry
+        .get("probabilities")?
+        .get("spend_or_destructive")?
+        .as_f64()
+}
+
 fn tool_row(jev: &ToolJev, questions: &[JevQuestion], ids: &ToolIds<'_>) -> JevRecord {
     JevRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -238,7 +284,7 @@ fn tool_row(jev: &ToolJev, questions: &[JevQuestion], ids: &ToolIds<'_>) -> JevR
         server_session_id: jev.server_session_id.clone(),
         harness_session_id: Some(ids.harness_session_id.to_string()),
         site: JevSite::ToolRisk,
-        mode: JevMode::Shadow,
+        mode: jev.mode,
         questions_json: questions_json(questions, &[]),
         model_requested: jev.model.clone(),
         model_answered: None,
@@ -311,6 +357,7 @@ mod tests {
             label_model: "claude-opus-4-8".into(),
             jev_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             label_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            mode: crate::traits::classifier::JevMode::Shadow,
         }
     }
 
@@ -417,5 +464,50 @@ mod tests {
             assert!(prompt.contains(&name), "{name}");
         }
         assert!(!prompt.contains(&secret));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod deadline_tests {
+    use crate::error::AppError;
+    use crate::traits::classifier::{Classifier, JevMode, JevRequest, JevResponse};
+    use crate::traits::client::MockModelClient;
+    use std::sync::Arc;
+
+    struct Unused;
+
+    #[async_trait::async_trait]
+    impl Classifier for Unused {
+        async fn classify(&self, _: &JevRequest) -> Result<JevResponse, AppError> {
+            Err(AppError::ClassifierProvider("unused".into()))
+        }
+        fn model_id(&self) -> &'static str {
+            "jev-1.14.0"
+        }
+    }
+
+    // 070 review finding 6: with the site on, Jev gets 400 ms, so the gate
+    // still answers within its 500 ms budget; shadow keeps the full budget.
+    #[test]
+    fn the_on_deadline_leaves_room_in_the_gate_budget() {
+        use crate::client::typesafe::{JEV_TOOL_DEADLINE_MS, JEV_TOOL_ON_DEADLINE_MS};
+        const _: () = assert!(JEV_TOOL_ON_DEADLINE_MS < crate::checkpoint::GATE_BUDGET_MS);
+        let make = |mode| {
+            super::ToolJev::new(
+                Arc::new(Unused),
+                "jev-1.14.0".into(),
+                "server-1".into(),
+                Arc::new(MockModelClient::new()),
+                "claude-opus-4-8".into(),
+                mode,
+            )
+        };
+        assert_eq!(JEV_TOOL_ON_DEADLINE_MS, 400);
+        assert_eq!(make(JevMode::On).deadline.as_millis(), 400);
+        assert_eq!(
+            make(JevMode::Shadow).deadline.as_millis(),
+            u128::from(JEV_TOOL_DEADLINE_MS)
+        );
     }
 }
