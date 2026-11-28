@@ -542,8 +542,8 @@ impl Parallax {
             turn_review_reverted: Arc::new(std::sync::atomic::AtomicBool::new(
                 turn_review_reverted,
             )),
-            // 066: only an `on` turn-review site looks up pinned skip
-            // thresholds; 066 refuses `on`, so this stays None.
+            // 071: an `on` turn-review site looks up its pinned skip
+            // thresholds; config allows `on` only when they exist.
             skip_thresholds: if config.jev.turn_review == crate::traits::classifier::JevMode::On {
                 crate::jev::policy::skip::thresholds_for(
                     crate::jev::policy::skip::TURN_REVIEW_THRESHOLDS,

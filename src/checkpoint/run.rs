@@ -49,8 +49,8 @@ pub struct CheckpointDeps {
     pub gate_extra_patterns: Vec<String>,
     /// The Jev turn shadow (064); `None` when the site is off.
     pub jev: Option<crate::jev::shadow::TurnJev>,
-    /// The 066 review skip's pinned thresholds; `None` keeps today's
-    /// concurrent review and Jev (always `None` in production in 066).
+    /// The 066 review skip's pinned thresholds; `None` keeps the concurrent
+    /// review and Jev (shadow); `Some` when turn review is `on` (071).
     pub skip_thresholds: Option<crate::jev::policy::skip::ThresholdEntry>,
     /// A fixed evaluation id, for tests of the audit share; `None` draws a
     /// fresh UUID per evaluation.
