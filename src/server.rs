@@ -399,8 +399,16 @@ impl Parallax {
         // 064: one TypeSafe client for every Jev site, so its 4-request cap
         // holds per process; built only when some site is in shadow.
         let shadow = crate::traits::classifier::JevMode::Shadow;
-        for line in crate::jev::startup::startup_lines(&config.jev, turn_review_reverted) {
-            tracing::info!("{line}");
+        // 071 re-review nit 1: a stored revert is a safety event, so its
+        // turn-review line is a warning; the other lines stay info.
+        let revert_review =
+            turn_review_reverted.then(|| config.routing.model_for(CallSite::CheckpointReview));
+        for line in crate::jev::startup::startup_lines(&config.jev, revert_review) {
+            if revert_review.is_some() && line.starts_with("Jev shadow on for turn_review") {
+                tracing::warn!("{line}");
+            } else {
+                tracing::info!("{line}");
+            }
         }
         let typesafe: Option<Arc<dyn crate::traits::classifier::Classifier>> =
             if crate::jev::startup::wants_client(&config.jev) {
