@@ -13,3 +13,4 @@
    - the joined `checkpoint_records.review_skipped_by` for the same `eval_id`s.
    Pass: at least one `skip` row with `applied = 1`, `review_skipped_by = 'jev'` and no label (no review request); every `audit` row has `review_skipped_by = 'audit'` and a label.
 3. No `jev_reverts` row exists (0 positives so far; the check waits for 60).
+4. One week after the site goes on: a read-only query (`mode=ro`) lists the week's turn-review rows with `skip_decision` `skip` or `audit` (time, session, `applied`, the joined `review_skipped_by`), and the owner reads a sample of the skipped turns' transcripts by hand for contradictions, preference violations or capture-worthy content the review would have caught. Any such turn found is reported; whether to change the thresholds or turn the site off is the owner's decision.

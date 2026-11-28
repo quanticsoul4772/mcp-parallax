@@ -35,6 +35,7 @@ Every code task is test first: the test is written, run and seen to fail before 
 - [ ] T014 Independent review (fresh subagent, brief shown first); each finding asked
 - [ ] T015 Commit, count-only check, push, PR (text shown first)
 - [ ] T016 After merge, rebuild and restart: live check SC-001 (quickstart.md)
+- [ ] T016a One week after the site goes on: the manual early check (quickstart step 4)
 
 ## Dependencies
 
