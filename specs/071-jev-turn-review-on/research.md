@@ -4,7 +4,7 @@
 
 - **Decision**: rolling window of the last 60 eligible positives for the key; recall estimate caught ÷ (caught + 10 × audited misses); one-sided 95% Wilson lower bound (z = 1.645) computed on the weighted counts (successes = caught, trials = caught + 10 × misses); evaluated only once the window holds 60 positives; below 0.90 the check fails.
 - **Rationale**: owner decision 2026-11-28 (decide score 82); closest to the Jev plan's promotion rule 8. With no misses, 60 caught gives a bound of 0.957; any audited miss in the window gives at most 59 ÷ 69 = 0.855 and fails. A bound checked on fewer positives would fail on thin evidence (1 caught gives 0.27; about 25 are needed to reach 0.90).
-- **Alternatives considered**: cumulative point estimate (42), cumulative Wilson (38), last-60 point estimate (30). Known limitation, recorded: a Wilson bound on weighted counts treats caught + 10 × misses as the number of trials, which overstates the sample size.
+- **Alternatives considered**: cumulative point estimate (42), cumulative Wilson (38), last-60 point estimate (30). Known limitation, recorded: a Wilson bound on weighted counts treats caught + 10 × misses as the number of trials, which overstates the sample size. Known cost: the window query scans the turn-review history until 60 positives match (positives are rare); revisit if Stop-hook latency grows (review finding 6).
 
 ## R2. Which positives count
 
