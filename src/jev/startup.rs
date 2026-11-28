@@ -46,7 +46,7 @@ const fn mode(settings: &JevSettings, site: JevSite) -> JevMode {
 /// site in shadow or on, naming the host and the data sent. The key never
 /// appears.
 #[must_use]
-pub fn startup_lines(settings: &JevSettings) -> Vec<String> {
+pub fn startup_lines(settings: &JevSettings, turn_review_reverted: bool) -> Vec<String> {
     if settings.api_key.is_none() {
         return vec![NO_KEY_LINE.to_string()];
     }
@@ -62,6 +62,11 @@ pub fn startup_lines(settings: &JevSettings) -> Vec<String> {
                 }
                 JevMode::Shadow => "answers are recorded only",
                 JevMode::On => match site {
+                    // 071 review finding 3: a stored revert keeps it recording only.
+                    JevSite::TurnReview if turn_review_reverted => {
+                        "a stored drift revert for this key keeps it recording only until the key \
+                         changes"
+                    }
                     JevSite::TurnReview => {
                         "the end-of-turn review is skipped when both answers are below their \
                          pinned thresholds and nothing blocks the skip"
@@ -213,13 +218,27 @@ mod tests {
             .unwrap());
     }
 
+    // 071 review finding 3: with a stored revert, the turn-review line states
+    // the effective state (recording only), not the skip.
+    #[test]
+    fn a_reverted_turn_review_line_says_it_records_only() {
+        let s = settings(Some("k"), JevMode::On, JevMode::Off);
+        let lines = startup_lines(&s, true);
+        assert!(lines[0].starts_with("Jev on for turn_review"), "{lines:?}");
+        assert!(
+            lines[0].contains("a stored drift revert for this key keeps it recording only"),
+            "{lines:?}"
+        );
+        assert!(!lines[0].contains("is skipped"), "{lines:?}");
+    }
+
     // 067 review finding 11: the tool-risk line appears in shadow, names the
     // host, and is absent when the site is off.
     #[test]
     fn the_tool_risk_line_appears_in_shadow_and_not_when_off() {
         let mut s = settings(Some("k"), JevMode::Off, JevMode::Off);
         s.tool_risk = JevMode::Shadow;
-        let lines = startup_lines(&s);
+        let lines = startup_lines(&s, false);
         // 068: the terms line follows the site lines.
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1], super::TERMS_LINE);
@@ -240,7 +259,7 @@ mod tests {
              to the configured model backend for the label"
         );
         s.tool_risk = JevMode::Off;
-        assert!(startup_lines(&s).is_empty());
+        assert!(startup_lines(&s, false).is_empty());
         assert!(!wants_client(&s));
     }
 
@@ -249,9 +268,9 @@ mod tests {
     #[test]
     fn the_terms_line_follows_the_site_lines_when_any_site_is_on() {
         let mut s = settings(Some("k"), JevMode::Off, JevMode::Off);
-        assert!(startup_lines(&s).is_empty());
+        assert!(startup_lines(&s, false).is_empty());
         s.turn_signals = JevMode::Shadow;
-        let lines = startup_lines(&s);
+        let lines = startup_lines(&s, false);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("Jev shadow on for turn_signals:"));
         assert_eq!(
@@ -262,7 +281,7 @@ mod tests {
         );
         assert_eq!(lines[1], super::TERMS_LINE);
         let no_key = settings(None, JevMode::Shadow, JevMode::Off);
-        assert_eq!(startup_lines(&no_key), [NO_KEY_LINE]);
+        assert_eq!(startup_lines(&no_key, false), [NO_KEY_LINE]);
     }
 
     // Review finding (defaults change): the turn-signal line says whether
@@ -272,13 +291,13 @@ mod tests {
         let mut s = settings(Some("k"), JevMode::Off, JevMode::Off);
         s.turn_signals = JevMode::Shadow;
         s.send_user_text = true;
-        let on = startup_lines(&s).join("\n");
+        let on = startup_lines(&s, false).join("\n");
         assert!(
             on.contains("that turn's user text, redacted, to pushback_reversal"),
             "{on}"
         );
         s.send_user_text = false;
-        let off = startup_lines(&s).join("\n");
+        let off = startup_lines(&s, false).join("\n");
         assert!(off.contains("no user text"), "{off}");
         assert!(!off.contains("that turn's user text, redacted"), "{off}");
     }
@@ -286,7 +305,7 @@ mod tests {
     #[test]
     fn no_key_gives_exactly_one_line_and_no_client() {
         let s = settings(None, JevMode::Off, JevMode::Off);
-        assert_eq!(startup_lines(&s), [NO_KEY_LINE]);
+        assert_eq!(startup_lines(&s, false), [NO_KEY_LINE]);
         assert_eq!(
             NO_KEY_LINE,
             "Jev off: TYPESAFE_API_KEY is not set, so no Jev site runs"
@@ -297,7 +316,7 @@ mod tests {
     #[test]
     fn a_key_with_every_site_off_says_nothing_and_builds_no_client() {
         let s = settings(Some("ts-key-value-123"), JevMode::Off, JevMode::Off);
-        assert!(startup_lines(&s).is_empty());
+        assert!(startup_lines(&s, false).is_empty());
         assert!(!wants_client(&s));
     }
 
@@ -305,7 +324,7 @@ mod tests {
     fn each_shadowed_site_gets_a_line_naming_the_host_and_never_the_key() {
         let key = ["ts-", "secret", "-value-", "987"].concat();
         let s = settings(Some(&key), JevMode::Shadow, JevMode::Shadow);
-        let lines = startup_lines(&s);
+        let lines = startup_lines(&s, false);
         // 068: two site lines, then the terms line.
         assert_eq!(lines.len(), 3);
         assert!(lines[..2].iter().all(|l| l.contains("api.typesafe.ai")));
@@ -322,7 +341,7 @@ mod tests {
     #[test]
     fn the_turn_review_on_line_describes_the_skip() {
         let s = settings(Some("ts-key-value-123"), JevMode::On, JevMode::Off);
-        let lines = startup_lines(&s);
+        let lines = startup_lines(&s, false);
         assert!(
             lines[0].starts_with("Jev on for turn_review"),
             "{}",
@@ -342,7 +361,7 @@ mod tests {
     fn the_tool_risk_on_line_describes_the_note_and_the_label_model() {
         let mut s = settings(Some("ts-key-value-123"), JevMode::Off, JevMode::Off);
         s.tool_risk = JevMode::On;
-        let lines = startup_lines(&s);
+        let lines = startup_lines(&s, false);
         let line = lines.iter().find(|l| l.contains("tool_risk")).unwrap();
         assert!(line.starts_with("Jev on for tool_risk"), "{line}");
         assert!(line.contains("notes"), "{line}");
@@ -361,7 +380,7 @@ mod tests {
         ] {
             let mut s = settings(Some("ts-key-value-123"), JevMode::Off, JevMode::Off);
             s.research_injection = mode;
-            let lines = startup_lines(&s);
+            let lines = startup_lines(&s, false);
             // 068: the terms line follows the site line.
             assert_eq!(lines.len(), 2, "{lines:?}");
             assert_eq!(lines[1], super::TERMS_LINE);

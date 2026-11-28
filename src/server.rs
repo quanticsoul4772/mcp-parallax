@@ -399,7 +399,7 @@ impl Parallax {
         // 064: one TypeSafe client for every Jev site, so its 4-request cap
         // holds per process; built only when some site is in shadow.
         let shadow = crate::traits::classifier::JevMode::Shadow;
-        for line in crate::jev::startup::startup_lines(&config.jev) {
+        for line in crate::jev::startup::startup_lines(&config.jev, turn_review_reverted) {
             tracing::info!("{line}");
         }
         let typesafe: Option<Arc<dyn crate::traits::classifier::Classifier>> =

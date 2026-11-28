@@ -150,7 +150,7 @@ async fn main() {
 
 /// 071 T008 (clarify 5): whether a drift revert is stored for the turn-review
 /// key, which keeps the site recording only until the key changes. A failed
-/// lookup stops startup, named; a found revert is logged.
+/// lookup stops startup, named; the Jev startup line states a found revert.
 async fn turn_review_revert_at_startup(
     storage: &dyn mcp_parallax::traits::storage::Storage,
     config: &Config,
@@ -163,15 +163,6 @@ async fn turn_review_revert_at_startup(
                 std::process::exit(1);
             }
         };
-    if reverted {
-        tracing::warn!(
-            jev_model = %config.jev.model,
-            review_model = %config
-                .routing
-                .model_for(mcp_parallax::routing::CallSite::CheckpointReview),
-            "a turn-review drift revert is stored for this key; turn review records only (071)"
-        );
-    }
     reverted
 }
 
