@@ -62,7 +62,7 @@ With `PARALLAX_JEV_MODE_TURN_REVIEW=on`, when every 066 skip condition holds, th
 ### Measurable Outcomes
 
 - **SC-001**: Live check: with the site `on`, at least one turn records `review_skipped_by = jev` with no review request, and audited turns record `audit` with the review run.
-- **SC-002**: Every 066 skip-condition test, and every shadow-mode turn-review test, passes unchanged.
+- **SC-002**: Every 066 skip-condition test, and every shadow-mode turn-review test, passes with its assertions unchanged; tests whose labeled `on` rows now feed the drift check gained an empty drift-window mock.
 
 ## Assumptions
 
