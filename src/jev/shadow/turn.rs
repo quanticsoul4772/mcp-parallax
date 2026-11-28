@@ -143,13 +143,19 @@ pub fn turn_state(
     })
 }
 
-/// Ask Jev about one turn and build its row (label still empty).
-pub async fn shadow_turn(jev: &TurnJev, inputs: TurnInputs<'_>, ids: TurnIds<'_>) -> JevRecord {
+/// Ask Jev about one turn and build its row (label still empty); `mode` is
+/// the path it runs on: `Shadow` beside the review, `On` before it (071).
+pub async fn shadow_turn(
+    jev: &TurnJev,
+    inputs: TurnInputs<'_>,
+    ids: TurnIds<'_>,
+    mode: JevMode,
+) -> JevRecord {
     let questions: Vec<JevQuestion> = turn_review_questions()
         .into_iter()
         .filter(|q| inputs.capture_enabled || q.id != "capture_worthy")
         .collect();
-    let mut row = turn_row(jev, &questions, &ids);
+    let mut row = turn_row(jev, &questions, &ids, mode);
     let built = match turn_state(
         &jev.redactor,
         inputs.window,
@@ -252,14 +258,19 @@ pub fn no_memory_candidates(label: Option<&Value>) -> Result<(), &'static str> {
 }
 
 /// The turn row before any request: identity, questions, where it belongs.
-fn turn_row(jev: &TurnJev, questions: &[JevQuestion], ids: &TurnIds<'_>) -> JevRecord {
+fn turn_row(
+    jev: &TurnJev,
+    questions: &[JevQuestion],
+    ids: &TurnIds<'_>,
+    mode: JevMode,
+) -> JevRecord {
     JevRecord {
         id: uuid::Uuid::new_v4().to_string(),
         created_at: ids.now,
         server_session_id: jev.server_session_id.clone(),
         harness_session_id: Some(ids.harness_session_id.to_string()),
         site: JevSite::TurnReview,
-        mode: JevMode::Shadow,
+        mode,
         questions_json: questions_json(questions, &[]),
         model_requested: jev.model.clone(),
         model_answered: None,

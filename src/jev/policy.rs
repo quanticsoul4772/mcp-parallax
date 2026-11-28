@@ -6,6 +6,7 @@
 use crate::traits::classifier::{JevAnswer, JevQuestion, JevResponse, QuestionKind};
 use std::collections::BTreeSet;
 
+pub mod drift;
 pub mod skip;
 
 /// How far a choice's probabilities may stray from summing to 1.

@@ -505,6 +505,7 @@ impl Parallax {
             jev: turn_jev,
             tool_jev,
             signals_jev,
+            turn_review_reverted: Arc::default(),
             // 066: only an `on` turn-review site looks up pinned skip
             // thresholds; 066 refuses `on`, so this stays None.
             skip_thresholds: if config.jev.turn_review == crate::traits::classifier::JevMode::On {

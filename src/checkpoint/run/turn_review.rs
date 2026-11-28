@@ -58,6 +58,7 @@ pub(super) async fn review_beside_jev(
             transcript_path: &params.transcript_path,
             now: deps.clock.now(),
         },
+        crate::traits::classifier::JevMode::Shadow,
     ));
     // Each side notes when it finished, so the wait beyond the review is known.
     let review = async {
@@ -84,6 +85,27 @@ pub(super) async fn review_beside_jev(
 /// The stored P(yes) for question `id` in a Jev row's questions.
 fn stored_answer(questions: &serde_json::Value, id: &str) -> Option<f64> {
     questions.as_array()?.iter().find(|q| q["id"] == id)?["answer"].as_f64()
+}
+
+/// The row's skip decision under `on` (071 research R3): `None` when an
+/// answer is missing (the Jev call failed, timed out or was rejected);
+/// `blocked` when another skip condition failed; otherwise the decision.
+fn stored_skip_decision(
+    input: &SkipInput<'_>,
+    decision: SkipDecision,
+) -> Option<crate::storage::jev::StoredSkipDecision> {
+    use crate::storage::jev::StoredSkipDecision;
+    if input.contradiction.is_none() || input.capture_worthy.is_none() {
+        return None;
+    }
+    if !input.memory_configured || input.truncated || input.candidates > 0 {
+        return Some(StoredSkipDecision::Blocked);
+    }
+    Some(match decision {
+        SkipDecision::Skip => StoredSkipDecision::Skip,
+        SkipDecision::Audit => StoredSkipDecision::Audit,
+        SkipDecision::Review => StoredSkipDecision::Answers,
+    })
 }
 
 /// The 066 skip path, used only when thresholds are pinned.
@@ -132,10 +154,11 @@ pub(super) async fn review_after_jev(
             transcript_path: &params.transcript_path,
             now: deps.clock.now(),
         },
+        crate::traits::classifier::JevMode::On,
     ))
     .await;
     let wait_ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let decision = skip_decision(&SkipInput {
+    let input = SkipInput {
         thresholds: deps.skip_thresholds,
         memory_configured: deps.embedder.is_some(),
         contradiction: stored_answer(&row.questions_json, "contradiction"),
@@ -143,7 +166,9 @@ pub(super) async fn review_after_jev(
         candidates: candidates.len() + preferences.len(),
         truncated: row.truncated,
         eval_id,
-    });
+    };
+    let decision = skip_decision(&input);
+    row.skip_decision = stored_skip_decision(&input, decision);
     if decision == SkipDecision::Skip {
         row.applied = true;
         let outcome = TurnJevOutcome {

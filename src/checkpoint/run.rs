@@ -59,6 +59,9 @@ pub struct CheckpointDeps {
     pub tool_jev: Option<Arc<crate::jev::shadow::ToolJev>>,
     /// The Jev turn-signal shadow (068); `None` when the site is off.
     pub signals_jev: Option<Arc<crate::jev::shadow::SignalsJev>>,
+    /// Set when the turn-review drift check fails, or at startup when a
+    /// revert is stored for the key (071 FR-005): turns take the shadow path.
+    pub turn_review_reverted: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What one evaluation concluded, before recording.
@@ -696,8 +699,12 @@ pub async fn run_turn(
         }
 
         // One hop, three judgments (015 FR-010 · 017 research D6). With pinned
-        // thresholds (066), Jev answers first and may skip the hop.
-        let (review, row, by) = if deps.skip_thresholds.is_some() {
+        // thresholds (066), Jev answers first and may skip the hop, unless the
+        // drift check has reverted the site (071 FR-005).
+        let reverted = deps
+            .turn_review_reverted
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let (review, row, by) = if deps.skip_thresholds.is_some() && !reverted {
             review_after_jev(
                 deps,
                 params,
@@ -776,6 +783,10 @@ pub async fn run_turn(
 
     let mut evaluation = recover(evaluation, evaluated_kinds, started, "checkpoint_turn");
     evaluation.review_skipped_by = skipped_by;
+    // 071: a labeled `on` row (captured is final by now) feeds the drift check.
+    let drift_due = jev_row.as_ref().is_some_and(|j| {
+        j.row.mode == crate::traits::classifier::JevMode::On && j.row.label_json.is_some()
+    });
     record_with_jev(
         deps,
         Boundary::Turn,
@@ -799,11 +810,67 @@ pub async fn run_turn(
             tracing::warn!(%error, "checkpoint jev cost addition failed; the turn is unaffected");
         }
     }
+    if drift_due {
+        turn_review_drift(deps).await?;
+    }
     Ok((
         evaluation.result,
         evaluation.input_tokens,
         evaluation.output_tokens,
     ))
+}
+
+/// The turn-review drift check (071 FR-005): read the window for the key and,
+/// when the bound falls below the target, set the reverted flag first (this
+/// process stops skipping at once), then store the revert and log it.
+///
+/// # Errors
+///
+/// [`AppError::Storage`] when the window read or the revert write fails; the
+/// failure is logged and returned, and the flag stays set.
+async fn turn_review_drift(deps: &CheckpointDeps) -> Result<(), AppError> {
+    use crate::jev::policy::drift::{drift_check, DriftResult, DRIFT_WINDOW};
+    use crate::storage::jev_revert::{JevKey, JevRevert};
+    let Some(jev) = &deps.jev else {
+        return Ok(());
+    };
+    let key = JevKey {
+        site: crate::traits::classifier::JevSite::TurnReview,
+        jev_model: jev.model.clone(),
+        big_model: deps.model.clone(),
+        question_version: crate::jev::report::TURN_REVIEW_VERSION,
+    };
+    let window = deps
+        .storage
+        .turn_drift_window(&key, DRIFT_WINDOW)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "turn-review drift window read failed"))?;
+    let Some(result) = drift_check(&window).filter(DriftResult::fails) else {
+        return Ok(());
+    };
+    deps.turn_review_reverted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tracing::warn!(
+        caught = result.caught,
+        audited_misses = result.audited_misses,
+        bound = result.bound,
+        target = result.target,
+        "turn-review drift check failed; the site now records only (071)"
+    );
+    let revert = JevRevert {
+        id: uuid::Uuid::new_v4().to_string(),
+        created_at: deps.clock.now(),
+        key,
+        caught: result.caught,
+        audited_misses: result.audited_misses,
+        estimate: result.estimate,
+        bound: result.bound,
+        target: result.target,
+    };
+    deps.storage
+        .record_jev_revert(&revert)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "turn-review revert write failed"))
 }
 
 /// Turn-flag delivery (015 research D6): one message in delivery order
@@ -1150,6 +1217,7 @@ mod tests {
         fixed_eval_id: Option<String>,
         tool_jev: Option<Arc<crate::jev::shadow::ToolJev>>,
         signals_jev: Option<Arc<crate::jev::shadow::SignalsJev>>,
+        turn_review_reverted: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl DepsBuilder {
@@ -1168,6 +1236,7 @@ mod tests {
                 fixed_eval_id: None,
                 tool_jev: None,
                 signals_jev: None,
+                turn_review_reverted: Arc::default(),
             }
         }
 
@@ -1186,6 +1255,7 @@ mod tests {
                 fixed_eval_id: self.fixed_eval_id,
                 tool_jev: self.tool_jev,
                 signals_jev: self.signals_jev,
+                turn_review_reverted: self.turn_review_reverted,
             }
         }
     }
@@ -2225,6 +2295,7 @@ mod tests {
     }
 
     mod review_skip;
+    mod review_skip_on;
     mod tool_risk;
     mod turn_signals_jev;
 

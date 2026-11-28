@@ -14,7 +14,7 @@
 
 ## R3. Recording the skip decision
 
-- **Decision**: each `on` turn row stores its skip decision in a new `jev_records.skip_decision` column: `skip`, `audit`, `answers` (a Jev answer at or above a threshold, other conditions held) or `blocked` (another condition failed). Null for rows not decided under `on`.
+- **Decision**: each `on` turn row stores its skip decision in a new `jev_records.skip_decision` column: `skip`, `audit`, `answers` (a Jev answer at or above a threshold, other conditions held) or `blocked` (another condition failed). Null for rows not decided under `on`, and for `on` rows whose Jev call failed, timed out or was rejected (no answers, so the review runs; owner decision 2026-11-28).
 - **Rationale**: R2 needs to tell skip-eligible turns from blocked ones; the checkpoint record's `review_skipped_by` is null for both.
 
 ## R4. Where the revert lives
