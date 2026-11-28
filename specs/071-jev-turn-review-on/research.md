@@ -20,7 +20,7 @@
 ## R4. Where the revert lives
 
 - **Decision**: a new table `jev_reverts` (key columns, time, caught, audited misses, estimate, bound), one row per revert. At startup the server looks up a revert for the configured key; when one exists, turn review runs as `shadow` and the startup line says so. At runtime a failed check writes the row, logs a warning, and sets a process-wide flag that sends later turns down the shadow path.
-- **Rationale**: owner decision (clarify 5): the revert persists for its key until the key changes. A table keeps the record auditable and joins nothing else.
+- **Rationale**: owner decision (clarify 5): the revert persists for its key until the key changes. A table keeps the record auditable and joins nothing else. If the revert write fails or the turn's call is cancelled after the flag is set, the revert lives in memory only; after a restart the next labeled `on` turn reads the same window and stores it (review finding 7).
 
 ## R5. The order check
 
