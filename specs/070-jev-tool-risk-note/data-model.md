@@ -24,7 +24,7 @@ The object is present when the call is held, or when a note is sent, or both. Ab
 ## JevRecord (tool-risk site, `jev_records`)
 
 - `mode`: `on` when the site is on.
-- `applied`: `true` only when the note was sent for this call (Jev answer or risk-pattern note); `false` otherwise.
+- `applied`: `true` only when the note was sent for this call (Jev answer, or a risk-pattern note on a Bash, Write or Edit call or a tool's own name); `false` otherwise.
 - `outcome`, `error_class`, `latency_ms`, `cost_usd`, `label_json`: unchanged meaning. A risk-pattern row stays `excluded` with `error_class` `risk_pattern`, and is `applied` when its note was sent.
 
 ## Telemetry span `parallax.jev.tool_risk`

@@ -15,8 +15,8 @@ arc.
 
 * **Jev's tool-risk answer acts** (070) — with `PARALLAX_JEV_MODE_TOOL_RISK=on`, now
   the default with `TYPESAFE_API_KEY`, the PreToolUse gate waits up to 400 ms (typically 94–159 ms, on every matched call) for
-  Jev's class and, when it is `spend_or_destructive` or the call matched a risk
-  pattern, adds a factual note to Claude's context next to the call's result
+  Jev's class and, when it is `spend_or_destructive`, or a Bash, Write or Edit call or a tool's
+  own name matched a risk pattern, adds a factual note to Claude's context next to the call's result
   (`hookSpecificOutput.additionalContext`). The call is never blocked; a late or
   failed answer adds nothing. Up to 2 tool-risk requests run at once when on. The
   tool-risk span reports the gate's wait and a new `parallax.jev.applied`.
@@ -386,6 +386,12 @@ arc.
   and the `rs-trafilatura` and `robotstxt` dependencies are gone.
 
 ### Fixed
+
+* **The tool-risk pattern note fires only on Bash, Write and Edit, and on tool names** (070) — the
+  gate's risk patterns are substring matches written for commands and file edits;
+  on any other tool (seen live on the question tool) a pattern word in the text
+  produced a false "matched a destructive-command pattern" note. With the site on, other tools whose input text alone
+  matches now go to Jev instead.
 
 * **Turn-signal rows survive a cancelled end-of-turn call** (068) — the two Jev
   requests now start right after the transcript is read instead of after the

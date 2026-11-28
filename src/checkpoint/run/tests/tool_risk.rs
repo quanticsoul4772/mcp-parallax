@@ -1117,3 +1117,38 @@ fn the_critical_path_is_zero_when_no_outcome_arrives() {
     assert_eq!(tool_critical_path_ms(true, 120), 120);
     assert_eq!(tool_critical_path_ms(false, 120), 0);
 }
+
+// 070 live finding: the gate's risk patterns are written for commands and
+// file edits; on any other tool a pattern word is just text, so the call goes
+// to Jev and gets no pattern note.
+#[tokio::test]
+async fn on_a_non_hold_tool_with_a_pattern_word_goes_to_jev_and_gets_no_pattern_note() {
+    let requests = Arc::new(Mutex::new(vec![]));
+    let (result, rows) = gate_on(
+        Arc::new(Answers("read_only", Arc::clone(&requests))),
+        action_params("Grep", r#"{"pattern":"git push origin main"}"#),
+    )
+    .await;
+    assert!(note(&result).is_none(), "{:?}", note(&result));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_ne!(rows[0].outcome, JevOutcome::Excluded);
+    assert!(!rows[0].applied);
+}
+
+// 070 review finding: a tool whose own name matches a risk pattern keeps the
+// pattern note with no Jev request; only input-text matches go to Jev.
+#[tokio::test]
+async fn on_a_tool_whose_name_matches_a_pattern_keeps_the_pattern_note() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (result, rows) = gate_on(
+        Arc::new(Counting(Arc::clone(&calls))),
+        action_params("mcp__kaggle__push_kernel", r#"{"kernel":"x"}"#),
+    )
+    .await;
+    assert_eq!(
+        note(&result),
+        Some(crate::checkpoint::tool_risk::pattern_note("mcp__kaggle__push_kernel").as_str())
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(rows[0].outcome, JevOutcome::Excluded);
+}

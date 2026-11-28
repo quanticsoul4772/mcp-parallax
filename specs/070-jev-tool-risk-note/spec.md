@@ -13,8 +13,9 @@
 - Q: On risk-matched Bash, Write and Edit calls, how do the memory check and the Jev wait share time? → A: They run at the same time; the gate answers when both finish or 500 ms pass, whichever comes first; a memory check that misses the deadline stays fail-open as today (no hold), and a late Jev answer gives no note. (FR-011)
 - Q: What is the tool-risk in-flight limit when the site is on? → A: 2 when the site is `on`; `shadow` keeps 1. (FR-012)
 - Q: What does the tool-risk telemetry span report when the site is on? → A: `critical_path_ms` is the time the gate waited for Jev (0 in `shadow`), and a new boolean attribute `parallax.jev.applied` says whether the note was sent; the telemetry contract is updated for both. (FR-013)
-- Correction 2026-11-28: the earlier answer on sharing time between the memory check and the Jev wait described a case that cannot occur: the memory check runs only on risk-matched Bash, Write and Edit calls, and every risk-matched call is settled in code before Jev. FR-011 now states this. (FR-011)
+- Correction 2026-11-28: the earlier answer on sharing time between the memory check and the Jev wait described a case that cannot occur: the memory check runs only on risk-matched Bash, Write and Edit calls, and every risk-matched Bash, Write or Edit call is settled in code before Jev. FR-011 now states this. (FR-011)
 - Review finding 2026-11-28: with Jev's deadline equal to the whole 500 ms gate budget, a timed-out call ran over 500 ms end to end. The Jev wait is now 400 ms when on. (FR-002)
+- Live finding 2026-11-28: the pattern note fired on the question tool because its text contained a pattern word. The note now applies to Bash, Write and Edit, and to tools whose own name matches a pattern; other tools whose input text alone matches go to Jev. (FR-010)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -32,7 +33,7 @@ With `PARALLAX_JEV_MODE_TOOL_RISK=on`, when Jev's top answer for a pending tool 
 2. **Given** the site is `on` and the memory constraint holds a risk-matched call, **When** Jev's top answer is `spend_or_destructive`, **Then** the result keeps its hold and also carries the note.
 3. **Given** the site is `on`, **When** Jev's answer is late, failed, rejected, or another class, **Then** the result carries no note.
 4. **Given** the site is `shadow`, **When** any call is gated, **Then** the gate behaves exactly as today.
-5. **Given** a call is settled in code, **When** it is gated, **Then** no Jev request is made; a risk-pattern call carries the pattern note (FR-010) and an allowlisted call carries no note.
+5. **Given** a call is settled in code, **When** it is gated, **Then** no Jev request is made; a risk-pattern Bash, Write or Edit call carries the pattern note (FR-010) and an allowlisted call carries no note.
 6. **Given** the site is `on` and the note was sent, **When** the Jev row is stored, **Then** it is marked `applied` with mode `on`; when no note was sent, it is not marked `applied`.
 7. **Given** the site is `on` and Jev answered, **When** the gate responds, **Then** the big-model label request runs after the response and the gate never waits for it.
 8. **Given** the change is merged, **When** the checkpoint_action contract, telemetry contract, README, CLAUDE.md, `--help` and CHANGELOG are read, **Then** each describes `on` for the tool-risk site and the note.
@@ -56,7 +57,7 @@ With `PARALLAX_JEV_MODE_TOOL_RISK=on`, when Jev's top answer for a pending tool 
 - **FR-007**: The big-model label still runs after the response and is never awaited by the gate.
 - **FR-008**: `shadow` mode behavior is unchanged.
 - **FR-009**: The checkpoint_action contract, the telemetry contract, the README, CLAUDE.md, `--help` and the CHANGELOG are updated.
-- **FR-010**: When the site is `on`, a call settled in code by a risk pattern carries `additionalContext`: "Parallax tool-risk check: this {tool_name} call matched a destructive-command pattern. Calls in this class can spend money or delete or overwrite data." No Jev request is made for it.
+- **FR-010**: When the site is `on`, a call settled in code by a risk pattern carries `additionalContext`: "Parallax tool-risk check: this {tool_name} call matched a destructive-command pattern. Calls in this class can spend money or delete or overwrite data." No Jev request is made for it, when the call is a Bash, Write or Edit call or the pattern matches the tool's own name. For any other tool whose input text alone matches, the match does not settle the call: it goes to Jev like any other call. (Amended 2026-11-28 after a live false positive on the question tool; the patterns are written for commands, file edits and tool names.)
 - **FR-011**: Calls that run the memory-constraint check (risk-matched Bash, Write and Edit) never reach Jev; with the site on they carry the pattern note (FR-010) with no wait, and a fail-open result still carries it.
 - **FR-012**: With the site `on`, up to 2 tool-risk Jev requests run at once; in `shadow`, 1 as today. Waiting for a slot counts against the 400 ms Jev deadline.
 - **FR-013**: The `parallax.jev.tool_risk` span reports `critical_path_ms` as the time the gate waited for Jev (0 in `shadow`) and a new boolean attribute `parallax.jev.applied` saying whether the note was sent; the telemetry contract states both.
