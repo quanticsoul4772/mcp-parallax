@@ -277,6 +277,7 @@ fn turn_row(jev: &TurnJev, questions: &[JevQuestion], ids: &TurnIds<'_>) -> JevR
         label_source: None,
         label_cost_usd: None,
         cooldown_suppressed: None,
+        skip_decision: None,
         state_json: None,
         state_hash: None,
         transcript_ref: Some(ids.transcript_path.to_string()),

@@ -98,6 +98,7 @@ fn row(jev: &InjectionJev, source_id: &str, patterns063: &[&str], now: DateTime<
         label_source: Some("063 pattern screen".into()),
         label_cost_usd: None,
         cooldown_suppressed: None,
+        skip_decision: None,
         state_json: None,
         state_hash: None,
         transcript_ref: None,

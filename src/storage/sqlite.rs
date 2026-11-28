@@ -131,8 +131,30 @@ impl SqliteStorage {
         Self::migrate_review_skipped_by(&pool).await?;
         Self::migrate_label_cost_column(&pool).await?;
         Self::migrate_cooldown_column(&pool).await?;
+        Self::migrate_skip_decision_column(&pool).await?;
+        sqlx::raw_sql(super::jev_revert::JEV_REVERT_MIGRATION)
+            .execute(&pool)
+            .await
+            .map_err(|e| AppError::Storage(format!("jev_reverts migration failed: {e}")))?;
 
         Ok(Self { pool })
+    }
+
+    /// 071: `skip_decision` on `jev_records`, added when missing.
+    async fn migrate_skip_decision_column(pool: &SqlitePool) -> Result<(), AppError> {
+        let has = sqlx::query("PRAGMA table_info(jev_records)")
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AppError::Storage(format!("cannot inspect columns: {e}")))?
+            .iter()
+            .any(|row| row.get::<String, _>("name") == "skip_decision");
+        if !has {
+            sqlx::query("ALTER TABLE jev_records ADD COLUMN skip_decision TEXT")
+                .execute(pool)
+                .await
+                .map_err(|e| AppError::Storage(format!("skip_decision migration failed: {e}")))?;
+        }
+        Ok(())
     }
 
     /// 068: `cooldown_suppressed` on `jev_records`, added when missing.
@@ -802,6 +824,28 @@ impl Storage for SqliteStorage {
         super::jev::turn_signal_yes_kinds_since(&self.pool, session_id, since).await
     }
 
+    async fn record_jev_revert(
+        &self,
+        revert: &super::jev_revert::JevRevert,
+    ) -> Result<(), AppError> {
+        super::jev_revert::insert(&self.pool, revert).await
+    }
+
+    async fn jev_revert_for(
+        &self,
+        key: &super::jev_revert::JevKey,
+    ) -> Result<Option<super::jev_revert::JevRevert>, AppError> {
+        super::jev_revert::find(&self.pool, key).await
+    }
+
+    async fn turn_drift_window(
+        &self,
+        key: &super::jev_revert::JevKey,
+        limit: u32,
+    ) -> Result<Vec<super::jev::StoredSkipDecision>, AppError> {
+        super::jev_revert::drift_window(&self.pool, key, limit).await
+    }
+
     async fn record_checkpoint(&self, record: &CheckpointRecord) -> Result<(), AppError> {
         let signals_evaluated: Vec<&str> = record
             .signals_evaluated
@@ -1159,6 +1203,30 @@ mod tests {
             .unwrap()
             .iter()
             .any(|row| row.get::<String, _>("name") == "cooldown_suppressed");
+        assert!(has);
+    }
+
+    // 071 T001 (research R3): a jev_records table written before 071 gains
+    // `skip_decision`, and re-running the migration changes nothing.
+    #[tokio::test]
+    async fn an_old_jev_records_table_gains_skip_decision_on_open() {
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        sqlx::raw_sql("DROP TABLE jev_records; CREATE TABLE jev_records (id TEXT PRIMARY KEY);")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        SqliteStorage::migrate_skip_decision_column(&storage.pool)
+            .await
+            .unwrap();
+        SqliteStorage::migrate_skip_decision_column(&storage.pool)
+            .await
+            .unwrap();
+        let has = sqlx::query("PRAGMA table_info(jev_records)")
+            .fetch_all(&storage.pool)
+            .await
+            .unwrap()
+            .iter()
+            .any(|row| row.get::<String, _>("name") == "skip_decision");
         assert!(has);
     }
 
