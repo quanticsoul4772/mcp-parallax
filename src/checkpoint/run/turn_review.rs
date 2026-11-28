@@ -87,19 +87,21 @@ fn stored_answer(questions: &serde_json::Value, id: &str) -> Option<f64> {
     questions.as_array()?.iter().find(|q| q["id"] == id)?["answer"].as_f64()
 }
 
-/// The row's skip decision under `on` (071 research R3): `None` when an
-/// answer is missing (the Jev call failed, timed out or was rejected);
-/// `blocked` when another skip condition failed; otherwise the decision.
+/// The row's skip decision under `on` (071 research R3): `blocked` when
+/// another skip condition failed; otherwise `None` when an answer is missing
+/// (the Jev call failed, timed out or was rejected); otherwise the decision.
 fn stored_skip_decision(
     input: &SkipInput<'_>,
     decision: SkipDecision,
 ) -> Option<crate::storage::jev::StoredSkipDecision> {
     use crate::storage::jev::StoredSkipDecision;
-    if input.contradiction.is_none() || input.capture_worthy.is_none() {
-        return None;
-    }
+    // 071 review finding 2: another failed condition is `blocked` first, so
+    // memory off (no capture question asked) is not mistaken for a failed call.
     if !input.memory_configured || input.truncated || input.candidates > 0 {
         return Some(StoredSkipDecision::Blocked);
+    }
+    if input.contradiction.is_none() || input.capture_worthy.is_none() {
+        return None;
     }
     Some(match decision {
         SkipDecision::Skip => StoredSkipDecision::Skip,
@@ -227,4 +229,42 @@ pub(super) struct TurnJevOutcome {
     // step pushed the turn future past the large-future lint (064).
     pub(super) row: Box<crate::storage::jev::JevRecord>,
     pub(super) wait_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_skip_decision;
+    use crate::jev::policy::skip::{skip_decision, SkipInput, TURN_REVIEW_THRESHOLDS};
+    use crate::storage::jev::StoredSkipDecision;
+
+    fn input(memory: bool, candidates: usize, capture: Option<f64>) -> SkipInput<'static> {
+        SkipInput {
+            thresholds: TURN_REVIEW_THRESHOLDS.first().copied(),
+            memory_configured: memory,
+            contradiction: Some(0.01),
+            capture_worthy: capture,
+            candidates,
+            truncated: false,
+            eval_id: "eval-1",
+        }
+    }
+
+    // 071 review finding 2 (research R3): with memory off, capture_worthy is
+    // not asked, and a failed skip condition still stores `blocked`.
+    #[test]
+    fn memory_off_with_a_candidate_stores_blocked() {
+        let i = input(false, 1, None);
+        assert_eq!(
+            stored_skip_decision(&i, skip_decision(&i)),
+            Some(StoredSkipDecision::Blocked)
+        );
+    }
+
+    // 071 (owner's null decision): a missing answer on an otherwise
+    // skip-eligible turn stores no skip decision.
+    #[test]
+    fn a_missing_answer_on_an_eligible_turn_stores_none() {
+        let i = input(true, 0, None);
+        assert_eq!(stored_skip_decision(&i, skip_decision(&i)), None);
+    }
 }

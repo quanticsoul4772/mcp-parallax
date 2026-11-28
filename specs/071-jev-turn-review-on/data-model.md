@@ -15,7 +15,7 @@ Same two keys, added only when the order check shows a flip rate of 5% or less a
 
 - `mode`: the effective site mode, `on` or `shadow` (was always `shadow`).
 - `applied`: `true` only when the review was skipped (`skip_decision = skip`).
-- `skip_decision` (new column, TEXT, nullable): `skip`, `audit`, `answers` or `blocked` for rows decided under `on`; null otherwise, including `on` rows whose Jev call failed, timed out or was rejected. Migration: `ALTER TABLE jev_records ADD COLUMN skip_decision TEXT`, guarded by `PRAGMA table_info`.
+- `skip_decision` (new column, TEXT, nullable): `skip`, `audit`, `answers` or `blocked` for rows decided under `on`; null otherwise, including `on` rows on an otherwise skip-eligible turn whose Jev call failed, timed out or was rejected (a turn that is also blocked stores `blocked`; review finding 2). Migration: `ALTER TABLE jev_records ADD COLUMN skip_decision TEXT`, guarded by `PRAGMA table_info`.
 - `label_json`, `label_source`: unchanged; a skipped turn has no label (no review ran).
 
 ## JevRevert (new table `jev_reverts`)
