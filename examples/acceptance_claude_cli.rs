@@ -103,6 +103,7 @@ async fn part_a(config: &Config, recording: &Arc<Recording>, root: &std::path::P
         config,
         None,
         exa,
+        false,
     )
     .unwrap();
     let (server_io, client_io) = tokio::io::duplex(256 * 1024);

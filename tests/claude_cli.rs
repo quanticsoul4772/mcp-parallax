@@ -106,7 +106,14 @@ async fn serve_cli(
         DEFAULT_CLAUDE_CLI_MODEL,
         None,
     ));
-    let server = Parallax::new(client, storage.clone(), Arc::new(SystemClock), config).unwrap();
+    let server = Parallax::new(
+        client,
+        storage.clone(),
+        Arc::new(SystemClock),
+        config,
+        false,
+    )
+    .unwrap();
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let server_task = tokio::spawn(async move { server.serve(server_io).await });
     let client = ().serve(client_io).await.expect("client init");
@@ -376,6 +383,7 @@ async fn research_runs_through_the_cli() {
         &config,
         None,
         Some(exa),
+        false,
     )
     .unwrap();
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);

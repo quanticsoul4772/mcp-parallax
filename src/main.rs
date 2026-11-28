@@ -92,7 +92,14 @@ async fn main() {
     // BYOM (design §3.1): the backend is chosen by `PARALLAX_BACKEND`; the
     // factory hands back the right adapter and the server never knows which.
     let client = default_model_client(&config);
-    let server = match Parallax::new(client, storage, Arc::new(SystemClock), &config) {
+    let turn_review_reverted = turn_review_revert_at_startup(storage.as_ref(), &config).await;
+    let server = match Parallax::new(
+        client,
+        storage,
+        Arc::new(SystemClock),
+        &config,
+        turn_review_reverted,
+    ) {
         Ok(server) => server,
         Err(e) => {
             tracing::error!("server construction failed: {e}");
@@ -139,6 +146,33 @@ async fn main() {
         tracing::error!("server terminated with error: {e}");
         std::process::exit(1);
     }
+}
+
+/// 071 T008 (clarify 5): whether a drift revert is stored for the turn-review
+/// key, which keeps the site recording only until the key changes. A failed
+/// lookup stops startup, named; a found revert is logged.
+async fn turn_review_revert_at_startup(
+    storage: &dyn mcp_parallax::traits::storage::Storage,
+    config: &Config,
+) -> bool {
+    let reverted =
+        match mcp_parallax::jev::startup::stored_turn_review_revert(storage, config).await {
+            Ok(reverted) => reverted,
+            Err(e) => {
+                tracing::error!("turn-review revert lookup failed at startup: {e}");
+                std::process::exit(1);
+            }
+        };
+    if reverted {
+        tracing::warn!(
+            jev_model = %config.jev.model,
+            review_model = %config
+                .routing
+                .model_for(mcp_parallax::routing::CallSite::CheckpointReview),
+            "a turn-review drift revert is stored for this key; turn review records only (071)"
+        );
+    }
+    reverted
 }
 
 /// On `claude_cli`, the CLI must run before the server starts, so a wrong

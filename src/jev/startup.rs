@@ -115,6 +115,34 @@ pub fn wants_client(settings: &JevSettings) -> bool {
             .any(|site| mode(settings, site) != JevMode::Off)
 }
 
+/// Whether a turn-review drift revert is stored for the configured key.
+///
+/// 071 clarify 5: the key is turn review `on`, the configured Jev model, the
+/// routed checkpoint-review model and the current question version; `false`
+/// when turn review is not `on`.
+///
+/// # Errors
+///
+/// [`crate::error::AppError::Storage`] when the lookup fails.
+pub async fn stored_turn_review_revert(
+    storage: &dyn crate::traits::storage::Storage,
+    config: &crate::config::Config,
+) -> Result<bool, crate::error::AppError> {
+    if config.jev.turn_review != JevMode::On {
+        return Ok(false);
+    }
+    let key = crate::storage::jev_revert::JevKey {
+        site: JevSite::TurnReview,
+        jev_model: config.jev.model.clone(),
+        big_model: config
+            .routing
+            .model_for(crate::routing::CallSite::CheckpointReview)
+            .to_string(),
+        question_version: crate::jev::report::TURN_REVIEW_VERSION,
+    };
+    Ok(storage.jev_revert_for(&key).await?.is_some())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -133,6 +161,56 @@ mod tests {
             turn_signals: JevMode::Off,
             send_user_text: false,
         }
+    }
+
+    // 071 T008 (clarify 5): a stored revert for exactly the configured key
+    // is found; another key's revert, or a site not `on`, is not.
+    #[tokio::test]
+    async fn stored_turn_review_revert_is_true_only_for_the_configured_key() {
+        use crate::storage::jev_revert::{JevKey, JevRevert};
+        use crate::storage::SqliteStorage;
+        use crate::traits::classifier::JevSite;
+        use crate::traits::storage::Storage;
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        let mut config = crate::config::test_config();
+        config.jev = settings(Some("k"), JevMode::On, JevMode::Off);
+        let review_model = config
+            .routing
+            .model_for(crate::routing::CallSite::CheckpointReview)
+            .to_string();
+        let revert = |id: &str, big_model: &str| JevRevert {
+            id: id.into(),
+            created_at: chrono::Utc::now(),
+            key: JevKey {
+                site: JevSite::TurnReview,
+                jev_model: DEFAULT_JEV_MODEL.into(),
+                big_model: big_model.into(),
+                question_version: crate::jev::report::TURN_REVIEW_VERSION,
+            },
+            caught: 59,
+            audited_misses: 1,
+            estimate: 59.0 / 69.0,
+            bound: 0.77,
+            target: 0.9,
+        };
+        storage
+            .record_jev_revert(&revert("other", "some-other-review-model"))
+            .await
+            .unwrap();
+        assert!(!super::stored_turn_review_revert(&storage, &config)
+            .await
+            .unwrap());
+        storage
+            .record_jev_revert(&revert("mine", &review_model))
+            .await
+            .unwrap();
+        assert!(super::stored_turn_review_revert(&storage, &config)
+            .await
+            .unwrap());
+        config.jev.turn_review = JevMode::Shadow;
+        assert!(!super::stored_turn_review_revert(&storage, &config)
+            .await
+            .unwrap());
     }
 
     // 067 review finding 11: the tool-risk line appears in shadow, names the
