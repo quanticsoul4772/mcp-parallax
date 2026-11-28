@@ -106,6 +106,7 @@
     "label_source": { "type": ["string", "null"] },
     "cooldown_suppressed": { "description": "Turn signals (068): the signal kinds whose yes answer would have been suppressed by the cooldown (session plus kind); null on other sites.", "type": ["array", "null"], "items": { "type": "string" } },
     "label_cost_usd": { "description": "Tool risk (067): the label call's cost; null where no label call was made.", "type": ["number", "null"], "minimum": 0 },
+    "skip_decision": { "description": "Turn review (071): the skip decision for a row decided under `on`: skip, audit, answers (a Jev answer at or above a threshold, other conditions held) or blocked (another skip condition failed); null otherwise.", "enum": ["skip", "audit", "answers", "blocked", null] },
     "state_json": { "description": "Research only: the redacted state sent, for replay.", "type": ["object", "null"] },
     "state_hash": { "type": ["string", "null"] },
     "transcript_ref": { "type": ["string", "null"] },

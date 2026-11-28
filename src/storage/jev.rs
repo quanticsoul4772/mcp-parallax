@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS jev_records (
     label_source      TEXT,
     label_cost_usd    REAL,
     cooldown_suppressed TEXT,
+    skip_decision     TEXT,
     state_json        TEXT,
     state_hash        TEXT,
     transcript_ref    TEXT,
@@ -80,6 +81,41 @@ impl JevOutcome {
     }
 }
 
+/// A turn-review row's skip decision under `on` (071 research R3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredSkipDecision {
+    /// The review was skipped.
+    Skip,
+    /// It would skip, but the turn was in the audit share and was reviewed.
+    Audit,
+    /// A Jev answer was at or above a threshold; every other skip condition held.
+    Answers,
+    /// Another skip condition failed (a candidate, memory off, truncated state).
+    Blocked,
+}
+
+impl StoredSkipDecision {
+    /// Every decision, in the contract's order.
+    pub const ALL: &'static [Self] = &[Self::Skip, Self::Audit, Self::Answers, Self::Blocked];
+
+    /// The stored string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Audit => "audit",
+            Self::Answers => "answers",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    /// Parse a stored string.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|d| d.as_str() == s)
+    }
+}
+
 /// One `jev_records` row; see the schema for each field's meaning.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(missing_docs)] // one field per column, documented in the schema file
@@ -110,6 +146,9 @@ pub struct JevRecord {
     /// Turn signals (068): the signal kinds whose yes answer would have been
     /// suppressed by the cooldown; `None` on other sites.
     pub cooldown_suppressed: Option<Vec<String>>,
+    /// Turn review (071): the skip decision for a row decided under `on`;
+    /// `None` otherwise.
+    pub skip_decision: Option<StoredSkipDecision>,
     pub state_json: Option<Value>,
     pub state_hash: Option<String>,
     pub transcript_ref: Option<String>,
@@ -151,9 +190,9 @@ pub async fn insert(pool: &SqlitePool, rows: &[JevRecord]) -> Result<(), AppErro
                 site, mode, questions_json, model_requested, model_answered, outcome,
                 error_class, request_id, latency_ms, input_tokens, cost_usd, applied,
                 eval_id, invocation_id, claim_key, source_ids, label_json, label_source,
-                label_cost_usd, cooldown_suppressed, state_json, state_hash, transcript_ref,
-                redaction_count, truncated)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                label_cost_usd, cooldown_suppressed, skip_decision, state_json, state_hash,
+                transcript_ref, redaction_count, truncated)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&r.id)
         .bind(r.created_at.to_rfc3339())
@@ -179,6 +218,7 @@ pub async fn insert(pool: &SqlitePool, rows: &[JevRecord]) -> Result<(), AppErro
         .bind(&r.label_source)
         .bind(r.label_cost_usd)
         .bind(json_text(r.cooldown_suppressed.as_ref())?)
+        .bind(r.skip_decision.map(StoredSkipDecision::as_str))
         .bind(json_text(r.state_json.as_ref())?)
         .bind(&r.state_hash)
         .bind(&r.transcript_ref)
@@ -354,6 +394,10 @@ fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<JevRecord, AppError> {
         label_source: row.get("label_source"),
         label_cost_usd: row.get("label_cost_usd"),
         cooldown_suppressed: parse_json(row.get("cooldown_suppressed"), "cooldown_suppressed")?,
+        skip_decision: row
+            .get::<Option<String>, _>("skip_decision")
+            .map(|s| StoredSkipDecision::parse(&s).ok_or_else(|| bad("skip_decision", &s)))
+            .transpose()?,
         state_json: parse_json(row.get("state_json"), "state_json")?,
         state_hash: row.get("state_hash"),
         transcript_ref: row.get("transcript_ref"),
@@ -533,6 +577,26 @@ mod tests {
         assert!(schema["properties"]["cooldown_suppressed"].is_object());
     }
 
+    // 071 T001 (research R3): the stored skip decisions are the contract's
+    // enum, in order, plus null.
+    #[test]
+    fn skip_decision_strings_match_the_contract_enum() {
+        use super::StoredSkipDecision;
+        let mut names: Vec<serde_json::Value> = StoredSkipDecision::ALL
+            .iter()
+            .map(|d| serde_json::json!(d.as_str()))
+            .collect();
+        names.push(serde_json::Value::Null);
+        assert_eq!(
+            schema()["properties"]["skip_decision"]["enum"],
+            serde_json::Value::Array(names)
+        );
+        for d in StoredSkipDecision::ALL {
+            assert_eq!(StoredSkipDecision::parse(d.as_str()), Some(*d));
+        }
+        assert_eq!(StoredSkipDecision::parse("review"), None);
+    }
+
     #[test]
     fn outcomes_are_the_published_list_plus_excluded() {
         for outcome in Outcome::ALL {
@@ -578,6 +642,7 @@ mod tests {
             label_source: Some("claude-opus-4-8/verify-v1".into()),
             label_cost_usd: None,
             cooldown_suppressed: None,
+            skip_decision: None,
             state_json: Some(serde_json::json!({ "claim": "The sky is blue." })),
             state_hash: None,
             transcript_ref: None,
@@ -596,6 +661,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(storage.load_jev_records().await.unwrap(), vec![written]);
+    }
+
+    // 071 T001 (research R3): every skip decision on a turn row reads back
+    // unchanged.
+    #[tokio::test]
+    async fn skip_decision_round_trips_through_insert_and_load() {
+        use super::StoredSkipDecision;
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        let mut rows: Vec<JevRecord> = StoredSkipDecision::ALL
+            .iter()
+            .map(|d| {
+                let mut r = record(&format!("row-{}", d.as_str()));
+                r.site = JevSite::TurnReview;
+                r.mode = JevMode::On;
+                r.skip_decision = Some(*d);
+                r
+            })
+            .collect();
+        storage.record_jev(&rows).await.unwrap();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(storage.load_jev_records().await.unwrap(), rows);
     }
 
     // 068 T014 (FR-007, plan D3): the session's turn-signal kinds answered

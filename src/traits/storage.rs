@@ -122,6 +122,38 @@ pub trait Storage: Send + Sync {
         since: DateTime<Utc>,
     ) -> Result<Vec<String>, AppError>;
 
+    /// Persist one drift-check revert (071 research R4).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] if the write fails.
+    async fn record_jev_revert(
+        &self,
+        revert: &crate::storage::jev_revert::JevRevert,
+    ) -> Result<(), AppError>;
+
+    /// The newest stored revert for exactly `key`, if any (071 clarify 5).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or a contract-violating row.
+    async fn jev_revert_for(
+        &self,
+        key: &crate::storage::jev_revert::JevKey,
+    ) -> Result<Option<crate::storage::jev_revert::JevRevert>, AppError>;
+
+    /// The skip decisions of the last `limit` eligible positive `on`
+    /// turn-review rows for `key`, newest first (071 data model, drift window).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or a contract-violating row.
+    async fn turn_drift_window(
+        &self,
+        key: &crate::storage::jev_revert::JevKey,
+        limit: u32,
+    ) -> Result<Vec<crate::storage::jev::StoredSkipDecision>, AppError>;
+
     /// Signal keys delivered (verdict ≠ silence, not suppressed) in this
     /// session since `since` — the FR-010 cooldown lookup.
     ///

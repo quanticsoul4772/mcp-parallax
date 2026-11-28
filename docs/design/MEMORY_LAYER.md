@@ -107,6 +107,11 @@ forgetting but by recalling badly.
 > exists, the hop, and with it the capture judgment, is skipped, except for a 10% audit
 > share. A capture-worthy turn that Jev misses is the harm the promotion rule's recall bound
 > guards against.
+>
+> **2026-11-28 amendment (071).** The skip is on by owner decision (thresholds 0.3/0.3, order
+> check recorded); a drift check over audited positives stores a revert that turns the skip off
+> for its key. Live data had no review-positive version-2 turns, so the recall bound has no
+> measured basis yet.
 
 Storing everything is as bad as storing nothing. Four consolidation levers
 ([Letta](https://www.letta.com/blog/agent-memory), [mem0](https://mem0.ai/blog/memory-eviction-and-forgetting-in-ai-agents)):

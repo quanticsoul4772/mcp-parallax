@@ -1,6 +1,8 @@
-//! The end-of-turn review skip (066 FR-009): pinned tables and a pure
-//! decision. Off in 066: both tables are empty, so nothing can skip, and
-//! `PARALLAX_JEV_MODE_TURN_REVIEW=on` is refused at startup.
+//! The end-of-turn review skip (066 FR-009): pinned tables and a pure decision.
+//!
+//! 071: two threshold entries are pinned by owner decision; the order-check
+//! table fills only after the order check passes (T010); without both, `on`
+//! is a startup error and the default stays `shadow`.
 
 use crate::checkpoint::fnv1a64;
 
@@ -24,8 +26,24 @@ pub struct ThresholdEntry {
     pub capture_worthy_no: f64,
 }
 
-/// Pinned thresholds; empty until the promotion feature fills them.
-pub const TURN_REVIEW_THRESHOLDS: &[ThresholdEntry] = &[];
+/// Pinned thresholds: 0.3 for both questions on `jev-1.14.0`, question
+/// version 2, for both review models (071, owner decision 2026-11-28).
+pub const TURN_REVIEW_THRESHOLDS: &[ThresholdEntry] = &[
+    ThresholdEntry {
+        jev_model: "jev-1.14.0",
+        big_model: "claude-sonnet-5-5",
+        question_version: 2,
+        contradiction_no: 0.3,
+        capture_worthy_no: 0.3,
+    },
+    ThresholdEntry {
+        jev_model: "jev-1.14.0",
+        big_model: "claude-opus-4-8",
+        question_version: 2,
+        contradiction_no: 0.3,
+        capture_worthy_no: 0.3,
+    },
+];
 
 /// A recorded order check (FR-010), keyed the same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +56,23 @@ pub struct OrderCheckEntry {
     pub question_version: u32,
 }
 
-/// Recorded order checks; empty until one is run and recorded.
-pub const TURN_REVIEW_ORDER_CHECKED: &[OrderCheckEntry] = &[];
+/// Recorded order checks (071 T010, 2026-11-28).
+///
+/// Flips at 0.3 were 0/100 for `contradiction` and 1/100 for
+/// `capture_worthy` on `jev-1.14.0`, question version 2; the check asks Jev
+/// only, so both review models are recorded.
+pub const TURN_REVIEW_ORDER_CHECKED: &[OrderCheckEntry] = &[
+    OrderCheckEntry {
+        jev_model: "jev-1.14.0",
+        big_model: "claude-sonnet-5-5",
+        question_version: 2,
+    },
+    OrderCheckEntry {
+        jev_model: "jev-1.14.0",
+        big_model: "claude-opus-4-8",
+        question_version: 2,
+    },
+];
 
 /// The entry for exactly this Jev model, big model and question version.
 #[must_use]
@@ -175,12 +208,22 @@ mod tests {
         }
     }
 
+    // 071 T004 and T010 (FR-003, FR-004): two 0.3/0.3 threshold entries and
+    // two order-check entries (flips at 0.3: contradiction 0/100,
+    // capture_worthy 1/100, 2026-11-28) are pinned for both review models.
     #[test]
-    fn both_pinned_tables_are_empty_in_066() {
-        assert!(TURN_REVIEW_THRESHOLDS.is_empty());
-        assert!(TURN_REVIEW_ORDER_CHECKED.is_empty());
-        assert_eq!(thresholds_for(TURN_REVIEW_THRESHOLDS, JEV, BIG, 2), None);
-        assert!(!order_checked(TURN_REVIEW_ORDER_CHECKED, JEV, BIG, 2));
+    fn the_071_threshold_and_order_check_entries_are_pinned() {
+        assert_eq!(TURN_REVIEW_THRESHOLDS.len(), 2);
+        assert_eq!(TURN_REVIEW_ORDER_CHECKED.len(), 2);
+        for big in ["claude-sonnet-5-5", BIG] {
+            let pinned = thresholds_for(TURN_REVIEW_THRESHOLDS, JEV, big, 2)
+                .map(|e| (e.contradiction_no, e.capture_worthy_no));
+            assert_eq!(pinned, Some((0.3, 0.3)), "{big}");
+            assert!(
+                order_checked(TURN_REVIEW_ORDER_CHECKED, JEV, big, 2),
+                "{big}"
+            );
+        }
     }
 
     #[test]

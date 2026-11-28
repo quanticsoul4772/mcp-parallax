@@ -11,13 +11,13 @@ use crate::traits::classifier::{Classifier, JevAnswer, JevRequest, JevResponse};
 use std::sync::Mutex;
 use std::time::Duration as StdDuration;
 
-const PINNED: &str = "jev-1.14.0";
+pub(super) const PINNED: &str = "jev-1.14.0";
 const FINAL: &str = "Everything completed without surprises today.";
 
-type Shared<T> = Arc<Mutex<Vec<T>>>;
+pub(super) type Shared<T> = Arc<Mutex<Vec<T>>>;
 
 /// A Jev that answers every question with `p`.
-struct Answers(f64);
+pub(super) struct Answers(pub(super) f64);
 
 #[async_trait::async_trait]
 impl Classifier for Answers {
@@ -40,7 +40,7 @@ impl Classifier for Answers {
 }
 
 /// A Jev that fails every call.
-struct Failing;
+pub(super) struct Failing;
 
 #[async_trait::async_trait]
 impl Classifier for Failing {
@@ -66,7 +66,7 @@ impl Classifier for Hanging {
     }
 }
 
-fn thresholds() -> ThresholdEntry {
+pub(super) fn thresholds() -> ThresholdEntry {
     ThresholdEntry {
         jev_model: PINNED,
         big_model: "claude-opus-4-8",
@@ -76,7 +76,7 @@ fn thresholds() -> ThresholdEntry {
     }
 }
 
-fn eval_id(audited: bool) -> String {
+pub(super) fn eval_id(audited: bool) -> String {
     (0..10_000)
         .map(|n| format!("eval-{n}"))
         .find(|id| in_audit_share(id) == audited)
@@ -97,14 +97,14 @@ fn cleared() -> Completion {
     }
 }
 
-struct Turn {
-    checkpoints: Shared<CheckpointRecord>,
-    rows: Shared<JevRecord>,
+pub(super) struct Turn {
+    pub(super) checkpoints: Shared<CheckpointRecord>,
+    pub(super) rows: Shared<JevRecord>,
 }
 
 /// A memory-configured turn with no candidates, Jev beside it, and the given
 /// classifier, thresholds and evaluation id.
-fn turn(
+pub(super) fn turn(
     classifier: Arc<dyn Classifier>,
     thresholds: Option<ThresholdEntry>,
     eval_id: &str,
@@ -152,7 +152,7 @@ fn turn(
     (b, written)
 }
 
-async fn run(b: DepsBuilder) {
+pub(super) async fn run(b: DepsBuilder) {
     run_turn(&b.build(), &turn_params(FINAL, false), None)
         .await
         .unwrap();
@@ -179,13 +179,17 @@ async fn a_confident_no_outside_the_audit_share_skips_the_review() {
 
 #[tokio::test]
 async fn a_turn_in_the_audit_share_gets_the_review_anyway() {
-    let (b, w) = turn(
+    let (mut b, w) = turn(
         Arc::new(Answers(0.01)),
         Some(thresholds()),
         &eval_id(true),
         1,
         true,
     );
+    // 071: a labeled `on` row feeds the drift check.
+    b.storage
+        .expect_turn_drift_window()
+        .returning(|_, _| Ok(vec![]));
     run(b).await;
     let record = w.checkpoints.lock().unwrap()[0].clone();
     assert_eq!(record.review_skipped_by, Some(ReviewSkippedBy::Audit));
@@ -195,13 +199,17 @@ async fn a_turn_in_the_audit_share_gets_the_review_anyway() {
 
 #[tokio::test]
 async fn an_answer_above_its_threshold_runs_the_review() {
-    let (b, w) = turn(
+    let (mut b, w) = turn(
         Arc::new(Answers(0.9)),
         Some(thresholds()),
         &eval_id(false),
         1,
         true,
     );
+    // 071: a labeled `on` row feeds the drift check.
+    b.storage
+        .expect_turn_drift_window()
+        .returning(|_, _| Ok(vec![]));
     run(b).await;
     let record = w.checkpoints.lock().unwrap()[0].clone();
     assert_eq!(record.review_skipped_by, None);
@@ -210,13 +218,17 @@ async fn an_answer_above_its_threshold_runs_the_review() {
 
 #[tokio::test]
 async fn a_failed_jev_call_runs_the_review() {
-    let (b, w) = turn(
+    let (mut b, w) = turn(
         Arc::new(Failing),
         Some(thresholds()),
         &eval_id(false),
         1,
         true,
     );
+    // 071: a labeled `on` row feeds the drift check.
+    b.storage
+        .expect_turn_drift_window()
+        .returning(|_, _| Ok(vec![]));
     run(b).await;
     assert_eq!(w.checkpoints.lock().unwrap()[0].review_skipped_by, None);
 }
@@ -252,13 +264,17 @@ async fn without_thresholds_the_review_runs_beside_jev_as_before() {
 // not skip is at most the turn deadline.
 #[tokio::test]
 async fn a_hanging_jev_delays_the_review_by_at_most_its_deadline() {
-    let (b, w) = turn(
+    let (mut b, w) = turn(
         Arc::new(Hanging),
         Some(thresholds()),
         &eval_id(false),
         1,
         true,
     );
+    // 071: a labeled `on` row feeds the drift check.
+    b.storage
+        .expect_turn_drift_window()
+        .returning(|_, _| Ok(vec![]));
     let started = std::time::Instant::now();
     run(b).await;
     // The turn's Jev deadline here is 50 ms; 250 ms of margin absorbs

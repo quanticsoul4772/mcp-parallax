@@ -84,7 +84,14 @@ pub async fn serve(
     let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
     let anthropic =
         Arc::new(AnthropicClient::with_base_url(&config, &mock.uri()).with_backoff_base_ms(1));
-    let server = Parallax::new(anthropic, storage.clone(), Arc::new(SystemClock), &config).unwrap();
+    let server = Parallax::new(
+        anthropic,
+        storage.clone(),
+        Arc::new(SystemClock),
+        &config,
+        false,
+    )
+    .unwrap();
 
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let server_task = tokio::spawn(async move { server.serve(server_io).await });
@@ -121,6 +128,7 @@ pub async fn serve_with_memory(
         Arc::new(SystemClock),
         &config,
         Some(voyage),
+        false,
     )
     .unwrap();
 
@@ -189,6 +197,7 @@ pub async fn serve_with_research(
         &config,
         None,
         Some(exa),
+        false,
     )
     .unwrap();
 
@@ -342,7 +351,14 @@ pub async fn serve_with_grounded(
     let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
     let anthropic =
         Arc::new(AnthropicClient::with_base_url(&config, &mock.uri()).with_backoff_base_ms(1));
-    let server = Parallax::new(anthropic, storage.clone(), Arc::new(SystemClock), &config).unwrap();
+    let server = Parallax::new(
+        anthropic,
+        storage.clone(),
+        Arc::new(SystemClock),
+        &config,
+        false,
+    )
+    .unwrap();
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let server_task = tokio::spawn(async move { server.serve(server_io).await });
     let client = ().serve(client_io).await.expect("client init");

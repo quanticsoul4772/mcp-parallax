@@ -180,6 +180,7 @@ async fn main() {
         storage.clone(),
         Arc::new(SystemClock),
         &cfg,
+        false,
     )
     .unwrap();
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);

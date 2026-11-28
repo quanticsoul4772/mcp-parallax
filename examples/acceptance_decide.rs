@@ -63,7 +63,14 @@ async fn serve(
     let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
     let anthropic =
         Arc::new(AnthropicClient::with_base_url(&cfg, &mock.uri()).with_backoff_base_ms(1));
-    let server = Parallax::new(anthropic, storage.clone(), Arc::new(SystemClock), &cfg).unwrap();
+    let server = Parallax::new(
+        anthropic,
+        storage.clone(),
+        Arc::new(SystemClock),
+        &cfg,
+        false,
+    )
+    .unwrap();
     let (sio, cio) = tokio::io::duplex(64 * 1024);
     let task = tokio::spawn(async move { server.serve(sio).await });
     let client = ().serve(cio).await.unwrap();

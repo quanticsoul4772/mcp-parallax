@@ -356,6 +356,11 @@ pub struct JevSpanSummary {
     /// Kept pages the injection screen could not screen (065); `None`
     /// without injection rows.
     pub injection_unscreened: Option<u32>,
+    /// Turn review (071): whether the review was skipped; `None` without a
+    /// turn-review row.
+    pub turn_applied: Option<bool>,
+    /// Turn review (071): the row's skip decision; `None` when it has none.
+    pub skip_decision: Option<&'static str>,
 }
 
 impl JevSpanSummary {
@@ -387,8 +392,13 @@ impl JevSpanSummary {
             (!injection.is_empty())
                 .then(|| count(injection.iter().filter(|r| keep(band(r))).count()))
         };
+        let turn = rows.iter().find(|r| r.site == JevSite::TurnReview);
         Self {
             mode,
+            turn_applied: turn.map(|r| r.applied),
+            skip_decision: turn
+                .and_then(|r| r.skip_decision)
+                .map(crate::storage::jev::StoredSkipDecision::as_str),
             injection_warned: injection_count(&|b| b.as_deref() == Some("warned")),
             injection_unscreened: (!injection.is_empty()).then(|| {
                 count(
@@ -443,6 +453,13 @@ impl JevSpanSummary {
                 "parallax.jev.injection.unscreened",
                 i64::from(unscreened),
             ));
+        }
+        // 071: a turn-review row's skip outcome.
+        if let Some(applied) = self.turn_applied {
+            attributes.push(KeyValue::new("parallax.jev.applied", applied));
+        }
+        if let Some(decision) = self.skip_decision {
+            attributes.push(KeyValue::new("parallax.jev.skip_decision", decision));
         }
         if checkpoint {
             if let Some(latency) = self.latency_ms {
@@ -773,6 +790,47 @@ pub fn emit_tool_risk(row: &crate::storage::jev::JevRecord, critical_path_ms: u6
 /// written, off the Stop hook's response path; the critical path is zero.
 pub fn emit_turn_signals(row: &crate::storage::jev::JevRecord) {
     emit_off_path_row(row, "parallax.jev.turn_signals", 0, false);
+}
+
+/// Mirror one stored turn-review drift revert (071) as its own span, at the
+/// same exit point as its write; the turn's checkpoint span is already
+/// written, so the revert has no parent.
+pub fn emit_turn_review_revert(revert: &crate::storage::jev_revert::JevRevert) {
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(handles) = HANDLES.get() else {
+        return;
+    };
+    let attributes = vec![
+        KeyValue::new("parallax.jev.site", revert.key.site.as_str()),
+        KeyValue::new("parallax.jev.drift.jev_model", revert.key.jev_model.clone()),
+        KeyValue::new(
+            "parallax.jev.drift.review_model",
+            revert.key.big_model.clone(),
+        ),
+        KeyValue::new(
+            "parallax.jev.drift.question_version",
+            i64::from(revert.key.question_version),
+        ),
+        KeyValue::new("parallax.jev.drift.caught", i64::from(revert.caught)),
+        KeyValue::new(
+            "parallax.jev.drift.audited_misses",
+            i64::from(revert.audited_misses),
+        ),
+        KeyValue::new("parallax.jev.drift.bound", revert.bound),
+        KeyValue::new("parallax.jev.drift.target", revert.target),
+    ];
+    let (start, end) = record_window(revert.created_at, 0);
+    let mut span = handles
+        .tracer
+        .span_builder("parallax.jev.turn_review_revert")
+        .with_kind(SpanKind::Internal)
+        .with_start_time(start)
+        .with_attributes(attributes)
+        .start_with_context(&handles.tracer, &parent_context(None));
+    span.set_status(Status::Ok);
+    span.end_with_timestamp(end);
 }
 
 /// One Jev row written off a hook's response path, as a span named `name`
@@ -1687,6 +1745,7 @@ mod tests {
             label_source: None,
             label_cost_usd: None,
             cooldown_suppressed: None,
+            skip_decision: None,
             state_json: None,
             state_hash: None,
             transcript_ref: None,
@@ -1757,6 +1816,8 @@ mod tests {
             critical_path_ms: 3,
             injection_warned: None,
             injection_unscreened: None,
+            turn_applied: None,
+            skip_decision: None,
         }
     }
 
@@ -1907,6 +1968,106 @@ mod tests {
             Some("120")
         );
         assert_eq!(int(attrs, "parallax.jev.applied").as_deref(), Some("true"));
+    }
+
+    // 071 T009 (contract delta): an `on` turn-review row reports its mode,
+    // whether the review was skipped, and its skip decision.
+    #[test]
+    fn a_turn_review_on_row_reports_mode_applied_and_skip_decision() {
+        let mut row = crate::jev::shadow::tests_support::claim_row();
+        row.site = crate::traits::classifier::JevSite::TurnReview;
+        row.mode = crate::traits::classifier::JevMode::On;
+        row.applied = true;
+        row.skip_decision = Some(crate::storage::jev::StoredSkipDecision::Skip);
+        let attrs =
+            JevSpanSummary::from_rows(std::slice::from_ref(&row), 0, row.mode).attributes(true);
+        assert_eq!(int(&attrs, "parallax.jev.mode").as_deref(), Some("on"));
+        assert_eq!(int(&attrs, "parallax.jev.applied").as_deref(), Some("true"));
+        assert_eq!(
+            int(&attrs, "parallax.jev.skip_decision").as_deref(),
+            Some("skip")
+        );
+    }
+
+    // 071 T009: a shadow turn-review row reports applied false and no skip
+    // decision.
+    #[test]
+    fn a_shadow_turn_row_has_applied_false_and_no_skip_decision() {
+        let mut row = crate::jev::shadow::tests_support::claim_row();
+        row.site = crate::traits::classifier::JevSite::TurnReview;
+        row.mode = crate::traits::classifier::JevMode::Shadow;
+        let attrs =
+            JevSpanSummary::from_rows(std::slice::from_ref(&row), 0, row.mode).attributes(true);
+        assert_eq!(int(&attrs, "parallax.jev.mode").as_deref(), Some("shadow"));
+        assert_eq!(
+            int(&attrs, "parallax.jev.applied").as_deref(),
+            Some("false")
+        );
+        assert_eq!(int(&attrs, "parallax.jev.skip_decision"), None);
+    }
+
+    // 071 T009 (owner decision: a separate span): a stored drift revert is
+    // exported as its own span.
+    #[test]
+    fn a_turn_review_revert_is_exported_as_its_own_span() {
+        use crate::storage::jev_revert::{JevKey, JevRevert};
+        let (spans, _, guard) = test_handles();
+        let revert = JevRevert {
+            id: "revert-span-probe".into(),
+            created_at: Utc::now(),
+            key: JevKey {
+                site: crate::traits::classifier::JevSite::TurnReview,
+                jev_model: "jev-1.14.0".into(),
+                big_model: "revert-span-probe-model".into(),
+                question_version: 2,
+            },
+            caught: 59,
+            audited_misses: 1,
+            estimate: 59.0 / 69.0,
+            bound: 0.772,
+            target: 0.9,
+        };
+        emit_turn_review_revert(&revert);
+        guard.tracer_provider.force_flush().unwrap();
+
+        let exported = spans.get_finished_spans().unwrap();
+        let span = exported
+            .iter()
+            .find(|s| {
+                s.name == "parallax.jev.turn_review_revert"
+                    && int(&s.attributes, "parallax.jev.drift.review_model").as_deref()
+                        == Some("revert-span-probe-model")
+            })
+            .expect("revert span exported");
+        let attrs = &span.attributes;
+        assert_eq!(
+            int(attrs, "parallax.jev.site").as_deref(),
+            Some("turn_review")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.jev_model").as_deref(),
+            Some("jev-1.14.0")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.question_version").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.caught").as_deref(),
+            Some("59")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.audited_misses").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.bound").as_deref(),
+            Some("0.772")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.target").as_deref(),
+            Some("0.9")
+        );
     }
 
     // 068 T012 (plan D7a): a turn-signal row is exported when it is written,

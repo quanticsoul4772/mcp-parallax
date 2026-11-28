@@ -105,6 +105,7 @@ async fn redaction_runs_before_the_cut_and_the_sentence_split() {
             transcript_path: "t.jsonl",
             now: chrono::Utc::now(),
         },
+        crate::traits::classifier::JevMode::Shadow,
     )
     .await;
     assert!(row.truncated);

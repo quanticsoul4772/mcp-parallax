@@ -95,7 +95,7 @@ data).
 | `parallax.checkpoint.review_skipped_by` | string | `jev` \| `audit` (066): present only when the review was skipped or audited |
 | `parallax.checkpoint.cost_usd` | double | review-hop cost (0 for pure paths) |
 | `parallax.session_id` | string | the **harness session id** from the hook params (note: invocation spans carry the server's per-process session UUID; checkpoint spans carry the harness's — the useful correlation key at each level) |
-| `parallax.jev.mode` / `.requests` / `.failures` / `.cost_usd` / `.latency_ms` / `.critical_path_ms` | string / int / int / double / int / int | **added 064**: turn boundary only, when its Jev site is in shadow and the review ran: mode, requests (0 or 1), requests not ending in success, Jev cost (equal to the record's `jev_cost_usd`), the request's wall time, time waited on Jev beyond the review. From the evaluation's `jev_records` row; absent otherwise |
+| `parallax.jev.mode` / `.requests` / `.failures` / `.cost_usd` / `.latency_ms` / `.critical_path_ms` | string / int / int / double / int / int | **added 064**: turn boundary only, when its Jev site is in shadow or on and a Jev row exists: mode (the row's: `on` on the skip path, else `shadow`), requests (0 or 1), requests not ending in success, Jev cost (equal to the record's `jev_cost_usd`), the request's wall time, the time the turn waited on Jev (the whole Jev time on the `on` path, where Jev answers before the review; the time beyond the review in shadow). **Amended 071**: plus `parallax.jev.applied` (boolean, true when the review was skipped) and `parallax.jev.skip_decision` (`skip`\|`audit`\|`answers`\|`blocked`, absent when the row has none). From the evaluation's `jev_records` row; absent otherwise |
 
 > **Amendment (2026-11-24, feature 064).** The `parallax.jev.*` attributes come from the call's `jev_records` rows, not the invocation or checkpoint record. They are computed at the same exit point from the rows being written, so they agree with `jev_records`; `parallax.jev.cost_usd` equals the record's `jev_cost_usd`, except on the turn span since 068: there it covers the turn-review request only, because each turn-signal row's cost is added to the record after the span is exported.
 
@@ -108,6 +108,10 @@ data).
 ### `parallax.jev.turn_signals` — one per turn-signal row (kind INTERNAL)
 
 **Added 068.** Exported when the row is written, off the Stop hook's response path, usually before the checkpoint record (with none when the call is cancelled), so it is its own trace root with no caller trace. Attributes: as `parallax.jev.tool_risk` (mode `shadow`, requests 0 or 1, failures, cost_usd when known and equal to the row's `cost_usd`, latency_ms when a request ran, critical_path_ms 0 by design, session_id). Never the state, the answer or the user text.
+
+### `parallax.jev.turn_review_revert` — one per stored drift revert (kind INTERNAL)
+
+**Added 071.** Exported when a failed turn-review drift check's revert is stored, after the turn's checkpoint record, so it is its own trace root with no caller trace. Attributes: `parallax.jev.site` (`turn_review`), `parallax.jev.drift.jev_model`, `parallax.jev.drift.review_model`, `parallax.jev.drift.question_version`, `parallax.jev.drift.caught`, `parallax.jev.drift.audited_misses`, `parallax.jev.drift.bound`, `parallax.jev.drift.target`.
 
 ## Metrics
 

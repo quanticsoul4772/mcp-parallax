@@ -92,7 +92,14 @@ async fn main() {
     // BYOM (design §3.1): the backend is chosen by `PARALLAX_BACKEND`; the
     // factory hands back the right adapter and the server never knows which.
     let client = default_model_client(&config);
-    let server = match Parallax::new(client, storage, Arc::new(SystemClock), &config) {
+    let turn_review_reverted = turn_review_revert_at_startup(storage.as_ref(), &config).await;
+    let server = match Parallax::new(
+        client,
+        storage,
+        Arc::new(SystemClock),
+        &config,
+        turn_review_reverted,
+    ) {
         Ok(server) => server,
         Err(e) => {
             tracing::error!("server construction failed: {e}");
@@ -139,6 +146,24 @@ async fn main() {
         tracing::error!("server terminated with error: {e}");
         std::process::exit(1);
     }
+}
+
+/// 071 T008 (clarify 5): whether a drift revert is stored for the turn-review
+/// key, which keeps the site recording only until the key changes. A failed
+/// lookup stops startup, named; the Jev startup line states a found revert.
+async fn turn_review_revert_at_startup(
+    storage: &dyn mcp_parallax::traits::storage::Storage,
+    config: &Config,
+) -> bool {
+    let reverted =
+        match mcp_parallax::jev::startup::stored_turn_review_revert(storage, config).await {
+            Ok(reverted) => reverted,
+            Err(e) => {
+                tracing::error!("turn-review revert lookup failed at startup: {e}");
+                std::process::exit(1);
+            }
+        };
+    reverted
 }
 
 /// On `claude_cli`, the CLI must run before the server starts, so a wrong
@@ -273,12 +298,14 @@ JEV (TypeSafe; with TYPESAFE_API_KEY set every site is on by default; shadow rec
                                   by default; never logged
     PARALLAX_JEV_MODE_<SITE>      off | shadow | on; unset is shadow with the key
                                   (on for RESEARCH_INJECTION with a pinned
-                                  threshold, and for TOOL_RISK), off without.
+                                  threshold, for TOOL_RISK, and for TURN_REVIEW
+                                  with pinned entries), off without.
                                   shadow asks Jev beside the big model and
                                   records its answer; nothing changes. on warns
                                   on kept research pages (RESEARCH_INJECTION,
-                                  pinned threshold) or notes destructive tool
-                                  calls (TOOL_RISK). Needs TYPESAFE_API_KEY
+                                  pinned threshold), notes destructive tool
+                                  calls (TOOL_RISK) or skips quiet end-of-turn
+                                  reviews (TURN_REVIEW). Needs TYPESAFE_API_KEY
     SITES:  TURN_REVIEW RESEARCH_CLAIMS RESEARCH_INJECTION TOOL_RISK TURN_SIGNALS
     PARALLAX_JEV_MODEL            Pinned Jev model; jev-1.14.0 unless set
     PARALLAX_JEV_SEND_USER_TEXT   true | false, true unless set; true sends that
@@ -560,7 +587,10 @@ mod tests {
                 "README has no row for the {} site",
                 site.suffix()
             );
-            let default = if matches!(site, JevSite::ResearchInjection | JevSite::ToolRisk) {
+            let default = if matches!(
+                site,
+                JevSite::ResearchInjection | JevSite::ToolRisk | JevSite::TurnReview
+            ) {
                 "unset is `on` when"
             } else {
                 "unset is `shadow` when"

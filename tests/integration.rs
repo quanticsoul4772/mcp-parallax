@@ -3993,6 +3993,7 @@ async fn research_with_voyage_reranks_and_keeps_the_top_pages() {
         Some(voyage.clone()),
         Some(exa),
         Some(voyage),
+        false,
     )
     .unwrap();
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);

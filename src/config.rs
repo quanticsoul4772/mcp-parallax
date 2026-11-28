@@ -132,7 +132,9 @@ pub struct JevSettings {
     /// `PARALLAX_JEV_MODEL`, default [`DEFAULT_JEV_MODEL`]. A
     /// `JEV_MODEL` variable is never read.
     pub model: String,
-    /// `PARALLAX_JEV_MODE_TURN_REVIEW`, default `shadow` with the key, `off` without.
+    /// `PARALLAX_JEV_MODE_TURN_REVIEW`: `resolve` gives `shadow` with the key
+    /// and `off` without; `Config::from_env` then makes it `on` when a threshold
+    /// entry and an order-check entry match the Jev and review models (071).
     pub turn_review: crate::traits::classifier::JevMode,
     /// `PARALLAX_JEV_MODE_RESEARCH_CLAIMS`, default `shadow` with the key, `off` without.
     pub research_claims: crate::traits::classifier::JevMode,
@@ -181,9 +183,11 @@ impl JevSettings {
     ///
     /// [`ConfigError::Jev`] naming the variable when a `PARALLAX_JEV_MODE_*`
     /// suffix is unknown, its value isn't `off`, `shadow` or `on`, `on` is
-    /// set for a site other than `RESEARCH_INJECTION` or for a model with no
-    /// pinned injection threshold, or a site is not `off` without a non-blank
-    /// `TYPESAFE_API_KEY`.
+    /// set for a site other than `RESEARCH_INJECTION`, `TOOL_RISK` or
+    /// `TURN_REVIEW`, `RESEARCH_INJECTION` is `on` for a model with no pinned
+    /// injection threshold, or a site is not `off` without a non-blank
+    /// `TYPESAFE_API_KEY`. Turn review's entries are checked later, by
+    /// [`resolve_turn_review`].
     pub fn resolve<I>(vars: I) -> Result<Self, ConfigError>
     where
         I: IntoIterator<Item = (String, String)>,
@@ -240,20 +244,17 @@ impl JevSettings {
                     value.trim()
                 ))
             })?;
-            // 066 FR-010: the turn-review skip needs promotion data first.
-            if mode == JevMode::On && site == JevSite::TurnReview {
-                return Err(ConfigError::Jev(format!(
-                    "`{name}` is `on`, but the end-of-turn review skip needs a pinned threshold \
-                     entry, a recorded order check on question version 2 and the drift check, \
-                     and none exist yet; use `off` or `shadow`"
-                )));
-            }
+            // 071: turn review accepts `on`; its threshold and order-check
+            // entries are checked in `Config::from_env` (resolve_turn_review).
             if mode == JevMode::On
-                && !matches!(site, JevSite::ResearchInjection | JevSite::ToolRisk)
+                && !matches!(
+                    site,
+                    JevSite::ResearchInjection | JevSite::ToolRisk | JevSite::TurnReview
+                )
             {
                 return Err(ConfigError::Jev(format!(
-                    "`{name}` is `on`, but only RESEARCH_INJECTION and TOOL_RISK accept `on`; \
-                     use `off` or `shadow`"
+                    "`{name}` is `on`, but only RESEARCH_INJECTION, TOOL_RISK and TURN_REVIEW \
+                     accept `on`; use `off` or `shadow`"
                 )));
             }
             if mode != JevMode::Off && settings.api_key.is_none() {
@@ -294,6 +295,51 @@ impl JevSettings {
             )));
         }
         Ok(settings)
+    }
+}
+
+/// The turn-review site's final mode (071 FR-001, FR-002, clarify 3).
+///
+/// `set` is the mode from `PARALLAX_JEV_MODE_TURN_REVIEW` when that variable
+/// is present. An explicit `on` needs a threshold entry and an order-check
+/// entry for the Jev model, the checkpoint-review model and question version
+/// [`crate::jev::report::TURN_REVIEW_VERSION`]; unset with the key, the site
+/// is `on` when both exist and `shadow` otherwise; without the key, `off`.
+///
+/// # Errors
+///
+/// [`ConfigError::Jev`] naming the missing entry, the key and the variable
+/// when `on` is set and an entry is missing.
+pub fn resolve_turn_review(
+    set: Option<crate::traits::classifier::JevMode>,
+    has_key: bool,
+    jev_model: &str,
+    review_model: &str,
+    thresholds: &[crate::jev::policy::skip::ThresholdEntry],
+    order_checks: &[crate::jev::policy::skip::OrderCheckEntry],
+) -> Result<crate::traits::classifier::JevMode, ConfigError> {
+    use crate::jev::policy::skip::{order_checked, thresholds_for};
+    use crate::traits::classifier::JevMode;
+    let version = crate::jev::report::TURN_REVIEW_VERSION;
+    let threshold = thresholds_for(thresholds, jev_model, review_model, version).is_some();
+    let order = order_checked(order_checks, jev_model, review_model, version);
+    match set {
+        Some(JevMode::On) => {
+            let missing = match (threshold, order) {
+                (true, true) => return Ok(JevMode::On),
+                (false, _) => "threshold entry",
+                (true, false) => "recorded order check",
+            };
+            Err(ConfigError::Jev(format!(
+                "`PARALLAX_JEV_MODE_TURN_REVIEW` is `on`, but no {missing} exists for Jev model \
+                 `{jev_model}`, review model `{review_model}`, question version {version}; use \
+                 `shadow` or `off`"
+            )))
+        }
+        Some(mode) => Ok(mode),
+        None if !has_key => Ok(JevMode::Off),
+        None if threshold && order => Ok(JevMode::On),
+        None => Ok(JevMode::Shadow),
     }
 }
 
@@ -629,7 +675,23 @@ impl Config {
         // it. Provisional until the T050 family sweep confirms zero timeouts.
         let request_timeout_ms = parse_env("REQUEST_TIMEOUT_MS", 120_000)?;
         let max_retries = parse_env("MAX_RETRIES", 3)?;
-        let jev = JevSettings::from_env()?;
+        let mut jev = JevSettings::from_env()?;
+        // 071: turn review's final mode needs the routed review model, known
+        // only here, and whether its variable was set.
+        let turn_review_set = std::env::var_os(format!(
+            "{JEV_MODE_PREFIX}{}",
+            crate::traits::classifier::JevSite::TurnReview.suffix()
+        ))
+        .is_some()
+        .then_some(jev.turn_review);
+        jev.turn_review = resolve_turn_review(
+            turn_review_set,
+            jev.api_key.is_some(),
+            &jev.model,
+            routing.model_for(crate::routing::CallSite::CheckpointReview),
+            crate::jev::policy::skip::TURN_REVIEW_THRESHOLDS,
+            crate::jev::policy::skip::TURN_REVIEW_ORDER_CHECKED,
+        )?;
 
         Ok(Self {
             backend,
@@ -1310,10 +1372,11 @@ mod tests {
 
         #[test]
         fn no_jev_config_error_spans_lines() {
-            let cases: [&[(&str, &str)]; 5] = [
+            // 071: TURN_REVIEW=on no longer errors here; its entry-check error
+            // is checked for one line in the resolve_turn_review tests.
+            let cases: [&[(&str, &str)]; 4] = [
                 &[KEY, ("PARALLAX_JEV_MODE_NOPE", "shadow")],
                 &[KEY, ("PARALLAX_JEV_MODE_TURN_REVIEW", "maybe")],
-                &[KEY, ("PARALLAX_JEV_MODE_TURN_REVIEW", "on")],
                 &[("PARALLAX_JEV_MODE_RESEARCH_INJECTION", "shadow")],
                 &[
                     KEY,
@@ -1549,25 +1612,132 @@ mod tests {
             );
         }
 
-        // 066 analyze finding 5: the turn-review refusal names what `on` needs.
+        // 071 T002 (FR-001): `resolve` accepts `on` for turn review; the entry
+        // check runs later in `Config::from_env`.
         #[test]
-        fn the_turn_review_on_refusal_names_the_missing_conditions() {
-            let err = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TURN_REVIEW", "on")]))
-                .unwrap_err()
-                .to_string();
-            for needed in ["pinned threshold", "order check", "drift check"] {
-                assert!(err.contains(needed), "{err}");
-            }
+        fn turn_review_on_resolves_to_on_before_the_entry_check() {
+            let s = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TURN_REVIEW", "on")]))
+                .unwrap();
+            assert_eq!(s.turn_review, crate::traits::classifier::JevMode::On);
         }
 
-        #[test]
-        fn on_stays_an_error_for_the_turn_review_site() {
-            let err = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TURN_REVIEW", "on")]))
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("PARALLAX_JEV_MODE_TURN_REVIEW"),
-                "{err}"
-            );
+        mod turn_review_entries {
+            use crate::config::resolve_turn_review;
+            use crate::jev::policy::skip::{OrderCheckEntry, ThresholdEntry};
+            use crate::traits::classifier::JevMode;
+
+            const JEV: &str = "jev-1.14.0";
+            const REVIEW: &str = "claude-sonnet-5-5";
+
+            fn threshold() -> ThresholdEntry {
+                ThresholdEntry {
+                    jev_model: JEV,
+                    big_model: REVIEW,
+                    question_version: 2,
+                    contradiction_no: 0.3,
+                    capture_worthy_no: 0.3,
+                }
+            }
+
+            fn order() -> OrderCheckEntry {
+                OrderCheckEntry {
+                    jev_model: JEV,
+                    big_model: REVIEW,
+                    question_version: 2,
+                }
+            }
+
+            // 071 T002 (FR-001): explicit `on` with both entries is `on`.
+            #[test]
+            fn an_explicit_turn_review_on_with_matching_entries_is_on() {
+                let mode = resolve_turn_review(
+                    Some(JevMode::On),
+                    true,
+                    JEV,
+                    REVIEW,
+                    &[threshold()],
+                    &[order()],
+                );
+                assert_eq!(mode.unwrap(), JevMode::On);
+            }
+
+            // 071 T002 (FR-001, scenario 5): the error names what is missing,
+            // the key and the variable, on one line.
+            #[test]
+            fn an_explicit_turn_review_on_without_a_threshold_entry_names_it() {
+                let err =
+                    resolve_turn_review(Some(JevMode::On), true, JEV, REVIEW, &[], &[order()])
+                        .unwrap_err()
+                        .to_string();
+                for needed in [
+                    "threshold entry",
+                    JEV,
+                    REVIEW,
+                    "version 2",
+                    "PARALLAX_JEV_MODE_TURN_REVIEW",
+                ] {
+                    assert!(err.contains(needed), "{needed}: {err}");
+                }
+                assert!(!err.contains('\n'), "{err:?}");
+            }
+
+            #[test]
+            fn an_explicit_turn_review_on_without_an_order_check_names_it() {
+                let err =
+                    resolve_turn_review(Some(JevMode::On), true, JEV, REVIEW, &[threshold()], &[])
+                        .unwrap_err()
+                        .to_string();
+                for needed in [
+                    "order check",
+                    JEV,
+                    REVIEW,
+                    "version 2",
+                    "PARALLAX_JEV_MODE_TURN_REVIEW",
+                ] {
+                    assert!(err.contains(needed), "{needed}: {err}");
+                }
+                assert!(!err.contains('\n'), "{err:?}");
+            }
+
+            // 071 T002 (FR-002, clarify 3): unset with the key is `on` only when
+            // both entries match the configured models.
+            #[test]
+            fn unset_with_the_key_is_on_when_both_entries_match_and_shadow_otherwise() {
+                let both = resolve_turn_review(None, true, JEV, REVIEW, &[threshold()], &[order()]);
+                assert_eq!(both.unwrap(), JevMode::On);
+                let threshold_only =
+                    resolve_turn_review(None, true, JEV, REVIEW, &[threshold()], &[]);
+                assert_eq!(threshold_only.unwrap(), JevMode::Shadow);
+                let other_review = resolve_turn_review(
+                    None,
+                    true,
+                    JEV,
+                    "claude-opus-4-8",
+                    &[threshold()],
+                    &[order()],
+                );
+                assert_eq!(other_review.unwrap(), JevMode::Shadow);
+            }
+
+            #[test]
+            fn unset_without_the_key_is_off() {
+                let mode =
+                    resolve_turn_review(None, false, JEV, REVIEW, &[threshold()], &[order()]);
+                assert_eq!(mode.unwrap(), JevMode::Off);
+            }
+
+            #[test]
+            fn an_explicit_shadow_or_off_is_kept() {
+                for set in [JevMode::Shadow, JevMode::Off] {
+                    for (thresholds, orders) in
+                        [(vec![threshold()], vec![order()]), (vec![], vec![])]
+                    {
+                        let mode =
+                            resolve_turn_review(Some(set), true, JEV, REVIEW, &thresholds, &orders);
+                        assert_eq!(mode.unwrap(), set);
+                    }
+                }
+            }
         }
 
         #[test]

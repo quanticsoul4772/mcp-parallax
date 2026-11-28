@@ -161,6 +161,7 @@ impl Parallax {
         storage: Arc<dyn Storage>,
         clock: Arc<dyn TimeProvider>,
         config: &Config,
+        turn_review_reverted: bool,
     ) -> Result<Self, AppError> {
         // 061: one Voyage client serves both memory (embeddings) and
         // research (rerank); present exactly when VOYAGE_API_KEY is set.
@@ -174,7 +175,16 @@ impl Parallax {
             Some(_) => Some(Arc::new(ExaClient::new(config)?)),
             None => None,
         };
-        Self::with_all_capabilities(client, storage, clock, config, embedder, search, reranker)
+        Self::with_all_capabilities(
+            client,
+            storage,
+            clock,
+            config,
+            embedder,
+            search,
+            reranker,
+            turn_review_reverted,
+        )
     }
 
     /// Report the resolved routing table once, before serving (018 FR-005).
@@ -241,8 +251,17 @@ impl Parallax {
         clock: Arc<dyn TimeProvider>,
         config: &Config,
         embedder: Option<Arc<dyn Embedder>>,
+        turn_review_reverted: bool,
     ) -> Result<Self, AppError> {
-        Self::with_capabilities(client, storage, clock, config, embedder, None)
+        Self::with_capabilities(
+            client,
+            storage,
+            clock,
+            config,
+            embedder,
+            None,
+            turn_review_reverted,
+        )
     }
 
     /// [`Parallax::new`] with every gated capability injected (tests pass
@@ -259,8 +278,18 @@ impl Parallax {
         config: &Config,
         embedder: Option<Arc<dyn Embedder>>,
         search: Option<Arc<dyn SearchProvider>>,
+        turn_review_reverted: bool,
     ) -> Result<Self, AppError> {
-        Self::with_all_capabilities(client, storage, clock, config, embedder, search, None)
+        Self::with_all_capabilities(
+            client,
+            storage,
+            clock,
+            config,
+            embedder,
+            search,
+            None,
+            turn_review_reverted,
+        )
     }
 
     /// [`Parallax::with_capabilities`] plus research's page reranker (061):
@@ -270,6 +299,7 @@ impl Parallax {
     ///
     /// Propagates the registry's flat+closed schema assertion.
     #[allow(clippy::too_many_lines)] // linear capability-wiring composition root
+    #[allow(clippy::too_many_arguments)] // composition root: one parameter per seam and startup fact
     pub fn with_all_capabilities(
         client: Arc<dyn ModelClient>,
         storage: Arc<dyn Storage>,
@@ -278,6 +308,7 @@ impl Parallax {
         embedder: Option<Arc<dyn Embedder>>,
         search: Option<Arc<dyn SearchProvider>>,
         reranker: Option<Arc<dyn crate::traits::rerank::Reranker>>,
+        turn_review_reverted: bool,
     ) -> Result<Self, AppError> {
         let mut registry = ModeRegistry::new();
         verify::register(&mut registry, config.verify_ensemble_k)?;
@@ -368,8 +399,16 @@ impl Parallax {
         // 064: one TypeSafe client for every Jev site, so its 4-request cap
         // holds per process; built only when some site is in shadow.
         let shadow = crate::traits::classifier::JevMode::Shadow;
-        for line in crate::jev::startup::startup_lines(&config.jev) {
-            tracing::info!("{line}");
+        // 071 re-review nit 1: a stored revert is a safety event, so its
+        // turn-review line is a warning; the other lines stay info.
+        let revert_review =
+            turn_review_reverted.then(|| config.routing.model_for(CallSite::CheckpointReview));
+        for line in crate::jev::startup::startup_lines(&config.jev, revert_review) {
+            if revert_review.is_some() && line.starts_with("Jev shadow on for turn_review") {
+                tracing::warn!("{line}");
+            } else {
+                tracing::info!("{line}");
+            }
         }
         let typesafe: Option<Arc<dyn crate::traits::classifier::Classifier>> =
             if crate::jev::startup::wants_client(&config.jev) {
@@ -379,7 +418,11 @@ impl Parallax {
             } else {
                 None
             };
-        let turn_jev = if config.jev.turn_review == shadow {
+        // 071 T010a: the turn Jev is needed beside the review (shadow) and
+        // before it (on, the skip path).
+        let turn_jev = if config.jev.turn_review == crate::traits::classifier::JevMode::Off {
+            None
+        } else {
             typesafe.clone().map(|client| {
                 crate::jev::shadow::TurnJev::new(
                     client,
@@ -387,8 +430,6 @@ impl Parallax {
                     session_id.clone(),
                 )
             })
-        } else {
-            None
         };
         let claim_jev = if config.jev.research_claims == shadow {
             typesafe.clone().map(|client| {
@@ -505,8 +546,12 @@ impl Parallax {
             jev: turn_jev,
             tool_jev,
             signals_jev,
-            // 066: only an `on` turn-review site looks up pinned skip
-            // thresholds; 066 refuses `on`, so this stays None.
+            // 071 T008: main.rs looked up a stored revert for the key.
+            turn_review_reverted: Arc::new(std::sync::atomic::AtomicBool::new(
+                turn_review_reverted,
+            )),
+            // 071: an `on` turn-review site looks up its pinned skip
+            // thresholds; config allows `on` only when they exist.
             skip_thresholds: if config.jev.turn_review == crate::traits::classifier::JevMode::On {
                 crate::jev::policy::skip::thresholds_for(
                     crate::jev::policy::skip::TURN_REVIEW_THRESHOLDS,
@@ -1364,9 +1409,58 @@ mod tests {
             storage.clone(),
             Arc::new(SystemClock),
             &test_config(),
+            false,
         )
         .unwrap();
         (server, storage)
+    }
+
+    // 071 T008 (clarify 5): a reverted construction starts turn review on the
+    // shadow path; otherwise the flag starts false.
+    #[tokio::test]
+    async fn a_reverted_construction_starts_turn_review_on_the_shadow_path() {
+        for reverted in [true, false] {
+            let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+            let server = Parallax::new(
+                Arc::new(MockModelClient::new()),
+                storage,
+                Arc::new(SystemClock),
+                &test_config(),
+                reverted,
+            )
+            .unwrap();
+            let flag = server
+                .checkpoint
+                .turn_review_reverted
+                .load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(flag, reverted);
+        }
+    }
+
+    // 071 T010a (066 deferred list): with the key, the turn-review Jev client
+    // is built when turn review is shadow or on, and not when it is off.
+    #[tokio::test]
+    async fn the_turn_review_jev_is_built_for_shadow_and_on_but_not_off() {
+        use crate::traits::classifier::JevMode;
+        for (mode, built) in [
+            (JevMode::Shadow, true),
+            (JevMode::On, true),
+            (JevMode::Off, false),
+        ] {
+            let mut config = test_config();
+            config.jev.api_key = Some("ts-test-key".into());
+            config.jev.turn_review = mode;
+            let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+            let server = Parallax::new(
+                Arc::new(MockModelClient::new()),
+                storage,
+                Arc::new(SystemClock),
+                &config,
+                false,
+            )
+            .unwrap();
+            assert_eq!(server.checkpoint.jev.is_some(), built, "{mode:?}");
+        }
     }
 
     fn catalog(server: &Parallax) -> Vec<String> {
@@ -1417,6 +1511,7 @@ mod tests {
             &test_config(),
             None,
             Some(Arc::new(search)),
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -1514,6 +1609,7 @@ mod tests {
                 &config,
                 None,
                 None,
+                false,
             )
             .unwrap();
             let _ = server
@@ -1600,6 +1696,7 @@ mod tests {
             &config,
             None,
             None,
+            false,
         )
         .unwrap();
 
@@ -1678,6 +1775,7 @@ mod tests {
                 &config,
                 None,
                 None,
+                false,
             )
             .unwrap(),
         );
@@ -1735,6 +1833,7 @@ mod tests {
             &config,
             None,
             None,
+            false,
         )
         .unwrap();
 
@@ -1798,6 +1897,7 @@ mod tests {
             &config,
             None,
             None,
+            false,
         )
         .unwrap();
 
@@ -1859,6 +1959,7 @@ mod tests {
             &test_config(),
             None,
             Some(Arc::new(search)),
+            false,
         )
         .unwrap();
 
@@ -1899,6 +2000,7 @@ mod tests {
             Arc::new(SystemClock),
             &test_config(),
             Some(Arc::new(embedder)),
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -1962,6 +2064,7 @@ mod tests {
             Arc::new(SystemClock),
             &test_config(),
             Some(Arc::new(embedder)),
+            false,
         )
         .unwrap();
         (server, storage)
@@ -2241,6 +2344,7 @@ mod tests {
             storage.clone(),
             Arc::new(SystemClock),
             &test_config(),
+            false,
         )
         .unwrap();
 
@@ -2306,6 +2410,7 @@ mod tests {
             storage,
             Arc::new(SystemClock),
             &test_config(),
+            false,
         )
         .unwrap();
         let trace_id = "77777777777777777777777777777777";
