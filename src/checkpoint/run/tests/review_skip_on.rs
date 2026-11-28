@@ -321,6 +321,7 @@ async fn a_failed_drift_window_read_still_returns_the_turns_flag() {
     });
     b.storage
         .expect_turn_drift_window()
+        .times(1)
         .returning(|_, _| Err(AppError::Storage("database is locked".into())));
     let (result, _, _) = run_turn(
         &b.build(),
