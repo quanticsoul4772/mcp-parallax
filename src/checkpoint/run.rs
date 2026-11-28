@@ -810,8 +810,12 @@ pub async fn run_turn(
             tracing::warn!(%error, "checkpoint jev cost addition failed; the turn is unaffected");
         }
     }
+    // 071 review finding 1: the checkpoint layer fails open; a drift failure
+    // is logged (inside and here) and the turn's result is still returned.
     if drift_due {
-        turn_review_drift(deps).await?;
+        if let Err(error) = turn_review_drift(deps).await {
+            tracing::warn!(%error, "turn-review drift check failed; the turn's result stands");
+        }
     }
     Ok((
         evaluation.result,
@@ -827,7 +831,8 @@ pub async fn run_turn(
 /// # Errors
 ///
 /// [`AppError::Storage`] when the window read or the revert write fails; the
-/// failure is logged and returned, and the flag stays set.
+/// failure is logged, the flag stays set, and the caller still returns the
+/// turn's result.
 async fn turn_review_drift(deps: &CheckpointDeps) -> Result<(), AppError> {
     use crate::jev::policy::drift::{drift_check, DriftResult, DRIFT_WINDOW};
     use crate::storage::jev_revert::{JevKey, JevRevert};

@@ -32,7 +32,7 @@ With `PARALLAX_JEV_MODE_TURN_REVIEW=on`, the 066 end-of-turn review skip acts: w
 
 - **I. Design-corpus fidelity**: named deviation: turn review goes `on` without the Jev plan's §7 measurement, by owner decision, recorded as an exception as 070's was. Amendments in the same change: Jev plan §6.2 and §7 (exception item), `MEMORY_LAYER.md` and a 017 spec note (017 decided the review hop runs every turn end), a 066 spec note (FR-010's refusal replaced). PASS with the named deviation.
 - **II. Constrained output**: no mode schema changes. PASS.
-- **III. Compiler-enforced discipline**: no `unwrap`/`expect` in production paths; a failed drift query or revert write is logged and returned, never hidden. PASS.
+- **III. Compiler-enforced discipline**: no `unwrap`/`expect` in production paths; a failed drift query or revert write is logged as a warning, never hidden, and the turn's result is still returned (the checkpoint layer fails open; review finding 1, 2026-11-28). PASS.
 - **IV. Seams and tests**: drift arithmetic is pure (`src/jev/policy/drift.rs`); storage behind `Storage`; tests written first. PASS.
 - **V. Deterministic over probabilistic**: the skip decision, the drift bound and the revert are deterministic code over Jev's answers. PASS.
 - **VI. Gated by key, on by default**: `on` is the default with `TYPESAFE_API_KEY` when the entries exist (FR-002). PASS.

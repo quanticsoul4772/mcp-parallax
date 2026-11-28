@@ -293,3 +293,42 @@ async fn an_on_turn_exports_its_checkpoint_span_with_mode_applied_and_skip_decis
     assert_eq!(attr("parallax.jev.applied").as_deref(), Some("true"));
     assert_eq!(attr("parallax.jev.skip_decision").as_deref(), Some("skip"));
 }
+
+// 071 review finding 1: a drift-check storage failure after a flagged turn is
+// logged, and the turn still returns its flag (the checkpoint layer fails
+// open; a returned error would drop a flag the cooldown counts as delivered).
+#[tokio::test]
+async fn a_failed_drift_window_read_still_returns_the_turns_flag() {
+    let (mut b, w) = turn(
+        Arc::new(Answers(0.01)),
+        Some(thresholds()),
+        &eval_id(false),
+        0,
+        false,
+    );
+    b.client.checkpoint();
+    b.client
+        .expect_complete()
+        .times(1)
+        .returning(|_, _| Ok(violation_completion()));
+    b.embedder = Some(Arc::new(matching_embedder()));
+    b.storage.expect_load_memories().returning(|| {
+        Ok(vec![preference_memory(
+            "mem-delve",
+            "final messages must never contain the word delve",
+            crate::memory::Trust::FirstHand,
+        )])
+    });
+    b.storage
+        .expect_turn_drift_window()
+        .returning(|_, _| Err(AppError::Storage("database is locked".into())));
+    let (result, _, _) = run_turn(
+        &b.build(),
+        &turn_params("Everything completed without surprises today.", false),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.verdict, Verdict::Flag);
+    assert_eq!(w.checkpoints.lock().unwrap()[0].verdict, Verdict::Flag);
+}
