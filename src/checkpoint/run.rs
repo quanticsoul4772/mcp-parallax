@@ -834,8 +834,8 @@ pub async fn run_turn(
 /// # Errors
 ///
 /// [`AppError::Storage`] when the window read or the revert write fails; the
-/// failure is logged, the flag stays set, and the caller still returns the
-/// turn's result.
+/// failure is logged, and the caller still returns the turn's result. A
+/// failed revert write leaves the flag set; a failed window read never sets it.
 async fn turn_review_drift(deps: &CheckpointDeps) -> Result<(), AppError> {
     use crate::jev::policy::drift::{drift_check, DriftResult, DRIFT_WINDOW};
     use crate::storage::jev_revert::{JevKey, JevRevert};
