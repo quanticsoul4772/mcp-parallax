@@ -254,3 +254,42 @@ async fn a_full_window_of_caught_positives_stores_no_revert() {
     run(b).await;
     assert!(!reverted.load(Ordering::SeqCst));
 }
+
+// 071 T009 (contract delta): a turn under `on` exports its checkpoint span
+// with the row's mode, whether the review was skipped, and its skip decision.
+#[tokio::test]
+async fn an_on_turn_exports_its_checkpoint_span_with_mode_applied_and_skip_decision() {
+    let (spans, _, guard) = crate::observability::test_exporters();
+    let (mut b, _w) = turn(
+        Arc::new(Answers(0.01)),
+        Some(thresholds()),
+        &eval_id(false),
+        0,
+        true,
+    );
+    b.storage.expect_turn_drift_window().times(0);
+    let mut params = turn_params("Everything completed without surprises today.", false);
+    params.session_id = "on-turn-span-probe".into();
+    run_turn(&b.build(), &params, None).await.unwrap();
+    guard.flush();
+    let exported = spans.get_finished_spans().unwrap();
+    let span = exported
+        .iter()
+        .find(|s| {
+            s.name == "parallax.checkpoint.turn"
+                && s.attributes.iter().any(|kv| {
+                    kv.key.as_str() == "parallax.session_id"
+                        && kv.value.as_str() == "on-turn-span-probe"
+                })
+        })
+        .expect("turn checkpoint span exported");
+    let attr = |key: &str| {
+        span.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.as_str().to_string())
+    };
+    assert_eq!(attr("parallax.jev.mode").as_deref(), Some("on"));
+    assert_eq!(attr("parallax.jev.applied").as_deref(), Some("true"));
+    assert_eq!(attr("parallax.jev.skip_decision").as_deref(), Some("skip"));
+}

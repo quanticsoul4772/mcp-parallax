@@ -17,7 +17,7 @@ Every code task is test first: the test is written, run and seen to fail before 
 - [x] T006 [P] [US1] New `src/jev/policy/drift.rs`, tests first: caught and audited-miss counts from the window, estimate caught ÷ (caught + 10 × misses), one-sided 95% Wilson lower bound on the weighted counts, no evaluation below 60 positives, fail below 0.90 (research R1, R2)
 - [x] T007 [US1] Drift hook in `src/checkpoint/run.rs`: after each labeled `on` turn row is stored with its final `captured` value (set after the capture store step in `run_turn`), read the window, run the check; on failure write the revert, log a warning, and set the process-wide flag that sends later turns down the shadow path (FR-005)
 - [x] T008 [US1] `src/server.rs`: look up a stored revert for the configured key at startup; when one exists, turn review runs as `shadow` and the startup line says so; otherwise pass the thresholds (FR-005, clarify 5)
-- [ ] T009 [US1] Telemetry in `src/observability.rs`, tests first: `parallax.jev.mode` from the effective mode, new `parallax.jev.applied` and `parallax.jev.skip_decision` on the turn checkpoint span, and the `parallax.jev.revert` event (contracts/telemetry-turn-review.md)
+- [x] T009 [US1] Telemetry in `src/observability.rs`, tests first: `parallax.jev.mode` from the effective mode, new `parallax.jev.applied` and `parallax.jev.skip_decision` on the turn checkpoint span, and the `parallax.jev.revert` event (contracts/telemetry-turn-review.md)
 
 ## Phase 3: Order check
 

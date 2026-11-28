@@ -870,7 +870,9 @@ async fn turn_review_drift(deps: &CheckpointDeps) -> Result<(), AppError> {
     deps.storage
         .record_jev_revert(&revert)
         .await
-        .inspect_err(|error| tracing::warn!(%error, "turn-review revert write failed"))
+        .inspect_err(|error| tracing::warn!(%error, "turn-review revert write failed"))?;
+    crate::observability::emit_turn_review_revert(&revert);
+    Ok(())
 }
 
 /// Turn-flag delivery (015 research D6): one message in delivery order
@@ -1076,10 +1078,11 @@ async fn record_with_jev(
     jev: Option<TurnJevOutcome>,
 ) -> Result<(), AppError> {
     let jev_summary = jev.as_ref().map(|j| {
+        // 071: the row's own mode (`on` on the skip path, else `shadow`).
         crate::observability::JevSpanSummary::from_rows(
             std::slice::from_ref(&j.row),
             j.wait_ms,
-            crate::traits::classifier::JevMode::Shadow,
+            j.row.mode,
         )
     });
     let jev_row = jev.map(|j| *j.row);
