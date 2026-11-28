@@ -71,9 +71,9 @@ pub fn startup_lines(settings: &JevSettings) -> Vec<String> {
                     }
                     // 070: the note, and the label model still sees the projection.
                     JevSite::ToolRisk => {
-                        "the gate waits for the answer and notes spend_or_destructive and \
-                         risk-pattern calls to Claude, and the same projection goes to the \
-                         configured model backend for the label"
+                        "the gate waits for the answer and notes spend_or_destructive calls, and \
+                         risk-pattern Bash, Write and Edit calls or tool names, to Claude, and \
+                         the same projection goes to the configured model backend for the label"
                     }
                     JevSite::ResearchClaims | JevSite::TurnSignals => {
                         "answers are used against the site's pinned thresholds"

@@ -261,11 +261,23 @@ async fn tool_risk(
     if jev.mode != crate::traits::classifier::JevMode::On {
         return (None, None);
     }
-    let decision = prefilter(
+    // The gate's risk patterns are written for commands, file edits and tool
+    // names; on any other tool a match in the input text alone is just text,
+    // so the call goes to Jev and gets no pattern note (070 live finding,
+    // FR-010).
+    let decision = match prefilter(
         &params.tool_name,
         &params.tool_input,
         &deps.gate_extra_patterns,
-    );
+    ) {
+        Prefilter::Excluded(Exclusion::RiskPattern)
+            if !holds_on(&params.tool_name)
+                && !gate::risk_matched(&params.tool_name, "", &deps.gate_extra_patterns) =>
+        {
+            Prefilter::Classify
+        }
+        decision => decision,
+    };
     let (note_tx, note_rx) = tokio::sync::oneshot::channel::<Option<String>>();
     let (outcome_tx, outcome_rx) = tokio::sync::oneshot::channel::<bool>();
     let storage = Arc::clone(&deps.storage);
