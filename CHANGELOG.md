@@ -13,6 +13,9 @@ arc.
 
 ### Added
 
+* **`jev_backtest turn-candidates`** (071) — rebuilds stored turn-review turns from their transcripts and reports how
+  often a transcript candidate, a memory candidate or truncation blocks the turn-review skip, and the share that
+  would skip or go to audit. Read-only; no Jev or model calls.
 * **Jev's turn-review skip acts** (071) — with `PARALLAX_JEV_MODE_TURN_REVIEW=on`, now
   the default with `TYPESAFE_API_KEY` when a threshold entry and an order check are pinned for the
   Jev and review models (pinned for `jev-1.14.0` with `claude-sonnet-5-5` and `claude-opus-4-8`),
