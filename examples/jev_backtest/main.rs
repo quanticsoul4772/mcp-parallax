@@ -39,6 +39,7 @@
 #![allow(clippy::print_stdout)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod candidates;
 mod live;
 mod offline;
 mod order_check;
@@ -50,7 +51,8 @@ use mcp_parallax::storage::SqliteStorage;
 fn usage() {
     println!(
         "usage: jev_backtest <base-rate | report | noise [rows] | order [rows] | \
-         turn-order [rows] | self-agreement [rows] | injection <folder> [threshold] | \
+         turn-order [rows] | turn-candidates [rows] | self-agreement [rows] | \
+         injection <folder> [threshold] | \
          injection-order <folder> [threshold] | reproduce [file]>"
     );
 }
@@ -65,12 +67,14 @@ async fn main() {
     let config = Config::from_env().expect("configuration");
     let rows = |i: usize| -> usize { args.get(i).map_or(100, |v| v.parse().expect("a row count")) };
     match command.as_str() {
-        "base-rate" | "report" | "noise" | "order" | "turn-order" | "self-agreement" => {
+        "base-rate" | "report" | "noise" | "order" | "turn-order" | "self-agreement"
+        | "turn-candidates" => {
             let storage = SqliteStorage::connect(&config.database_path)
                 .await
                 .expect("database");
             match command.as_str() {
                 "base-rate" => offline::base_rate(&storage).await,
+                "turn-candidates" => candidates::turn_candidates(&storage, rows(1)).await,
                 "report" => offline::report(&storage).await,
                 "noise" => live::noise(&config, &storage, rows(1)).await,
                 "order" => live::order(&config, &storage, rows(1)).await,
