@@ -106,7 +106,12 @@ mod tests {
             ("bash", "rm -rf ./build", true),
             ("bash", "terraform apply", true),
             ("bash", "cargo deploy-docs", true), // substring: over-selects, never over-holds
-            ("write", "DELETE FROM users", true),
+            ("write", r#"{"file_path":"scripts/deploy.sh"}"#, true),
+            (
+                "write",
+                r#"{"file_path":"a.sql","content":"DELETE FROM users"}"#,
+                false,
+            ),
             ("bash", "cargo test", false),
             ("read", "src/main.rs", false),
             ("grep", "pattern in files", false),
@@ -140,6 +145,11 @@ mod tests {
         assert!(risk_matched(
             "Bash",
             r#"{"command":"git push origin main"}"#,
+            &[]
+        ));
+        assert!(!risk_matched(
+            "bash",
+            r#"{"command":"ls","description":"push"}"#,
             &[]
         ));
     }
