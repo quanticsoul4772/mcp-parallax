@@ -57,8 +57,9 @@ pub const COOLDOWN_WINDOW_MS: i64 = 1_800_000;
 /// Built-in risk patterns for the pre-action gate (FR-013 defaults:
 /// consequential shell commands and writes).
 ///
-/// Matched case-insensitively as substrings of `tool_name + " " +
-/// tool_input`. Extended (never replaced) by `CHECKPOINT_GATE_PATTERNS`.
+/// Matched case-insensitively as substrings of the tool name and the part of
+/// the input `gate::risk_matched` reads (a Bash command, a Write or Edit file
+/// path, any other tool's whole input). Extended (never replaced) by `CHECKPOINT_GATE_PATTERNS`.
 pub const GATE_RISK_PATTERNS: &[&str] = &[
     "deploy",
     "push",

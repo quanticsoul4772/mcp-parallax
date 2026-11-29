@@ -401,6 +401,9 @@ arc.
 
 ### Fixed
 
+* **Risk patterns read a Bash call's command and a Write or Edit call's file path.** The tool-risk pattern note and
+  the memory-hold check no longer match words in a Bash `description` or in the text being written or edited. Other
+  tools, and inputs that aren't JSON or lack the field, are still read whole.
 * **The tool-risk pattern note fires only on Bash, Write and Edit, and on tool names** (070) — the
   gate's risk patterns are substring matches written for commands and file edits;
   on any other tool (seen live on the question tool) a pattern word in the text
