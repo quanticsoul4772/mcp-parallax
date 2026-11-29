@@ -35,7 +35,7 @@ Every code task is test first: the test is written, run and seen to fail before 
 - [x] T014 Independent review (fresh subagent, brief shown first); each finding asked
 - [ ] T015 Commit, count-only check, push, PR (text shown first)
 - [x] T015a Owner setup: PARALLAX_JEV_MODE_TURN_REVIEW removed from the Parallax entry (backup first, only that key)
-- [ ] T016 After merge, rebuild and restart: live check SC-001 (quickstart.md); partial 2026-11-28: on path live (2 turns, both blocked: a transcript candidate, a truncated state; both had Jev answers below 0.3 and clean reviews); `jev_backtest turn-candidates` over 300 stored turns: transcript candidate 26%, memory candidate 0%, truncated 1%, would skip or go to audit 37%; a live skip row and an audit row are still to come
+- [ ] T016 After merge, rebuild and restart: live check SC-001 (quickstart.md); partial 2026-11-28: on path live (2 turns, both blocked: a transcript candidate, a truncated state; both had Jev answers below 0.3 and clean reviews); `jev_backtest turn-candidates` over 300 stored turns: transcript candidate 26%, memory candidate 0%, truncated 1%, would skip or go to audit 37%; first live skip 2026-11-29 00:19 UTC (applied, review_skipped_by jev, no review request; 13 on-path turns: 1 skip, 1 answers, 11 blocked); an audit row is still to come
 - [ ] T016a One week after the site goes on: the manual early check (quickstart step 4)
 
 ## Dependencies
