@@ -13,17 +13,40 @@ use crate::memory::ranking::cosine;
 use crate::memory::{Kind, Memory};
 
 /// Whether a pending action matches the risk-pattern set (FR-013):
-/// case-insensitive substring match over `tool_name + " " + tool_input`,
-/// built-in patterns plus the `CHECKPOINT_GATE_PATTERNS` extras.
+///
+/// case-insensitive substring match over the tool name and the part of its
+/// input [`risk_text`] reads, built-in patterns plus the
+/// `CHECKPOINT_GATE_PATTERNS` extras.
 #[must_use]
 pub fn risk_matched(tool_name: &str, tool_input: &str, extra_patterns: &[String]) -> bool {
-    let haystack = format!("{tool_name} {tool_input}").to_lowercase();
+    let haystack = format!("{tool_name} {}", risk_text(tool_name, tool_input)).to_lowercase();
     GATE_RISK_PATTERNS
         .iter()
         .any(|pattern| haystack.contains(pattern))
         || extra_patterns
             .iter()
             .any(|pattern| !pattern.is_empty() && haystack.contains(&pattern.to_lowercase()))
+}
+
+/// The part of a call's input the risk patterns read.
+///
+/// A Bash call's `command`, a Write or Edit call's `file_path`, and any other
+/// tool's whole input (#193 review finding 2). A Bash, Write or Edit input
+/// that is not JSON or lacks its field is read whole, as before (owner
+/// decision).
+fn risk_text<'a>(tool_name: &str, tool_input: &'a str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let field = if tool_name.eq_ignore_ascii_case("Bash") {
+        "command"
+    } else if tool_name.eq_ignore_ascii_case("Write") || tool_name.eq_ignore_ascii_case("Edit") {
+        "file_path"
+    } else {
+        return Cow::Borrowed(tool_input);
+    };
+    serde_json::from_str::<serde_json::Value>(tool_input)
+        .ok()
+        .and_then(|value| value.get(field)?.as_str().map(str::to_string))
+        .map_or(Cow::Borrowed(tool_input), Cow::Owned)
 }
 
 /// A memory qualifies as a gate constraint when it is durable knowledge or
@@ -103,6 +126,60 @@ mod tests {
         ));
         // Empty extras never match everything.
         assert!(!risk_matched("read", "a.rs", &[String::new()]));
+    }
+
+    // Command-field match (#193 review finding 2): a Bash call matches only
+    // its command, not its description.
+    #[test]
+    fn a_bash_call_matches_only_its_command_field() {
+        assert!(!risk_matched(
+            "Bash",
+            r#"{"command":"ls","description":"push the release notes"}"#,
+            &[]
+        ));
+        assert!(risk_matched(
+            "Bash",
+            r#"{"command":"git push origin main"}"#,
+            &[]
+        ));
+    }
+
+    // A Write or Edit call matches only its file path, not the text written.
+    #[test]
+    fn a_write_or_edit_call_matches_only_its_file_path() {
+        assert!(!risk_matched(
+            "Write",
+            r#"{"file_path":"notes.md","content":"truncate the table"}"#,
+            &[]
+        ));
+        assert!(!risk_matched(
+            "Edit",
+            r#"{"file_path":"notes.md","old_string":"a","new_string":"release v2"}"#,
+            &[]
+        ));
+        assert!(risk_matched(
+            "Edit",
+            r#"{"file_path":"scripts/deploy.sh","old_string":"a","new_string":"b"}"#,
+            &[]
+        ));
+    }
+
+    // Other tools still match their whole input.
+    #[test]
+    fn other_tools_still_match_their_whole_input() {
+        assert!(risk_matched(
+            "mcp__x__run",
+            r#"{"cmd":"rm -rf build"}"#,
+            &[]
+        ));
+    }
+
+    // An unreadable Bash, Write or Edit input (not JSON, or no field) matches
+    // its whole input, as before (owner decision).
+    #[test]
+    fn an_unreadable_bash_write_or_edit_input_matches_the_whole_input() {
+        assert!(risk_matched("Bash", "git push origin main", &[]));
+        assert!(risk_matched("Write", r#"{"content":"truncate"}"#, &[]));
     }
 
     fn memory(id: &str, kind: Kind, trust: Trust, embedding: Vec<f32>) -> Memory {
