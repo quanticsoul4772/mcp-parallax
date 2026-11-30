@@ -281,6 +281,9 @@ arc.
 
 ### Changed
 
+* Dependencies: z3 0.24, evalexpr 14, jsonschema 0.63.2, sqlx 0.9.1, uuid
+  1.29.3 and walkdir 2.5.1 (in place of Dependabot PR #179). `check` now
+  reports Z3's own parse error for an SMT-LIB script that does not parse.
 * README restructured: a contents list; the tool groups counted correctly
   (five), with the six always-on tools named as the five correctives and
   `check`; Exa and TypeSafe keys in the requirements in place of Brave; the
