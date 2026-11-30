@@ -281,6 +281,14 @@ arc.
 
 ### Changed
 
+* README restructured: a contents list; the tool groups counted correctly
+  (five); Exa and TypeSafe keys in the requirements in place of Brave; the
+  checkpoint tools shown as always in the catalog, with the tool-risk note and
+  the turn-review skip described; a Jev and TypeSafe section; configuration rows
+  grouped, with internal spec numbers removed; and a link to `CONTRIBUTING.md`.
+  The model backend, `claude_cli`, routing, per-call argument and
+  cost-recording sections moved to the new `docs/configuration.md`, with the
+  stale Brave cost note corrected.
 * **Jev on by default** — with `TYPESAFE_API_KEY` set, every Jev site defaults to
   its highest allowed mode (`shadow`; `on` for `RESEARCH_INJECTION` with a pinned
   threshold) and `PARALLAX_JEV_SEND_USER_TEXT` defaults to `true`; an explicit
