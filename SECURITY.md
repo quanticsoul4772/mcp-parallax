@@ -12,10 +12,13 @@ Parallax is an MCP stdio server that runs inside other people's agent
 sessions, so its security posture is part of its design:
 
 - **Capabilities are off by default.** Network egress (memory embeddings,
-  research search/fetch) and filesystem reads (`grounded_verify`) exist only
-  when their env vars are set; absent, the tools are not in the catalog.
-- **SSRF guard**: research fetches refuse private, loopback, link-local, and
-  metadata addresses unless `FETCH_ALLOW_PRIVATE` is explicitly set.
+  research search and page text from Exa, Jev requests to TypeSafe,
+  telemetry) and filesystem reads (`grounded_verify`) exist only when their
+  env vars are set; absent, the memory, research and `grounded_verify` tools
+  are not in the catalog.
+- **No page fetches**: research gets search results and page text from Exa;
+  Parallax requests no source page itself, and the removed
+  `FETCH_ALLOW_PRIVATE` and `FETCH_TIMEOUT_MS` stop startup if set.
 - **Root confinement**: `grounded_verify` resolves locators only inside
   `GROUNDED_VERIFY_ROOT`, confined at startup.
 - **Secret-named files**: `grounded_verify` refuses files whose names mark them

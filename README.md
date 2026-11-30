@@ -82,7 +82,7 @@ Verify the binary independently of any client:
 
 ## Tools
 
-Transport is **stdio**. The six always-on correctives and the three checkpoint tools are always in the catalog. `grounded_verify`, the memory tools, and `research` appear only when their root or key is configured (see [Configuration](#configuration)).
+Transport is **stdio**. The six always-on tools (the five correctives and `check`) and the three checkpoint tools are always in the catalog. `grounded_verify`, the memory tools, and `research` appear only when their root or key is configured (see [Configuration](#configuration)).
 
 | Tool | Purpose | Availability |
 |---|---|---|
@@ -102,11 +102,11 @@ Transport is **stdio**. The six always-on correctives and the three checkpoint t
 | `checkpoint_batch` | Post-batch screen: detect loops and repeated failures in the recent trajectory; flags the repeated action and count, or silence. Local, no model call. | always; called by hooks (off until installed) |
 | `checkpoint_turn` | End-of-turn review: check the turn for contradictions against earlier committed statements and verified decisions; a confirmed contradiction is delivered as forced continuation. One blind review pass, server-assembled verdict. With the Jev turn-review check on, the review is skipped when Jev answers confidently that there is nothing to find, except for an audit share. | always; called by hooks (off until installed) |
 
-The `checkpoint_*` tools are designed to be invoked by the harness's hooks, not by the model itself; calling them directly behaves identically. Install the sensor plane from [`integrations/claude-code/`](integrations/claude-code/README.md) to enable them. Every verdict fails open and never rewrites the model's work.
+The `checkpoint_*` tools are designed to be invoked by the harness's hooks, not by the model itself; calling them directly behaves identically. Install the sensor plane from [`integrations/claude-code/`](integrations/claude-code/README.md) to enable them; the same hooks file also installs the prompt hook that calls `surface`. Every verdict fails open and never rewrites the model's work.
 
 ## Configuration
 
-All configuration is environment variables, read once at startup by `Config::from_env`. A present-but-unparseable value is an error, never a silent fallback to the default. Rows are grouped in this order: model backends, correctives, memory, research, Jev, `grounded_verify`, checkpoints, runtime and storage, telemetry, and variables no longer used. The model backends, per-call-site routing, the arguments a calling model can set per call, and cost recording are described in [`docs/configuration.md`](docs/configuration.md).
+All configuration is environment variables, read once at startup by `Config::from_env`. A present-but-unparseable value is an error, never a silent fallback to the default. Rows are ordered by group: model backends, correctives, memory, research, Jev, `grounded_verify`, checkpoints, runtime and storage, telemetry, and variables no longer used. The model backends, per-call-site routing, the arguments a calling model can set per call, and cost recording are described in [`docs/configuration.md`](docs/configuration.md).
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
@@ -153,7 +153,7 @@ All configuration is environment variables, read once at startup by `Config::fro
 
 ## Jev and TypeSafe
 
-Jev is a fast typed-answer model from TypeSafe (about 100–160 ms per call). Parallax uses it as a cheap judgment tier beside the big model: it answers narrow yes/no or multiple-choice questions, and Parallax's code decides what to do with the answers. Every request is redacted first, and stored memories are never sent.
+Jev is a fast typed-answer model from TypeSafe (the tool-risk check typically gets its answer in 94–159 ms). Parallax uses it as a cheap judgment tier beside the big model: it answers narrow yes/no or multiple-choice questions, and Parallax's code decides what to do with the answers. Every request is redacted first, and stored memories are never sent.
 
 With `TYPESAFE_API_KEY` set, each Jev check runs at its highest allowed mode unless its `PARALLAX_JEV_MODE_*` variable is set to `off` (see [Configuration](#configuration) for what each sends):
 
@@ -176,7 +176,7 @@ Four layers, split by whether the model can ask for the help:
 3. **Memory / experience**: verified-before-stored skills, lessons, world-state, recalled by semantic relevance.
 4. **Deterministic / symbolic**: anything checkable is settled by a solver, not a probabilistic judge.
 
-Every tool declares an output JSON Schema and the model is constrained to it (native structured outputs on the `anthropic` backend, a structured-output ladder on `openai_compat`); a local validator enforces the numeric and length limits the provider grammar drops, so there is no free-text parsing. External dependencies (model client, storage, embedder, search, source reader, clock, trajectory reader) sit behind mockable traits, so the whole server tests without network or disk. The [master design](docs/design/NEW_SERVER_DESIGN.md) indexes the full corpus and the per-layer deep-dives.
+Every tool declares an output JSON Schema and the model is constrained to it where the backend allows (native structured outputs on `anthropic`, `--json-schema` on `claude_cli`, a ladder from strict schema down to prompt-only on `openai_compat`); every reply is parsed and validated against the schema and fails loudly on a mismatch, and a local validator enforces the numeric and length limits the provider grammar drops. External dependencies (model client, Jev classifier, storage, embedder, reranker, search, source reader, clock, trajectory reader, CLI runner) sit behind mockable traits, so the whole server tests without network or disk. The [master design](docs/design/NEW_SERVER_DESIGN.md) indexes the full corpus and the per-layer deep-dives.
 
 ## Development
 
@@ -188,7 +188,7 @@ cargo clippy --all-features --all-targets -- -D warnings # lint (gating)
 cargo cov --summary-only                                 # coverage gate (90% line floor)
 ```
 
-CI runs format, clippy, the test suite, a build on the minimum Rust version (1.94), the coverage gate, and a weekly `cargo audit`. The conventions are compiler-enforced: `#![forbid(unsafe_code)]`, no `unwrap`/`expect` in production paths (denied via `clippy::unwrap_used`/`expect_used`), and structured `tracing` to **stderr only**. stdout is the MCP JSON-RPC channel, so a stray `println!` corrupts the protocol (also denied).
+CI runs format, clippy, the test suite and the coverage gate on Linux, clippy and the tests on Windows, and a `cargo check` on the minimum Rust version (1.94); `cargo audit` runs on pushes and pull requests to main and weekly. The conventions are compiler-enforced: `#![forbid(unsafe_code)]`, no `unwrap`/`expect` in production paths (denied via `clippy::unwrap_used`/`expect_used`), and structured `tracing` to **stderr only**. stdout is the MCP JSON-RPC channel, so a stray `println!` corrupts the protocol (also denied).
 
 ## Contributing
 
@@ -203,6 +203,7 @@ Parallax handles credentials and, when enabled, reaches the network, so treat it
 - **The checkpoint layer reads transcript files** (bounded tail reads) and is off until you install the hooks. It is fail-open and never blocks an action on error or timeout.
 - **Secrets** are supplied via environment only and are never written to records or exported telemetry.
 - Report security issues via a private advisory on the [repository](https://github.com/quanticsoul4772/mcp-parallax).
+- See [`SECURITY.md`](SECURITY.md) for the security policy.
 
 ## License
 

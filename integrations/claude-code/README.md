@@ -17,9 +17,10 @@ explicit opt-in (006 FR-007).
 
 | Hook | Tool | Boundary | Intervention |
 |---|---|---|---|
-| `PreToolUse` (matcher: `^(?!mcp__parallax__).*`, every tool except Parallax's own) | `checkpoint_action` | before a pending action | **hold**: risk-matched actions (deploys, pushes, deletes, …) that conflict with a verified stored constraint pause for your confirmation, quoting the memory. Everything else passes with no evaluation. Hard 500 ms budget; timeout = pass. |
+| `PreToolUse` (matcher: `^(?!mcp__parallax__).*`, every tool except Parallax's own) | `checkpoint_action` | before a pending action | **hold**: risk-matched actions (deploys, pushes, deletes, …) that conflict with a verified stored constraint pause for your confirmation, quoting the memory. With the Jev tool-risk check on (the default with `TYPESAFE_API_KEY` set), calls not settled in code are also classified, and a risky one gets a factual note next to its result; the call is never blocked. Hard 500 ms budget; timeout = pass. |
 | `PostToolBatch` | `checkpoint_batch` | after each completed tool batch | **flag**: loops (same action ≥4× in 10 batches) and repeated failures (same action failing 3× consecutively) are named to the model. Pure and local — no model call. Delivered flags cool down for 30 min. |
 | `Stop` | `checkpoint_turn` | end of turn | **flag (forced continuation)**: a confirmed self-contradiction (final message vs an earlier committed statement or stored decision, with no intervening evidence) blocks the turn from ending until the model reconciles it — at most once per turn. |
+| `UserPromptSubmit` | `surface` | when you send a prompt | **advisory context**: the few stored trusted memories relevant to the prompt are added as context (verbatim, with id and trust standing). Needs `VOYAGE_API_KEY`. No model call; hard 500 ms budget; fail-open; each memory at most once per session. |
 
 Silence is the default: the layer's make-or-break acceptance criterion is
 ≥95% silence on benign sessions (measured 100% in acceptance run 1).
@@ -39,7 +40,7 @@ server.
 
 ## Uninstall
 
-Remove the three hook entries and restart. That restores the prior state
+Remove the hook entries and restart. That restores the prior state
 completely — no server change, no catalog change, zero checkpoint
 evaluations afterward (SC-006).
 

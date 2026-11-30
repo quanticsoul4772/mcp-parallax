@@ -1,6 +1,6 @@
 # Configuration
 
-Every environment variable, with its default and purpose, is in the [README's configuration table](../README.md#configuration). This page covers how the model backends behave, per-call-site routing, the arguments a calling model can set per call, and cost recording.
+Every environment variable except the `PARALLAX_MODEL_*` and `PARALLAX_EFFORT_*` routing namespaces, which this page covers, is in the [README's configuration table](../README.md#configuration) with its default and purpose. This page covers how the model backends behave, per-call-site routing, the arguments a calling model can set per call, and cost recording.
 
 ## Model backend (BYOM)
 
@@ -14,7 +14,7 @@ every backend. Switching providers is a config change — no call-site edits.
   tool call, and prompt-only. `auto` degrades one rung per capability
   rejection; every schema parse still fails loudly (`ValidationFailure`),
   never silently accepted.
-- **Outcome taxonomy**: identical across backends — truncation bills as
+- **Outcome taxonomy**: identical across backends, except `usage_limit`, which only `claude_cli` reports — truncation bills as
   `Truncation` (`stop_reason: max_tokens` / `finish_reason: length`), refusals
   as `Refusal`, and any unexplained signal or empty body as an out-of-contract
   `Client` error. A wrong answer is never mistaken for a truncated one.
@@ -52,7 +52,7 @@ Claude subscription instead of API credit. No `ANTHROPIC_API_KEY` is needed.
 
 ## Per-call-site routing: `PARALLAX_MODEL_*` and `PARALLAX_EFFORT_*`
 
-The server asks a model for a schema-constrained answer in twelve named places. Each is independently routable to a model and to a provider reasoning-effort level, over two parallel namespaces. Both are **off by default**: with neither set, every site uses the selected backend's default model — `ANTHROPIC_MODEL` on `anthropic`, `OPENAI_MODEL` on `openai_compat`, as the startup table's `source=` field reports — and the request carries no `effort` field at all, byte-identical to a server without the feature.
+The server asks a model for a schema-constrained answer in twelve named places. Each is independently routable to a model and to a provider reasoning-effort level, over two parallel namespaces. Both are **off by default**: with neither set, every site uses the selected backend's default model — `ANTHROPIC_MODEL` on `anthropic`, `OPENAI_MODEL` on `openai_compat`, `CLAUDE_CLI_MODEL` on `claude_cli` (where research extraction defaults to `claude-haiku-5-5`), as the startup table's `source=` field reports — and the request carries no `effort` field at all, byte-identical to a server without the feature.
 
 Resolution is **most-specific-first and independent per namespace**: the call site's own variable, else its tier's, else the default. A site can take its model from a tier and its effort from its own variable.
 
@@ -89,7 +89,7 @@ The environment namespaces above set the **defaults**. A calling model can overr
 
 Omit them all and outbound requests are byte-identical to a server without the feature.
 
-**Why these and not others.** A setting is the operator's when it sets the terms the account is billed on or governs resources beyond the call — which model runs a call site, egress rate, politeness owed to fetched hosts. It is the caller's when it is a judgment about *this task*: how much reasoning a question warrants, how many passes a claim deserves. Anything that multiplies the number of model calls is lowering-only, because a raise buys work you did not authorize.
+**Why these and not others.** A setting is the operator's when it sets the terms the account is billed on or governs resources beyond the call — which model runs a call site or the egress rate. It is the caller's when it is a judgment about *this task*: how much reasoning a question warrants, how many passes a claim deserves. Anything that multiplies the number of model calls is lowering-only, because a raise buys work you did not authorize.
 
 **What you give up.** Spend is no longer fully predictable from configuration — a caller can raise effort on one call. `invocation_records.effort` records the override (NULL means none was supplied), so an unexpected cost stays attributable:
 
@@ -99,4 +99,4 @@ SELECT tool, model, effort, cost_usd FROM invocation_records ORDER BY cost_usd D
 
 ## Cost recording
 
-Every invocation is recorded in SQLite (tool, model, tokens, cost, latency, outcome). The console line carries the same facts plus `cost.estimated`: `false` means the figure is priced from the catalog, `true` that it is the conservative Opus-tier fallback for an unknown model id (local models such as Ollama's hit this fallback — their real spend is $0.00, the figure is an over-estimate, and tokens are the resource actually consumed). When an OTLP endpoint is set, spans and metrics are derived from the same records (the flag exports as `parallax.cost_estimated`), so the surfaces cannot disagree; telemetry failures never affect the server. Research records carry summed model tokens; Exa bills per request, and each run's Exa cost is recorded separately as `search_cost_usd`.
+Every invocation is recorded in SQLite (tool, model, tokens, cost, latency, outcome). The console line carries the same facts plus `cost.estimated`: `false` means the figure is priced from the catalog, `true` that it is the conservative Opus-tier fallback for an unknown model id (local models such as Ollama's hit this fallback — their real spend is $0.00, the figure is an over-estimate, and tokens are the resource actually consumed). When an OTLP endpoint is set, spans and metrics are derived from the same records (the flag exports as `parallax.cost_estimated`), so the surfaces cannot disagree; telemetry failures never affect the server. Research records carry summed model tokens. Three costs sit outside the token totals: Voyage reranking is billed per token and included in `cost_usd`; each run's Exa cost is recorded separately as `search_cost_usd`, only when every Exa call reported a cost; and Jev requests are recorded separately as `jev_cost_usd` (empty when none was made).
