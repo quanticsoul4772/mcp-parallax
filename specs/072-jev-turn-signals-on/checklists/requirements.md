@@ -33,3 +33,4 @@
 
 - The wait budget is an assumption (1000 ms, 068's turn deadline); clarify's five questions went to delivery, thresholds, drift, labeling start and partial pinning, so the wait budget is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
+- The two open Content Quality items (project names; written for the owner) are accepted as written, as in 068 and 071 (owner decision 2026-11-30, before T001).
