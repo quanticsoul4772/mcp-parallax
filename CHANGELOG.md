@@ -281,9 +281,24 @@ arc.
 
 ### Changed
 
-* Dependencies: z3 0.24, evalexpr 14, jsonschema 0.63.1, sqlx 0.9.1, uuid
+* Dependencies: z3 0.24, evalexpr 14, jsonschema 0.63.2, sqlx 0.9.1, uuid
   1.29.3 and walkdir 2.5.1 (in place of Dependabot PR #179). `check` now
   reports Z3's own parse error for an SMT-LIB script that does not parse.
+* README restructured: a contents list; the tool groups counted correctly
+  (five), with the six always-on tools named as the five correctives and
+  `check`; Exa and TypeSafe keys in the requirements in place of Brave; the
+  checkpoint tools shown as always in the catalog, with the tool-risk note and
+  the turn-review skip described; the research row notes the page screen; a
+  Jev and TypeSafe section; configuration rows ordered by group, with internal
+  spec numbers removed; the Architecture section names each backend's
+  structured-output path and every trait seam; the CI description corrected;
+  and links to `CONTRIBUTING.md` and `SECURITY.md`. The model backend,
+  `claude_cli`, routing, per-call argument and cost-recording sections moved
+  to the new `docs/configuration.md`, with stale text corrected (every backend
+  rather than both, the `claude_cli` routing default, `usage_limit`, no page
+  fetches, and the rerank, Exa and Jev costs). `SECURITY.md` no longer
+  describes research page fetches, and `integrations/claude-code/README.md`
+  describes the tool-risk note and the `surface` hook.
 * **Jev on by default** — with `TYPESAFE_API_KEY` set, every Jev site defaults to
   its highest allowed mode (`shadow`; `on` for `RESEARCH_INJECTION` with a pinned
   threshold) and `PARALLAX_JEV_SEND_USER_TEXT` defaults to `true`; an explicit
