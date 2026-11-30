@@ -14,7 +14,7 @@
 
 - Q: How does a delivered turn-signal flag reach the model (FR-003)? → A: As a Stop hook `additionalContext` note: the model keeps working to act on it, the transcript labels it "Stop hook feedback" with no error notice, under Claude Code's loop guards (`stop_hook_active`, at most 8 continuations in a row). Decide-scored options; chosen 2026-11-30.
 - Q: How are the per-question thresholds set (FR-007)? → A: By measurement first: a stratified sample of the shadow rows, at least 60 per question, is labeled right or wrong by the owner; each threshold is then chosen from precision on those labels. `on` is refused until a threshold is pinned that way. Decide-scored options; chosen 2026-11-30.
-- Q: After `on`, how is a drop in precision caught (FR-008)? → A: An automatic drift check as 071's, on the owner's labels of delivered flags: a rolling window of the last 60 labeled, a Wilson bound against the pinned precision rule, and a stored revert to shadow when it fails. No audit share. Decide-scored options; chosen 2026-11-30.
+- Q: After `on`, how is a drop in precision caught (FR-008)? → A: An automatic drift check as 071's, on the owner's labels of delivered flags: a rolling window of the last 60 labeled, a Wilson bound against the pinned precision rule, and a stored revert to shadow when it fails (per question, recorded-only; see FR-008). No audit share. Decide-scored options; chosen 2026-11-30.
 - Q: When does the owner's labeling start, given `pushback_reversal` had 22 answers at p ≥ 0.7 in 868 turn ends? → A: Now, for both questions, with a stratified sample of what exists; `unverified_fact` can pin first, and `pushback_reversal`'s threshold stays unpinned until enough high answers exist. Decide-scored options; chosen 2026-11-30.
 - Q: With one question pinned and the other not, what do `on` and the unset default do? → A: Per question: `on`, and the unset default with the key, are allowed once at least one question is pinned; a pinned question can flag, an unpinned one stays recorded-only; `on` with neither pinned is a startup error. Decide-scored options; chosen 2026-11-30.
 
@@ -102,7 +102,7 @@ After merge and rebuild, the owner's setup runs the site at the mode the owner c
 
 ## Assumptions
 
-- The wait budget defaults to 068's turn deadline (1000 ms) and is open for clarify.
+- The wait budget is 068's turn deadline, 1000 ms (owner decision, plan D2); a later answer is recorded and does not flag.
 - The live yes rates in the Input (868 turn ends, 6 sessions, 2026-11-27 to 2026-11-30) are the only data; no answer has been checked by hand, so the share of correct flags is unknown.
 - The turn-review hop (071) and the tool-risk note (070) are unchanged.
 - Research claims stay shadow-only; that is a separate feature.

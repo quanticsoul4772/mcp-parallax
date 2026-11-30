@@ -27,7 +27,7 @@ With `PARALLAX_JEV_MODE_TURN_SIGNALS=on`, the Stop hook waits up to 1000 ms for 
 
 ### D1. Delivery (spec FR-003; research R1, R2)
 
-A delivered signal is `hookSpecificOutput: { hookEventName: "Stop", additionalContext: <note> }` on the turn's `CheckpointResult`. When the review also delivers a contradiction, the result carries both `decision: "block"` + `reason` and the `additionalContext` note; the second spike showed Claude Code 2.1.332 delivers both. `HookPermissionOutput` gains the Stop event name for this path (the PreToolUse paths are unchanged). The note is server-assembled: one line per delivered signal naming the signal and its corrective (`verify`; `grounded_verify`, else `research`, else no corrective named).
+A delivered signal is `hookSpecificOutput: { hookEventName: "Stop", additionalContext: <note> }` on the turn's `CheckpointResult`. When the review also delivers a contradiction, the result carries both `decision: "block"` + `reason` and the `additionalContext` note; the second spike showed Claude Code 2.1.332 delivers both. `HookPermissionOutput` gains the Stop event name for this path (the PreToolUse paths are unchanged). The note is server-assembled: one line per delivered signal naming the signal and its corrective (`verify`; `grounded_verify`, else `research`, else no corrective named). A note-only result keeps verdict `silence`, as 070's note; deliveries are counted from `jev_records.applied` and the `parallax.jev.turn_signals` span, not as checkpoint flags, so the flag cooldown is unaffected.
 
 ### D2. Waiting (spec FR-001; owner decision 3)
 
@@ -43,13 +43,14 @@ A pinned table per question, `TURN_SIGNAL_THRESHOLDS: &[(jev_model, question_id,
 
 Three `jev_backtest` subcommands, offline except for transcript reads:
 
-- `turn-signals-sample [per-question]` (default 60): a stratified sample of `turn_signals` rows per question across the answer bands (<0.5, 0.5–0.7, 0.7–0.9, ≥0.9), each turn rebuilt from its transcript; writes `data/turn-signals-sample.jsonl` (gitignored) with row id, question, answer, the rebuilt final message and statement pairs, and an empty `correct` field. Rows whose transcript is gone are skipped and counted.
+- `turn-signals-sample [per-band] [--delivered-only]` (default 30 per band): up to that many `turn_signals` rows per question in each answer band (<0.5, 0.5–0.7, 0.7–0.9, ≥0.9), fewer where a band has fewer rows (about 120 labels for `unverified_fact` and 80 for `pushback_reversal` on the 2026-11-30 data); `--delivered-only` samples only delivered (`applied`) rows, for the drift check; each turn rebuilt from its transcript; writes `data/turn-signals-sample.jsonl` (gitignored) with row id, question, answer, the rebuilt final message and statement pairs, and an empty `correct` field. Rows whose transcript is gone are skipped and counted.
 - `turn-signals-labels <file>`: imports the owner's `correct: true|false` marks into `jev_records.label_json` (`{"correct": bool}`) with `label_source = "owner"`; rows already labeled are left as they are and counted.
 - `turn-signals-threshold`: prints each question's cutoff by the D3 rule, the counts and the bound, or "unpinned" with the reason.
+- `turn-signals-report <from> <to>`: read-only; per question, the delivered share, suppressed share and yes rate over a date range (spec SC-004).
 
 ### D5. Drift check (spec FR-008; owner clarify answer 3)
 
-Per question, over the last 60 owner-labeled rows that were delivered (`applied = true`): the one-sided 95% Wilson lower bound on the share labeled correct; below 0.80, a revert is stored in a new `jev_signal_reverts` table (key: Jev model, question id, question version; counts: correct, incorrect; bound; target) and that question records only until its key changes, as 071 (whose key is site, Jev model, review model and question version; turn signals have no review model). 071's `jev_reverts` table and readers are unchanged. Evaluated when the labels command imports labels and at server startup; fewer than 60 labeled delivered rows: not evaluated. No audit share.
+Per question, over the last 60 owner-labeled rows that were delivered (`applied = true`): the one-sided 95% Wilson lower bound on the share labeled correct; below 0.80, a revert is stored in a new `jev_signal_reverts` table (key: Jev model, question id, question version; counts: correct, incorrect; bound; target) and that question records only until its key changes, as 071 (whose key is site, Jev model, review model and question version; turn signals have no review model). 071's `jev_reverts` table and readers are unchanged. Evaluated when the labels command imports labels; at startup a stored revert is only looked up. Fewer than 60 labeled delivered rows: not evaluated. The owner labels delivered flags monthly (`turn-signals-sample --delivered-only`, then `turn-signals-labels`). No audit share.
 
 ### D6. Cooldown and records (spec FR-002, FR-010)
 
