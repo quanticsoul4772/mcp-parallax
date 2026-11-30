@@ -2,11 +2,10 @@
 //!
 //! Validates research.md D1 before anything depends on it: the SMT-LIB 2
 //! round trip (parse → check-sat → witness), unsat detection, the in-engine
-//! timeout parameter, and — the load-bearing finding — that a malformed
-//! script is DETECTABLE without unsafe FFI via the assertion-count check
-//! (the crate's `from_string` records Z3 errors in the context but returns
-//! `()`; counting parsed assertions against the expected count surfaces
-//! parse failures deterministically).
+//! timeout parameter, and that a malformed script is DETECTABLE without
+//! unsafe FFI: since z3 0.24, `load_smtlib2` returns Z3's parse error and
+//! adds none of the script (before, `from_string` returned `()` and the
+//! assertion-count check was the only signal).
 //!
 //! Run: `cargo run --example spike_z3` (offline; build time IS the spike's
 //! first measurement — note the clean-build wall clock).
@@ -88,7 +87,7 @@ fn main() {
         }
     }
 
-    // 3. Malformed script → detectable via the assertion-count check.
+    // 3. Malformed script → load_smtlib2 returns an error and adds nothing.
     let bad_script = "\
         (declare-const z Int)\n\
         (assert (> z 0))\n\
@@ -103,9 +102,9 @@ fn main() {
         pass = false;
     }
 
-    // 4. Interior NUL would panic the crate's CString::new — the wrapper
-    //    must reject it first. Here we only document the requirement.
-    println!("nul-byte guard: wrapper must reject \\0 before from_string (crate would panic)");
+    // 4. Interior NUL: the wrapper rejects it first, for a clearer message
+    //    than the crate's own interior-NUL error. Documented only.
+    println!("nul-byte guard: wrapper rejects \\0 before load_smtlib2");
 
     // 5. Timeout parameter takes effect: a hard instance returns Unknown
     //    promptly instead of hanging. (Large pigeonhole-style instance.)

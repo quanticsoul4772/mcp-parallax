@@ -1,11 +1,12 @@
 //! The constraint engine: Z3 over SMT-LIB 2 (research.md 005 D1). Pure-ish,
 //! in-process, deterministic — tested directly against ground truth.
 //!
-//! Parse-failure detection without unsafe FFI (spike S1 finding): the crate's
-//! `from_string` records Z3 errors in the context but returns `()`; counting
-//! parsed assertions against the script's `(assert` count surfaces full AND
-//! partial parse failures deterministically. NUL bytes are rejected first —
-//! the crate's internal `CString::new` would panic on them.
+//! Parse failures: `load_smtlib2` (z3 0.24) returns Z3's parse error, and a
+//! script that fails to parse adds nothing. Counting parsed assertions against
+//! the script's `(assert` count still catches scripts Z3 accepts whose
+//! assertions do not all remain (for example a `(push)`/`(pop)` pair). NUL
+//! bytes are rejected first, for a clearer message than the crate's own
+//! interior-NUL error.
 
 use crate::deterministic::{Violation, SOLVER_TIMEOUT_MS};
 use z3::{Params, SatResult, Solver};
@@ -87,8 +88,10 @@ pub fn check(smtlib: &str) -> Result<SolverOutcome, Violation> {
         return Err(Violation(format!("Z3 rejected the solver parameters: {e}")));
     }
     if let Err(e) = solver.load_smtlib2(smtlib) {
+        let message = e.to_string().replace(['\r', '\n'], " ");
         return Err(Violation(format!(
-            "SMT-LIB parse error: {e} — check declarations and syntax"
+            "SMT-LIB parse error: {} — check declarations and syntax",
+            message.trim()
         )));
     }
 
@@ -140,11 +143,33 @@ mod tests {
     }
 
     #[test]
-    fn malformed_script_is_a_violation_via_the_assertion_count() {
+    fn malformed_script_is_a_violation_carrying_z3s_parse_error() {
         let violation =
             check("(declare-const z Int)\n(assert (> z 0))\n(assert (this is not smtlib")
                 .unwrap_err();
         assert!(violation.0.contains("parse error"), "{violation}");
+    }
+
+    // z3 0.24: the parse error is Z3's own, on one line (review findings 1, 3).
+    #[test]
+    fn a_parse_error_carries_z3s_message_on_one_line() {
+        let violation =
+            check("(declare-const z Int)\n(assert (> z 0))\n(assert (this is not smtlib")
+                .unwrap_err();
+        assert!(violation.0.contains("ParserError"), "{violation}");
+        assert!(
+            !violation.0.contains("assertions were accepted"),
+            "{violation}"
+        );
+        assert!(!violation.0.contains('\n'), "{violation:?}");
+    }
+
+    // The count check still catches a script Z3 accepts whose assertions do
+    // not all remain (review finding 1).
+    #[test]
+    fn assertions_popped_after_parsing_fail_the_count_check() {
+        let violation = check("(declare-const a Bool)(push)(assert a)(pop)").unwrap_err();
+        assert!(violation.0.contains("only 0 of 1"), "{violation}");
     }
 
     #[test]

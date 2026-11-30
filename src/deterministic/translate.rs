@@ -356,7 +356,7 @@ const PART_LABEL_MAX_CHARS: usize = 80;
 /// through unchanged.
 ///
 /// The text is quoted because a number alone refers to a split the retry is
-/// not shown: a solver violation does not echo its script, so "part 2" would
+/// not shown: a solver violation names at most a line and column of its script, so "part 2" would
 /// leave the model to reproduce its earlier split to learn what to fix.
 #[must_use]
 pub fn part_violation(index: usize, count: usize, text: &str, violation: &Violation) -> String {
