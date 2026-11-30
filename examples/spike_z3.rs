@@ -22,8 +22,14 @@ fn solver_with_timeout(ms: u32) -> Solver {
     let solver = Solver::new();
     let mut params = Params::new();
     params.set_u32("timeout", ms);
-    solver.set_params(&params);
     solver
+        .set_params(&params)
+        .expect("the timeout parameter is accepted");
+    solver
+}
+
+fn load(solver: &Solver, script: &str) {
+    solver.load_smtlib2(script).expect("the script parses");
 }
 
 fn count_asserts(script: &str) -> usize {
@@ -41,7 +47,7 @@ fn main() {
         (assert (< y 10))\n\
         (assert (= (+ x y) 11))\n";
     let solver = solver_with_timeout(10_000);
-    solver.from_string(sat_script);
+    load(&solver, sat_script);
     let parsed = solver.get_assertions().len();
     println!(
         "sat script: {parsed} assertions parsed (expected {})",
@@ -73,7 +79,7 @@ fn main() {
         (assert a)\n\
         (assert (not a))\n";
     let solver = solver_with_timeout(10_000);
-    solver.from_string(unsat_script);
+    load(&solver, unsat_script);
     match solver.check() {
         SatResult::Unsat => println!("unsat script: correctly Unsat"),
         other => {
@@ -88,12 +94,12 @@ fn main() {
         (assert (> z 0))\n\
         (assert (this is not smtlib\n";
     let solver = solver_with_timeout(10_000);
-    solver.from_string(bad_script);
+    let loaded = solver.load_smtlib2(bad_script);
     let parsed = solver.get_assertions().len();
     let expected = count_asserts(bad_script);
-    println!("malformed script: {parsed} assertions parsed vs {expected} expected");
-    if parsed >= expected {
-        println!("   FAIL: parse failure NOT detectable by assertion count");
+    println!("malformed script: load_smtlib2 returned {loaded:?}; {parsed} assertions parsed vs {expected} expected");
+    if loaded.is_ok() || parsed >= expected {
+        println!("   FAIL: parse failure NOT detected");
         pass = false;
     }
 
@@ -116,7 +122,7 @@ fn main() {
         }
     }
     let solver = solver_with_timeout(50); // 50 ms — intentionally tiny
-    solver.from_string(hard.as_str());
+    load(&solver, hard.as_str());
     let start = std::time::Instant::now();
     let outcome = solver.check();
     let elapsed = start.elapsed();
@@ -131,9 +137,9 @@ fn main() {
 
     // 6. Determinism: identical script twice → identical outcome.
     let s1 = solver_with_timeout(10_000);
-    s1.from_string(sat_script);
+    load(&s1, sat_script);
     let s2 = solver_with_timeout(10_000);
-    s2.from_string(sat_script);
+    load(&s2, sat_script);
     if s1.check() == s2.check() {
         println!("determinism: identical outcomes on identical scripts");
     } else {

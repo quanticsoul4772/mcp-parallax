@@ -281,6 +281,10 @@ arc.
 
 ### Changed
 
+* Dependencies: z3 0.24, evalexpr 14, jsonschema 0.63.1, sqlx 0.9.1, uuid
+  1.29.3 and walkdir 2.5.1 (in place of Dependabot PR #179). `check` now
+  reports Z3's own parse error for an SMT-LIB script that does not parse, and a
+  solver-parameter error Z3 used to ignore now fails the check.
 * **Jev on by default** — with `TYPESAFE_API_KEY` set, every Jev site defaults to
   its highest allowed mode (`shadow`; `on` for `RESEARCH_INJECTION` with a pinned
   threshold) and `PARALLAX_JEV_SEND_USER_TEXT` defaults to `true`; an explicit

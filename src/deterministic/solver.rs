@@ -83,8 +83,14 @@ pub fn check(smtlib: &str) -> Result<SolverOutcome, Violation> {
     let solver = Solver::new();
     let mut params = Params::new();
     params.set_u32("timeout", SOLVER_TIMEOUT_MS);
-    solver.set_params(&params);
-    solver.from_string(smtlib);
+    if let Err(e) = solver.set_params(&params) {
+        return Err(Violation(format!("Z3 rejected the solver parameters: {e}")));
+    }
+    if let Err(e) = solver.load_smtlib2(smtlib) {
+        return Err(Violation(format!(
+            "SMT-LIB parse error: {e} — check declarations and syntax"
+        )));
+    }
 
     let parsed = solver.get_assertions().len();
     if parsed < expected {
