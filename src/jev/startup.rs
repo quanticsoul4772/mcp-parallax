@@ -168,22 +168,40 @@ pub async fn stored_signal_reverts(
     storage: &dyn crate::traits::storage::Storage,
     config: &crate::config::Config,
 ) -> Result<Vec<String>, crate::error::AppError> {
+    Ok(stored_signal_revert_records(storage, config)
+        .await?
+        .into_iter()
+        .map(|revert| revert.key.question_id)
+        .collect())
+}
+
+/// The stored turn-signal drift reverts for the configured key, one per
+/// reverted question (072 T009: each is exported as a span at startup); empty
+/// unless turn signals are `on`.
+///
+/// # Errors
+///
+/// [`crate::error::AppError::Storage`] when a lookup fails.
+pub async fn stored_signal_revert_records(
+    storage: &dyn crate::traits::storage::Storage,
+    config: &crate::config::Config,
+) -> Result<Vec<crate::storage::jev_signal_revert::SignalRevert>, crate::error::AppError> {
     use crate::jev::questions::{pushback_reversal_question, unverified_fact_question};
     if config.jev.turn_signals != JevMode::On {
         return Ok(vec![]);
     }
-    let mut reverted = Vec::new();
+    let mut reverts = Vec::new();
     for question in [pushback_reversal_question(), unverified_fact_question()] {
         let key = crate::storage::jev_signal_revert::SignalKey {
             jev_model: config.jev.model.clone(),
             question_id: question.id.clone(),
             question_version: question.version,
         };
-        if storage.signal_revert_for(&key).await?.is_some() {
-            reverted.push(question.id);
+        if let Some(revert) = storage.signal_revert_for(&key).await? {
+            reverts.push(revert);
         }
     }
-    Ok(reverted)
+    Ok(reverts)
 }
 
 /// One startup line per turn-signal question with a stored drift revert

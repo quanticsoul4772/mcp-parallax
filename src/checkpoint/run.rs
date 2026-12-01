@@ -446,24 +446,28 @@ fn spawn_turn_signals(
                 tracing::warn!(%error, "turn-signal cooldown lookup failed; cooldown_suppressed stays null");
             }
         }
-        write_signal_rows(storage.as_ref(), &rows, &eval_id, &costs).await;
+        write_signal_rows(storage.as_ref(), &rows, &eval_id, &costs, true).await;
     });
 }
 
-/// Write the turn-signal rows, export each row's span, and hand their costs
-/// to the checkpoint record (068 plan D7a).
+/// Write the turn-signal rows, export each row's span when `export_spans`
+/// (068 plan D7a; under `on` the spans wait for delivery, 072 T009), and hand
+/// their costs to the checkpoint record.
 async fn write_signal_rows(
     storage: &dyn Storage,
     rows: &[crate::storage::jev::JevRecord],
     eval_id: &str,
     costs: &std::sync::Mutex<SignalCosts>,
+    export_spans: bool,
 ) {
     if let Err(error) = storage.record_jev(rows).await {
         tracing::warn!(%error, "turn-signal jev rows write failed; the turn is unaffected");
         return;
     }
-    for row in rows {
-        crate::observability::emit_turn_signals(row);
+    if export_spans {
+        for row in rows {
+            crate::observability::emit_turn_signals(row);
+        }
     }
     // Add the costs now if the record is written; otherwise leave them
     // for run_turn to add once it writes the record.
@@ -540,7 +544,7 @@ fn spawn_turn_signals_on(
                 ));
             }
         }
-        write_signal_rows(storage.as_ref(), &rows, &eval_id, &costs).await;
+        write_signal_rows(storage.as_ref(), &rows, &eval_id, &costs, false).await;
         rows
     })
 }
@@ -607,6 +611,13 @@ async fn deliver_turn_signals(
                 .map(str::to_string);
             lines.push((id.to_string(), corrective));
         }
+    }
+    // 072 T009: each row's span is exported now, saying whether it was
+    // delivered.
+    for row in rows {
+        let mut exported = row.clone();
+        exported.applied = delivered_ids.contains(&row.id);
+        crate::observability::emit_turn_signals(&exported);
     }
     if delivered_ids.is_empty() {
         return None;

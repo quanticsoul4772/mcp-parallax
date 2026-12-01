@@ -93,10 +93,9 @@ async fn main() {
     // factory hands back the right adapter and the server never knows which.
     let client = default_model_client(&config);
     let turn_review_reverted = turn_review_revert_at_startup(storage.as_ref(), &config).await;
-    log_signal_reverts_at_startup(storage.as_ref(), &config).await;
     let server = match Parallax::new(
         client,
-        storage,
+        Arc::<SqliteStorage>::clone(&storage),
         Arc::new(SystemClock),
         &config,
         turn_review_reverted,
@@ -118,6 +117,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    log_signal_reverts_at_startup(storage.as_ref(), &config).await;
 
     tracing::info!(
         database = %config.database_path,
@@ -168,17 +168,25 @@ async fn turn_review_revert_at_startup(
 }
 
 /// 072 T008 (plan D5): name any stored turn-signal drift revert. Delivery
-/// checks each turn, so a failed lookup here only skips the line.
+/// checks each turn, so a failed lookup here only skips the line. Called
+/// after telemetry starts, so each stored revert is exported (T009).
 async fn log_signal_reverts_at_startup(
     storage: &dyn mcp_parallax::traits::storage::Storage,
     config: &Config,
 ) {
-    match mcp_parallax::jev::startup::stored_signal_reverts(storage, config).await {
-        Ok(reverted) => {
+    match mcp_parallax::jev::startup::stored_signal_revert_records(storage, config).await {
+        Ok(reverts) => {
+            let reverted: Vec<String> = reverts
+                .iter()
+                .map(|revert| revert.key.question_id.clone())
+                .collect();
             for line in
                 mcp_parallax::jev::startup::signal_revert_lines(&config.jev.model, &reverted)
             {
                 tracing::info!("{line}");
+            }
+            for revert in &reverts {
+                mcp_parallax::observability::emit_signal_revert(revert);
             }
         }
         Err(e) => tracing::warn!("turn-signal revert lookup failed at startup: {e}"),

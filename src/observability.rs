@@ -789,7 +789,9 @@ pub fn emit_tool_risk(row: &crate::storage::jev::JevRecord, critical_path_ms: u6
 /// Mirror one turn-signal row (068 plan D7a) as its own span when it is
 /// written, off the Stop hook's response path; the critical path is zero.
 pub fn emit_turn_signals(row: &crate::storage::jev::JevRecord) {
-    emit_off_path_row(row, "parallax.jev.turn_signals", 0, false);
+    // 072 T009: an `on` row says whether it was delivered.
+    let with_applied = row.mode == crate::traits::classifier::JevMode::On;
+    emit_off_path_row(row, "parallax.jev.turn_signals", 0, with_applied);
 }
 
 /// Mirror one stored turn-review drift revert (071) as its own span, at the
@@ -825,6 +827,47 @@ pub fn emit_turn_review_revert(revert: &crate::storage::jev_revert::JevRevert) {
     let mut span = handles
         .tracer
         .span_builder("parallax.jev.turn_review_revert")
+        .with_kind(SpanKind::Internal)
+        .with_start_time(start)
+        .with_attributes(attributes)
+        .start_with_context(&handles.tracer, &parent_context(None));
+    span.set_status(Status::Ok);
+    span.end_with_timestamp(end);
+}
+
+/// Mirror one stored turn-signal drift revert (072 T009) as its own span.
+/// The labels command writes reverts in another process, so the server
+/// exports each one it finds at startup.
+pub fn emit_signal_revert(revert: &crate::storage::jev_signal_revert::SignalRevert) {
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(handles) = HANDLES.get() else {
+        return;
+    };
+    let attributes = vec![
+        KeyValue::new(
+            "parallax.jev.site",
+            crate::traits::classifier::JevSite::TurnSignals.as_str(),
+        ),
+        KeyValue::new("parallax.jev.drift.jev_model", revert.key.jev_model.clone()),
+        KeyValue::new(
+            "parallax.jev.drift.question_id",
+            revert.key.question_id.clone(),
+        ),
+        KeyValue::new(
+            "parallax.jev.drift.question_version",
+            i64::from(revert.key.question_version),
+        ),
+        KeyValue::new("parallax.jev.drift.correct", i64::from(revert.correct)),
+        KeyValue::new("parallax.jev.drift.incorrect", i64::from(revert.incorrect)),
+        KeyValue::new("parallax.jev.drift.bound", revert.bound),
+        KeyValue::new("parallax.jev.drift.target", revert.target),
+    ];
+    let (start, end) = record_window(revert.created_at, 0);
+    let mut span = handles
+        .tracer
+        .span_builder("parallax.jev.signal_revert")
         .with_kind(SpanKind::Internal)
         .with_start_time(start)
         .with_attributes(attributes)
@@ -2098,6 +2141,91 @@ mod tests {
             int(attrs, "parallax.jev.critical_path_ms").as_deref(),
             Some("0")
         );
+    }
+
+    // 072 T009 (owner answer: spans after delivery): an `on` turn-signal row's
+    // span carries mode `on` and whether it was delivered; a shadow row's span
+    // has no applied attribute, as 068.
+    #[test]
+    fn an_on_turn_signal_rows_span_carries_mode_on_and_applied() {
+        let (spans, _, guard) = test_handles();
+        let mut row = crate::jev::shadow::tests_support::claim_row();
+        row.site = crate::traits::classifier::JevSite::TurnSignals;
+        row.mode = crate::traits::classifier::JevMode::On;
+        row.applied = true;
+        row.harness_session_id = Some("turn-signal-on-span-probe".into());
+        emit_turn_signals(&row);
+        let mut shadow = crate::jev::shadow::tests_support::claim_row();
+        shadow.site = crate::traits::classifier::JevSite::TurnSignals;
+        shadow.harness_session_id = Some("turn-signal-shadow-span-probe".into());
+        emit_turn_signals(&shadow);
+        guard.tracer_provider.force_flush().unwrap();
+
+        let exported = spans.get_finished_spans().unwrap();
+        let find = |session: &str| {
+            exported
+                .iter()
+                .find(|s| {
+                    s.name == "parallax.jev.turn_signals"
+                        && int(&s.attributes, "parallax.session_id").as_deref() == Some(session)
+                })
+                .expect("turn-signal span exported")
+        };
+        let on = find("turn-signal-on-span-probe");
+        assert_eq!(
+            int(&on.attributes, "parallax.jev.mode").as_deref(),
+            Some("on")
+        );
+        assert_eq!(
+            int(&on.attributes, "parallax.jev.applied").as_deref(),
+            Some("true")
+        );
+        let shadow = find("turn-signal-shadow-span-probe");
+        assert_eq!(int(&shadow.attributes, "parallax.jev.applied"), None);
+    }
+
+    // 072 T009: a stored turn-signal drift revert is exported as its own span.
+    #[test]
+    fn a_turn_signal_revert_is_exported_as_its_own_span() {
+        use crate::storage::jev_signal_revert::{SignalKey, SignalRevert};
+        let (spans, _, guard) = test_handles();
+        let revert = SignalRevert {
+            id: "signal-revert-span-probe".into(),
+            created_at: Utc::now(),
+            key: SignalKey {
+                jev_model: "signal-revert-span-probe-model".into(),
+                question_id: "unverified_fact".into(),
+                question_version: 1,
+            },
+            correct: 40,
+            incorrect: 20,
+            bound: 0.552,
+            target: 0.8,
+        };
+        emit_signal_revert(&revert);
+        guard.tracer_provider.force_flush().unwrap();
+
+        let exported = spans.get_finished_spans().unwrap();
+        let span = exported
+            .iter()
+            .find(|s| {
+                s.name == "parallax.jev.signal_revert"
+                    && int(&s.attributes, "parallax.jev.drift.jev_model").as_deref()
+                        == Some("signal-revert-span-probe-model")
+            })
+            .expect("signal revert span exported");
+        let attrs = &span.attributes;
+        for (key, value) in [
+            ("parallax.jev.site", "turn_signals"),
+            ("parallax.jev.drift.question_id", "unverified_fact"),
+            ("parallax.jev.drift.question_version", "1"),
+            ("parallax.jev.drift.correct", "40"),
+            ("parallax.jev.drift.incorrect", "20"),
+            ("parallax.jev.drift.bound", "0.552"),
+            ("parallax.jev.drift.target", "0.8"),
+        ] {
+            assert_eq!(int(attrs, key).as_deref(), Some(value), "{key}");
+        }
     }
 
     #[test]
