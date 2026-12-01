@@ -374,6 +374,148 @@ async fn drift_check(storage: &SqliteStorage, config: &Config, label_source: &st
     }
 }
 
+/// Rows two labelers both labeled, and how many of those labels agree.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CompareCounts {
+    /// Rows both labeled.
+    pub both: u32,
+    /// Of those, the labels agree.
+    pub agree: u32,
+}
+
+/// Count `(review label, other label)` pairs.
+pub fn compare_counts(pairs: &[(bool, bool)]) -> CompareCounts {
+    CompareCounts {
+        both: u32::try_from(pairs.len()).unwrap_or(u32::MAX),
+        agree: u32::try_from(pairs.iter().filter(|(a, b)| a == b).count()).unwrap_or(u32::MAX),
+    }
+}
+
+/// `turn-signals-compare <model>`: relabel the rows the review model labeled
+/// with `model`, writing nothing to the database; print per question how
+/// often the two agree and the threshold rule on `model`'s labels, and save
+/// the pairs to `data/turn-signals-compare-<model>.jsonl` (gitignored).
+pub async fn compare(storage: &SqliteStorage, config: &Config, model: &str) {
+    let review_source = signal_label_source(config.routing.model_for(CallSite::CheckpointReview));
+    let client =
+        mcp_parallax::client::build_model_client(config, &reqwest::Client::new(), model, None);
+    let mut rows = storage.load_jev_records().await.expect("jev records");
+    rows.retain(|r| {
+        r.site == JevSite::TurnSignals
+            && current_key(r, &config.jev.model)
+            && r.label_source.as_deref() == Some(review_source.as_str())
+    });
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    let redactor = Redactor::from_env();
+    let mut by_question: BTreeMap<String, Vec<(f64, bool, bool)>> = BTreeMap::new();
+    let mut skipped: BTreeMap<String, u32> = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut cost = 0.0_f64;
+    for row in &rows {
+        let question = question_of(row).unwrap_or_default();
+        let (Some(answer), Some(review)) = (
+            answer_of(row),
+            row.label_json
+                .as_ref()
+                .and_then(|l| l.get("correct"))
+                .and_then(Value::as_bool),
+        ) else {
+            *skipped.entry("no answer or label".into()).or_insert(0) += 1;
+            continue;
+        };
+        let state = match rebuild_signal_inputs(row).await {
+            Ok(inputs) => signal_view(&redactor, &inputs, question, config.jev.send_user_text),
+            Err(reason) => Err(reason),
+        };
+        let state = match state {
+            Ok(state) => state,
+            Err(reason) => {
+                *skipped.entry(reason.to_string()).or_insert(0) += 1;
+                continue;
+            }
+        };
+        let other = match label_signal(client.as_ref(), model, question, &state.to_string()).await {
+            Ok(update) => {
+                cost += update.label_cost_usd.unwrap_or(0.0);
+                update
+                    .label_json
+                    .as_ref()
+                    .and_then(|l| l.get("correct"))
+                    .and_then(Value::as_bool)
+            }
+            Err(reason) => {
+                *skipped.entry(format!("label: {reason}")).or_insert(0) += 1;
+                continue;
+            }
+        };
+        let Some(other) = other else { continue };
+        lines.push(
+            serde_json::json!({
+                "row_id": row.id,
+                "question": question,
+                "answer": answer,
+                "review": review,
+                "other": other
+            })
+            .to_string(),
+        );
+        by_question
+            .entry(question.to_string())
+            .or_default()
+            .push((answer, review, other));
+    }
+    std::fs::create_dir_all("./data").expect("data folder");
+    let file = format!("./data/turn-signals-compare-{model}.jsonl");
+    let mut text = lines.join("\n");
+    text.push('\n');
+    std::fs::write(&file, text).expect("comparison file written");
+    println!(
+        "{} of {} rows relabeled with {model} (cost ${cost:.4}); pairs in {file}",
+        lines.len(),
+        rows.len()
+    );
+    for (reason, n) in &skipped {
+        println!("not relabeled, {reason}: {n}");
+    }
+    print_comparison(model, &by_question);
+}
+
+/// Per question: how often the review model and `model` agree, and the
+/// threshold rule on `model`'s labels.
+fn print_comparison(model: &str, by_question: &BTreeMap<String, Vec<(f64, bool, bool)>>) {
+    for (question, triples) in by_question {
+        let pairs: Vec<(bool, bool)> = triples.iter().map(|(_, r, o)| (*r, *o)).collect();
+        let counts = compare_counts(&pairs);
+        println!(
+            "{question}: {} rows both labeled; agree {} ({})",
+            counts.both,
+            counts.agree,
+            share(counts.agree, counts.both)
+        );
+        let labels: Vec<Labeled> = triples
+            .iter()
+            .map(|(answer, _, other)| Labeled {
+                answer: *answer,
+                correct: *other,
+            })
+            .collect();
+        match pick_threshold(&labels) {
+            RuleResult::Pinned {
+                cutoff,
+                labeled,
+                correct,
+                bound,
+            } => println!(
+                "{question} on {model}'s labels: pin {cutoff:.2} ({correct} of {labeled} at or \
+                 above it correct; lower bound {bound:.3})"
+            ),
+            RuleResult::Unpinned { reason } => {
+                println!("{question} on {model}'s labels: unpinned ({reason})");
+            }
+        }
+    }
+}
+
 /// `turn-signals-threshold`: each question's cutoff by the fixed rule, on
 /// the review model's labels of the configured Jev model's answers to the
 /// question's current version.
@@ -457,8 +599,8 @@ pub async fn report(storage: &SqliteStorage, from: &str, to: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        band, labeled_answers, report_counts, select_sample, signal_view, ReportCounts,
-        SignalTurnInputs,
+        band, compare_counts, labeled_answers, report_counts, select_sample, signal_view,
+        CompareCounts, ReportCounts, SignalTurnInputs,
     };
     use chrono::{TimeZone, Utc};
     use mcp_parallax::error::Outcome;
@@ -716,5 +858,19 @@ mod tests {
             .unwrap()
             .contains("VIEW-MARKER-072"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    // 072 labeler comparison: rows both models labeled and how many agree.
+    #[test]
+    fn compare_counts_are_rows_both_labeled_and_agreements() {
+        let pairs = [
+            (true, true),
+            (true, false),
+            (false, false),
+            (false, true),
+            (true, true),
+        ];
+        assert_eq!(compare_counts(&pairs), CompareCounts { both: 5, agree: 3 });
+        assert_eq!(compare_counts(&[]), CompareCounts { both: 0, agree: 0 });
     }
 }

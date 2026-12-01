@@ -15,6 +15,7 @@
 //! cargo run --release --example jev_backtest -- reproduce [file]
 //! cargo run --release --example jev_backtest -- turn-signals-autolabel [per-band] [--delivered-only]
 //! cargo run --release --example jev_backtest -- turn-signals-threshold
+//! cargo run --release --example jev_backtest -- turn-signals-compare <model> (live, model calls)
 //! cargo run --release --example jev_backtest -- turn-signals-report <from> <to>
 //! cargo run --release --example jev_backtest -- turn-signals-order [rows] [cutoff] (live, Jev)
 //! ```
@@ -60,7 +61,8 @@ fn usage() {
          injection <folder> [threshold] | \
          injection-order <folder> [threshold] | reproduce [file] | \
          turn-signals-autolabel [per-band] [--delivered-only] | \
-         turn-signals-threshold | turn-signals-report <from> <to> | \
+         turn-signals-threshold | turn-signals-compare <model> | \
+         turn-signals-report <from> <to> | \
          turn-signals-order [rows] [cutoff]>"
     );
 }
@@ -84,6 +86,7 @@ async fn main() {
         | "turn-candidates"
         | "turn-signals-autolabel"
         | "turn-signals-threshold"
+        | "turn-signals-compare"
         | "turn-signals-report"
         | "turn-signals-order" => {
             let storage = SqliteStorage::connect(&config.database_path)
@@ -102,6 +105,10 @@ async fn main() {
                     labels::autolabel(&storage, &config, per_band, delivered_only).await;
                 }
                 "turn-signals-threshold" => labels::threshold(&storage, &config).await,
+                "turn-signals-compare" => {
+                    let model = args.get(1).expect("a model to compare");
+                    labels::compare(&storage, &config, model).await;
+                }
                 "turn-signals-order" => {
                     let cutoff = args.get(2).map_or(0.5, |c| c.parse().expect("a cutoff"));
                     order_check::turn_signals_order(&config, &storage, rows(1), cutoff).await;
