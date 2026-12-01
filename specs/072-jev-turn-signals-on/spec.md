@@ -68,6 +68,7 @@ After merge and rebuild, the owner's setup runs the site at the mode the owner c
 - The turn-review hop (071) also flags in the same turn: both reach the model; neither suppresses the other.
 - A threshold is pinned for one question and not the other: the pinned question can flag; the unpinned one stays recorded-only.
 - The cooldown window counts only delivered flags; a suppressed or below-threshold answer starts no window (068 plan D3).
+- The turn end that follows a delivered note arrives as a continuation; it is reviewed and can capture like any turn end, but no turn signal is asked or delivered on it, so notes cannot chain. A continuation after a review block is still not reviewed.
 
 ## Requirements *(mandatory)*
 
@@ -96,13 +97,13 @@ After merge and rebuild, the owner's setup runs the site at the mode the owner c
 ### Measurable Outcomes
 
 - **SC-001**: With the site on, every delivered flag corresponds to an answer at or above its pinned threshold, not cooldown-suppressed; no answer below threshold, and no failed or continuation turn, delivers a flag (checked on fixtures and on the live example).
-- **SC-002**: A turn end with the site on is held no longer than the wait budget beyond the same turn end with the site off.
+- **SC-002**: A turn end with the site on waits for Jev no longer than the wait budget beyond the same turn end with the site off; the local reads and writes of the turn-signal rows come on top of it, and the recorded latency includes the whole wait.
 - **SC-003**: With the site off or in shadow, checkpoint results equal those before this feature.
 - **SC-004**: In the owner's live use after the setup change, the share of turn ends that receive a turn-signal flag is reported per question for the first week, beside the shadow-period yes rates above.
 
 ## Assumptions
 
-- The wait budget is 068's turn deadline, 1000 ms (owner decision, plan D2); a later answer is recorded and does not flag.
+- The wait budget is 068's turn deadline, 1000 ms (owner decision, plan D2); a later answer is recorded and does not flag. The budget bounds the Jev request; the local storage calls around it are outside it.
 - The live yes rates in the Input (868 turn ends, 6 sessions, 2026-11-27 to 2026-11-30) are the only data; no answer has been checked by hand, so the share of correct flags is unknown.
 - The turn-review hop (071) and the tool-risk note (070) are unchanged.
 - Research claims stay shadow-only; that is a separate feature.

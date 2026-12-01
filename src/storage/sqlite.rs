@@ -840,6 +840,10 @@ impl Storage for SqliteStorage {
         super::jev::mark_applied(&self.pool, ids).await
     }
 
+    async fn last_turn_note_only(&self, session_id: &str) -> Result<bool, AppError> {
+        super::jev::last_turn_note_only(&self.pool, session_id).await
+    }
+
     async fn record_jev_revert(
         &self,
         revert: &super::jev_revert::JevRevert,

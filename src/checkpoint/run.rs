@@ -549,8 +549,9 @@ fn spawn_turn_signals_on(
     })
 }
 
-/// 072 plan D2, D6: which `on` rows are delivered, mark them applied, and the
-/// Stop note for them. A question is delivered when it is pinned, its answer
+/// 072 plan D2, D6: which `on` rows are delivered, and the Stop note for
+/// them; `run_turn` marks them applied once the checkpoint record exists (072
+/// review finding 2). A question is delivered when it is pinned, its answer
 /// came from the pinned model at or above the threshold, the cooldown lookup
 /// worked and did not suppress it, and (for `unverified_fact`) the final
 /// message kept a claim after the number and date exclusions.
@@ -560,12 +561,16 @@ async fn deliver_turn_signals(
     jev: &crate::jev::shadow::SignalsJev,
     delivery: crate::jev::policy::signals::SignalDelivery,
     rows: &[crate::storage::jev::JevRecord],
-) -> Option<String> {
+) -> (Option<String>, Vec<String>) {
     use crate::storage::jev::JevOutcome;
-    let all_excluded = crate::jev::shadow::strip_number_and_date_claims(final_message)
-        .0
-        .trim()
-        .is_empty();
+    // 072 review finding 5: on the redacted text Jev saw; a redaction failure
+    // left the row without an answer, so it counts as excluded.
+    let all_excluded = jev.redactor.redact(final_message).map_or(true, |redacted| {
+        crate::jev::shadow::strip_number_and_date_claims(redacted.as_str())
+            .0
+            .trim()
+            .is_empty()
+    });
     let mut delivered_ids = Vec::new();
     let mut lines: Vec<(String, Option<String>)> = Vec::new();
     for row in rows {
@@ -612,24 +617,41 @@ async fn deliver_turn_signals(
             lines.push((id.to_string(), corrective));
         }
     }
-    // 072 T009: each row's span is exported now, saying whether it was
-    // delivered.
-    for row in rows {
-        let mut exported = row.clone();
-        exported.applied = delivered_ids.contains(&row.id);
-        crate::observability::emit_turn_signals(&exported);
-    }
     if delivered_ids.is_empty() {
-        return None;
-    }
-    if let Err(error) = deps.storage.mark_jev_applied(&delivered_ids).await {
-        tracing::warn!(%error, "marking delivered turn-signal rows applied failed; the note is still delivered");
+        return (None, delivered_ids);
     }
     let pairs: Vec<(&str, Option<&str>)> = lines
         .iter()
         .map(|(id, corrective)| (id.as_str(), corrective.as_deref()))
         .collect();
-    Some(crate::checkpoint::contract::turn_signal_note(&pairs))
+    (
+        Some(crate::checkpoint::contract::turn_signal_note(&pairs)),
+        delivered_ids,
+    )
+}
+
+/// 072 review finding 2: once the checkpoint record exists, mark the
+/// delivered rows applied, then export each row's span with `applied` as
+/// stored (T009).
+async fn mark_and_export_signals(
+    deps: &CheckpointDeps,
+    rows: &[crate::storage::jev::JevRecord],
+    delivered_ids: &[String],
+) {
+    let marked = delivered_ids.is_empty()
+        || deps
+            .storage
+            .mark_jev_applied(delivered_ids)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(%error, "marking delivered turn-signal rows applied failed; the note is still delivered");
+            })
+            .is_ok();
+    for row in rows {
+        let mut exported = row.clone();
+        exported.applied = marked && delivered_ids.contains(&row.id);
+        crate::observability::emit_turn_signals(&exported);
+    }
 }
 
 /// `checkpoint_action` (US2): the risk-matched, deterministic pre-action gate
@@ -778,8 +800,20 @@ pub async fn run_turn(
     let mut jev_row: Option<TurnJevOutcome> = None;
 
     // FR-014: a turn end that follows a forced continuation never reviews
-    // again — continuation cannot loop.
-    if params.continuation {
+    // again — continuation cannot loop. 072 review finding 1: one that
+    // follows a turn that delivered only a turn-signal note is reviewed like
+    // any turn end, with no turn signal asked on it, so notes cannot chain.
+    let after_note = params.continuation
+        && deps.signals_on.is_some()
+        && deps
+            .storage
+            .last_turn_note_only(&params.session_id)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(%error, "note-only lookup failed; the continuation is not reviewed");
+            })
+            .unwrap_or(false);
+    if params.continuation && !after_note {
         let evaluation = Evaluated::pure(
             vec![],
             vec![],
@@ -827,7 +861,7 @@ pub async fn run_turn(
             .reader
             .read(&params.transcript_path, &params.session_id)
             .await?;
-        if let Some(jev) = deps.signals_jev.clone() {
+        if let Some(jev) = deps.signals_jev.clone().filter(|_| !params.continuation) {
             let state = SignalState {
                 activity: review::turn_activity(&window),
                 user_text: crate::checkpoint::turn_view::parse_turn(&lines).user_prompt,
@@ -959,21 +993,27 @@ pub async fn run_turn(
     evaluation.review_skipped_by = skipped_by;
     // 072: under `on`, wait for the turn-signal rows (each request is bounded
     // by its deadline) and add the Stop note for the delivered ones.
+    let mut signal_rows: Vec<crate::storage::jev::JevRecord> = Vec::new();
+    let mut delivered_ids: Vec<String> = Vec::new();
     if let (Some(task), Some(jev), Some(delivery)) =
         (signals_on_task, deps.signals_jev.as_ref(), deps.signals_on)
     {
         match task.await {
             Ok(rows) => {
-                if let Some(note) =
-                    deliver_turn_signals(deps, &params.final_message, jev, delivery, &rows).await
-                {
+                let (note, ids) =
+                    deliver_turn_signals(deps, &params.final_message, jev, delivery, &rows).await;
+                if let Some(note) = note {
                     evaluation.result = evaluation.result.with_stop_note(note);
                 }
+                signal_rows = rows;
+                delivered_ids = ids;
             }
             Err(error) => {
                 tracing::warn!(%error, "turn-signal task failed; no signal is delivered this turn");
             }
         }
+        // 072 review finding 10: the recorded latency includes the wait.
+        evaluation.result.latency_ms = elapsed_ms(started);
     }
     // 071: a labeled `on` row (captured is final by now) feeds the drift check.
     let drift_due = jev_row.as_ref().is_some_and(|j| {
@@ -989,6 +1029,7 @@ pub async fn run_turn(
         jev_row,
     )
     .await?;
+    mark_and_export_signals(deps, &signal_rows, &delivered_ids).await;
     // The record exists now: add the turn-signal costs the task left here.
     let pending = {
         let mut handoff = signal_costs

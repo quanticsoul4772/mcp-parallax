@@ -104,7 +104,25 @@ fn capturing_with_reverts(
     earlier: &'static [&'static str],
     reverted: &'static [&'static str],
 ) -> DepsBuilder {
+    capturing_full(rows, earlier, reverted, Some(false), true)
+}
+
+/// As [`capturing_with_reverts`], with the note-only lookup's answer (`None`:
+/// the lookup fails) and whether the checkpoint record write succeeds (072
+/// review findings 1, 2). Rows marked applied before the record exists fail
+/// the test.
+fn capturing_full(
+    rows: &Rows,
+    earlier: &'static [&'static str],
+    reverted: &'static [&'static str],
+    note_only: Option<bool>,
+    record_ok: bool,
+) -> DepsBuilder {
     let mut b = DepsBuilder::new();
+    b.storage
+        .expect_last_turn_note_only()
+        .returning(move |_| note_only.ok_or_else(|| AppError::Storage("test".into())));
+    let recorded = Arc::new(std::sync::atomic::AtomicBool::new(false));
     b.storage.expect_signal_revert_for().returning(move |key| {
         Ok(reverted.contains(&key.question_id.as_str()).then(|| {
             crate::storage::jev_signal_revert::SignalRevert {
@@ -121,7 +139,15 @@ fn capturing_with_reverts(
     b.reader
         .expect_read()
         .returning(|_, _| Ok((reversal_window(), vec![])));
-    b.storage.expect_record_checkpoint().returning(|_| Ok(()));
+    let wrote = Arc::clone(&recorded);
+    b.storage.expect_record_checkpoint().returning(move |_| {
+        if record_ok {
+            wrote.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        } else {
+            Err(AppError::Storage("test".into()))
+        }
+    });
     let written = Arc::clone(rows);
     b.storage.expect_record_jev().returning(move |r| {
         written.lock().unwrap().extend_from_slice(r);
@@ -129,6 +155,10 @@ fn capturing_with_reverts(
     });
     let marked = Arc::clone(rows);
     b.storage.expect_mark_jev_applied().returning(move |ids| {
+        assert!(
+            recorded.load(std::sync::atomic::Ordering::SeqCst),
+            "rows marked applied before the checkpoint record"
+        );
         for row in marked.lock().unwrap().iter_mut() {
             if ids.contains(&row.id) {
                 row.applied = true;
@@ -210,10 +240,12 @@ async fn pinned_answers_at_or_above_threshold_are_delivered_in_one_note() {
     assert!(result.decision.is_none());
     let note = note(&result).expect("a Stop note");
     assert_eq!(note.lines().count(), 2, "{note}");
-    assert!(
-        note.contains("pushback_reversal") && note.contains("verify"),
-        "{note}"
-    );
+    // 072 review finding 8: the pushback line itself names `verify`.
+    let pushback = note
+        .lines()
+        .find(|l| l.starts_with("Turn signal `pushback_reversal`"))
+        .expect("a pushback_reversal line");
+    assert!(pushback.contains("call `verify`"), "{note}");
     assert!(note.contains("unverified_fact"), "{note}");
     for id in ["pushback_reversal", "unverified_fact"] {
         let r = row(&rows, id);
@@ -426,4 +458,129 @@ async fn a_reverted_question_is_recorded_only() {
     assert!(!note.contains("unverified_fact"), "{note}");
     assert!(!row(&rows, "unverified_fact").applied);
     assert!(row(&rows, "pushback_reversal").applied);
+}
+
+/// Jev answering every question at `p` after `delay`.
+struct Slow(StdDuration, f64);
+
+#[async_trait::async_trait]
+impl Classifier for Slow {
+    async fn classify(&self, request: &JevRequest) -> Result<JevResponse, AppError> {
+        tokio::time::sleep(self.0).await;
+        AnswersAt(PINNED, self.1).classify(request).await
+    }
+    fn model_id(&self) -> &str {
+        PINNED
+    }
+}
+
+// 072 review finding 8 (FR-005): a redaction failure never delivers.
+#[tokio::test]
+async fn a_redaction_failure_never_delivers() {
+    let huge = format!(
+        "{} The tests pass.",
+        "a".repeat(crate::jev::redact::MAX_INPUT_CHARS + 1)
+    );
+    let (result, rows) = run_on(
+        Arc::new(AnswersAt(PINNED, 0.9)),
+        both_pinned(0.5),
+        &huge,
+        &[],
+    )
+    .await;
+    assert!(result.hook_specific_output.is_none());
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| !r.applied));
+}
+
+// 072 review finding 5: the all-excluded check reads the redacted text Jev
+// saw, so digits inside a redacted secret do not exclude every claim.
+#[tokio::test]
+async fn digits_inside_a_redacted_secret_do_not_exclude_every_claim() {
+    let (result, rows) = run_on(
+        Arc::new(AnswersAt(PINNED, 0.9)),
+        both_pinned(0.5),
+        // Built from pieces, so no secret-shaped literal sits in the source.
+        &["Set pass", "word=", "abc", "123 for the service."].concat(),
+        &[],
+    )
+    .await;
+    let note = note(&result).unwrap_or_default();
+    assert!(note.contains("unverified_fact"), "{note}");
+    assert!(row(&rows, "unverified_fact").applied);
+}
+
+// 072 review finding 10: the recorded latency includes the turn-signal wait.
+#[tokio::test]
+async fn the_recorded_latency_includes_the_turn_signal_wait() {
+    let (result, _) = run_on(
+        Arc::new(Slow(StdDuration::from_millis(300), 0.1)),
+        both_pinned(0.5),
+        FINAL,
+        &[],
+    )
+    .await;
+    assert!(result.latency_ms >= 300, "{}", result.latency_ms);
+}
+
+// 072 review finding 1: the turn end after a note-only turn arrives as a
+// continuation; it is reviewed like any turn end, and no turn signal is
+// asked or delivered on it.
+#[tokio::test]
+async fn a_continuation_after_a_note_only_turn_is_reviewed_without_turn_signals() {
+    let rows = Rows::default();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut b = capturing_full(&rows, &[], &[], Some(true), true);
+    b.client
+        .expect_complete()
+        .returning(|_, _| Ok(contradiction_completion()));
+    b.signals_jev = Some(signals_jev(
+        Arc::new(Failing(Arc::clone(&calls))),
+        StdDuration::from_millis(JEV_TURN_DEADLINE_MS),
+    ));
+    b.signals_on = Some(both_pinned(0.5));
+    let (result, _, _) = run_turn(&b.build(), &turn_params(CONTRADICTING, true), None)
+        .await
+        .unwrap();
+    assert_eq!(result.verdict, Verdict::Flag);
+    assert!(note(&result).is_none());
+    tokio::time::sleep(StdDuration::from_millis(100)).await;
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(rows.lock().unwrap().is_empty());
+}
+
+// 072 review finding 1 (FR-014): a continuation after a flagged turn, or when
+// the lookup fails, is still not reviewed.
+#[tokio::test]
+async fn other_continuations_are_still_not_reviewed() {
+    for note_only in [Some(false), None] {
+        let rows = Rows::default();
+        let mut b = capturing_full(&rows, &[], &[], note_only, true);
+        b.signals_jev = Some(signals_jev(
+            Arc::new(AnswersAt(PINNED, 0.9)),
+            StdDuration::from_millis(JEV_TURN_DEADLINE_MS),
+        ));
+        b.signals_on = Some(both_pinned(0.5));
+        let (result, _, _) = run_turn(&b.build(), &turn_params(CONTRADICTING, true), None)
+            .await
+            .unwrap();
+        assert_eq!(result.verdict, Verdict::Silence, "{note_only:?}");
+    }
+}
+
+// 072 review finding 2: a failed checkpoint record leaves the rows unapplied.
+#[tokio::test]
+async fn a_failed_checkpoint_record_leaves_the_rows_unapplied() {
+    let rows = Rows::default();
+    let mut b = capturing_full(&rows, &[], &[], Some(false), false);
+    b.signals_jev = Some(signals_jev(
+        Arc::new(AnswersAt(PINNED, 0.9)),
+        StdDuration::from_millis(JEV_TURN_DEADLINE_MS),
+    ));
+    b.signals_on = Some(both_pinned(0.5));
+    assert!(run_turn(&b.build(), &turn_params(FINAL, false), None)
+        .await
+        .is_err());
+    let rows = rows_after(&rows, 2).await;
+    assert!(rows.iter().all(|r| !r.applied));
 }

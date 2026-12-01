@@ -109,7 +109,7 @@ data).
 
 **Added 068.** Exported when the row is written, off the Stop hook's response path, usually before the checkpoint record (with none when the call is cancelled), so it is its own trace root with no caller trace. Attributes: as `parallax.jev.tool_risk` (mode `shadow`, requests 0 or 1, failures, cost_usd when known and equal to the row's `cost_usd`, latency_ms when a request ran, critical_path_ms 0 by design, session_id). Never the state, the answer or the user text.
 
-**Amended 072.** With `PARALLAX_JEV_MODE_TURN_SIGNALS=on`, `parallax.jev.mode` is `on` and a boolean `parallax.jev.applied` says whether the signal was delivered (equal to the row's `applied`); the span is exported after delivery is decided, still as its own trace root, and a call cancelled before then exports no span for its rows. Never the note text.
+**Amended 072.** With `PARALLAX_JEV_MODE_TURN_SIGNALS=on`, `parallax.jev.mode` is `on` and a boolean `parallax.jev.applied` says whether the signal was delivered (equal to the row's `applied`); the span is exported after delivery is decided, still as its own trace root, and a call cancelled before then, or whose checkpoint record fails, exports no span for its rows; `parallax.jev.applied` is true only when the row was marked applied. Never the note text.
 
 ### `parallax.jev.turn_review_revert` — one per stored drift revert (kind INTERNAL)
 

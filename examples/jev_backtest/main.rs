@@ -101,13 +101,13 @@ async fn main() {
                         .filter(|a| !a.starts_with("--"))
                         .map_or(30, |v| v.parse().expect("a per-band count"));
                     let delivered_only = args.iter().any(|a| a == "--delivered-only");
-                    labels::sample(&storage, per_band, delivered_only).await;
+                    labels::sample(&storage, &config, per_band, delivered_only).await;
                 }
                 "turn-signals-labels" => {
                     let file = args.get(1).map_or(labels::SAMPLE_FILE, String::as_str);
                     labels::import_labels(&storage, &config, file).await;
                 }
-                "turn-signals-threshold" => labels::threshold(&storage).await,
+                "turn-signals-threshold" => labels::threshold(&storage, &config).await,
                 "turn-signals-order" => {
                     let cutoff = args.get(2).map_or(0.5, |c| c.parse().expect("a cutoff"));
                     order_check::turn_signals_order(&config, &storage, rows(1), cutoff).await;

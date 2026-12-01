@@ -396,6 +396,38 @@ pub async fn turn_signal_delivered_kinds_since(
     Ok(kinds)
 }
 
+/// Whether `session_id`'s newest turn checkpoint record has a silent verdict
+/// and at least one applied turn-signal row (072 review finding 1).
+///
+/// # Errors
+///
+/// Returns [`AppError`] on read failure.
+pub async fn last_turn_note_only(pool: &SqlitePool, session_id: &str) -> Result<bool, AppError> {
+    let newest: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, verdict FROM checkpoint_records          WHERE session_id = ? AND boundary = ? ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .bind(crate::checkpoint::Boundary::Turn.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(storage_err("read"))?;
+    let Some((eval_id, verdict)) = newest else {
+        return Ok(false);
+    };
+    if verdict != crate::checkpoint::Verdict::Silence.as_str() {
+        return Ok(false);
+    }
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM jev_records WHERE eval_id = ? AND site = ? AND applied = 1",
+    )
+    .bind(&eval_id)
+    .bind(JevSite::TurnSignals.as_str())
+    .fetch_one(pool)
+    .await
+    .map_err(storage_err("read"))?;
+    Ok(applied > 0)
+}
+
 /// Mark rows applied once their turn signal was delivered (072, owner answer
 /// on gap 2: rows are written unapplied first).
 ///
@@ -894,6 +926,55 @@ mod tests {
                 .unwrap(),
             ["unverified_fact"]
         );
+    }
+
+    // 072 review finding 1: a continuation follows a note-only turn when the
+    // session's newest turn record is silent and has an applied turn-signal
+    // row; flagged, unapplied, other-boundary and other-session records do not.
+    #[tokio::test]
+    async fn the_newest_silent_turn_with_an_applied_signal_row_is_note_only() {
+        use crate::checkpoint::{Boundary, Verdict};
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        let at = |id: &str, session: &str, minutes: i64, verdict: Verdict| {
+            let mut c = delivered(id);
+            c.session_id = session.into();
+            c.verdict = verdict;
+            c.created_at += chrono::Duration::minutes(minutes);
+            c
+        };
+        let mut action = at("s1-action", "s1", 9, Verdict::Silence);
+        action.boundary = Boundary::Action;
+        for c in [
+            at("s1-old", "s1", 0, Verdict::Flag),
+            at("s1-new", "s1", 5, Verdict::Silence),
+            action,
+            at("s2-old", "s2", 0, Verdict::Silence),
+            at("s2-new", "s2", 5, Verdict::Flag),
+            at("s3-new", "s3", 5, Verdict::Silence),
+        ] {
+            storage.record_checkpoint(&c).await.unwrap();
+        }
+        let signal = |id: &str, eval: &str, applied: bool| {
+            let mut r = record(id);
+            r.site = JevSite::TurnSignals;
+            r.mode = JevMode::On;
+            r.eval_id = Some(eval.into());
+            r.applied = applied;
+            r
+        };
+        storage
+            .record_jev(&[
+                signal("a", "s1-new", true),
+                signal("b", "s2-new", true),
+                signal("c", "s2-old", true),
+                signal("d", "s3-new", false),
+            ])
+            .await
+            .unwrap();
+        assert!(storage.last_turn_note_only("s1").await.unwrap());
+        assert!(!storage.last_turn_note_only("s2").await.unwrap());
+        assert!(!storage.last_turn_note_only("s3").await.unwrap());
+        assert!(!storage.last_turn_note_only("s4").await.unwrap());
     }
 
     /// A checkpoint record with `id`, so a turn-signal row that names it

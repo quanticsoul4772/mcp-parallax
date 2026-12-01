@@ -141,6 +141,15 @@ pub trait Storage: Send + Sync {
     /// Returns [`AppError`] if an update fails.
     async fn mark_jev_applied(&self, ids: &[String]) -> Result<(), AppError>;
 
+    /// Whether the session's newest turn record had a silent verdict and an
+    /// applied turn-signal row: the continuation after it came from a note,
+    /// not a review block (072 review finding 1).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure.
+    async fn last_turn_note_only(&self, session_id: &str) -> Result<bool, AppError>;
+
     /// Persist one drift-check revert (071 research R4).
     ///
     /// # Errors

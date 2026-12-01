@@ -4,8 +4,9 @@
 //! The rule is fixed before any label is read: for each question, the lowest
 //! cutoff in 0.50, 0.55, …, 0.95 with at least [`MIN_LABELED`] labeled rows
 //! at or above it and a one-sided 95% Wilson lower bound of at least
-//! [`PRECISION_TARGET`] on the share labeled correct. No such cutoff: the
-//! question stays unpinned.
+//! [`PRECISION_TARGET`] on the share labeled correct. No such cutoff, or
+//! fewer than [`MIN_TOTAL_LABELED`] owner labels in all: the question stays
+//! unpinned.
 
 use crate::jev::metrics::wilson;
 
@@ -13,6 +14,9 @@ use crate::jev::metrics::wilson;
 pub const PRECISION_TARGET: f64 = 0.80;
 /// Labeled rows needed at or above a cutoff before it can qualify.
 pub const MIN_LABELED: u32 = 30;
+/// Owner labels a question needs in all before any cutoff is pinned (spec
+/// FR-007, clarify Q2; 072 review finding 9).
+pub const MIN_TOTAL_LABELED: usize = 60;
 /// Labeled delivered rows a drift window holds before it is evaluated.
 pub const DRIFT_WINDOW: u32 = 60;
 /// The one-sided 95% normal quantile.
@@ -160,6 +164,14 @@ pub fn pick_threshold(labels: &[Labeled]) -> RuleResult {
             continue;
         };
         if bound >= PRECISION_TARGET {
+            if labels.len() < MIN_TOTAL_LABELED {
+                return RuleResult::Unpinned {
+                    reason: format!(
+                        "{} owner labels in all, {MIN_TOTAL_LABELED} needed; cutoff {cutoff:.2}                          would otherwise qualify",
+                        labels.len()
+                    ),
+                };
+            }
             return RuleResult::Pinned {
                 cutoff,
                 labeled,
@@ -295,6 +307,8 @@ mod tests {
     fn twenty_eight_of_thirty_pins_and_twenty_seven_does_not() {
         let mut pass = labeled(0.95, true, 28);
         pass.extend(labeled(0.95, false, 2));
+        // Below every cutoff: brings the total to 60 (review finding 9).
+        pass.extend(labeled(0.2, false, 30));
         let result = pick_threshold(&pass);
         assert!(
             matches!(
@@ -313,6 +327,7 @@ mod tests {
         }
         let mut fail = labeled(0.95, true, 27);
         fail.extend(labeled(0.95, false, 3));
+        fail.extend(labeled(0.2, false, 30));
         assert!(matches!(pick_threshold(&fail), RuleResult::Unpinned { .. }));
     }
 
@@ -321,6 +336,7 @@ mod tests {
     fn the_lowest_qualifying_cutoff_is_chosen() {
         let mut rows = labeled(0.6, false, 30);
         rows.extend(labeled(0.8, true, 30));
+        rows.extend(labeled(0.2, false, 30));
         let result = pick_threshold(&rows);
         assert!(
             matches!(
@@ -328,6 +344,27 @@ mod tests {
                 RuleResult::Pinned { cutoff, labeled: 30, .. } if (cutoff - 0.65).abs() < 1e-9
             ),
             "{result:?}"
+        );
+    }
+
+    // 072 review finding 9 (spec FR-007, clarify Q2): a question with fewer
+    // than 60 owner labels in all stays unpinned, even when a cutoff would
+    // qualify.
+    #[test]
+    fn a_pin_needs_sixty_labels_in_all() {
+        let mut rows = labeled(0.95, true, 30);
+        let result = pick_threshold(&rows);
+        assert!(
+            matches!(&result, RuleResult::Unpinned { reason } if reason.contains("60")),
+            "{result:?}"
+        );
+        rows.extend(labeled(0.2, false, 30));
+        assert!(
+            matches!(
+                pick_threshold(&rows),
+                RuleResult::Pinned { labeled: 30, .. }
+            ),
+            "60 in all pins"
         );
     }
 
