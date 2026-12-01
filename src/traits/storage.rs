@@ -203,7 +203,7 @@ pub trait Storage: Send + Sync {
         key: &crate::storage::jev_signal_revert::SignalKey,
     ) -> Result<Option<crate::storage::jev_signal_revert::SignalRevert>, AppError>;
 
-    /// The owner's labels (`true` for correct) of the last `limit` delivered
+    /// The review model's labels (`true` for correct) of the last `limit` delivered
     /// turn-signal rows for `key`, newest first (072 plan D5).
     ///
     /// # Errors
@@ -212,6 +212,7 @@ pub trait Storage: Send + Sync {
     async fn signal_drift_window(
         &self,
         key: &crate::storage::jev_signal_revert::SignalKey,
+        label_source: &str,
         limit: u32,
     ) -> Result<Vec<bool>, AppError>;
 

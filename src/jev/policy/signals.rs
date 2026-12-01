@@ -1,11 +1,11 @@
 //! Turn-signal thresholds (072): pinned tables, the threshold rule over the
-//! owner's labels, and the drift evaluation (plan D3, D5).
+//! review model's labels, and the drift evaluation (plan D3, D5).
 //!
 //! The rule is fixed before any label is read: for each question, the lowest
 //! cutoff in 0.50, 0.55, …, 0.95 with at least [`MIN_LABELED`] labeled rows
 //! at or above it and a one-sided 95% Wilson lower bound of at least
 //! [`PRECISION_TARGET`] on the share labeled correct. No such cutoff, or
-//! fewer than [`MIN_TOTAL_LABELED`] owner labels in all: the question stays
+//! fewer than [`MIN_TOTAL_LABELED`] labels in all: the question stays
 //! unpinned.
 
 use crate::jev::metrics::wilson;
@@ -49,7 +49,7 @@ pub struct SignalOrderCheck {
 }
 
 /// Pinned thresholds: none yet. Each comes from `turn-signals-threshold`
-/// over the owner's labels, in its own PR (plan D3).
+/// over the review model's labels, in its own PR (plan D3).
 pub const TURN_SIGNAL_THRESHOLDS: &[SignalThreshold] = &[];
 
 /// Recorded order checks: none yet; each comes from `turn-signals-order`.
@@ -107,7 +107,7 @@ impl SignalDelivery {
     }
 }
 
-/// One owner-labeled answer.
+/// One model-labeled answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Labeled {
     /// Jev's answer (probability of yes).
@@ -167,7 +167,7 @@ pub fn pick_threshold(labels: &[Labeled]) -> RuleResult {
             if labels.len() < MIN_TOTAL_LABELED {
                 return RuleResult::Unpinned {
                     reason: format!(
-                        "{} owner labels in all, {MIN_TOTAL_LABELED} needed; cutoff {cutoff:.2}                          would otherwise qualify",
+                        "{} labels in all, {MIN_TOTAL_LABELED} needed; cutoff {cutoff:.2} would otherwise qualify",
                         labels.len()
                     ),
                 };
@@ -216,7 +216,7 @@ impl SignalDrift {
     }
 }
 
-/// Evaluate a drift window of the owner's labels (`true` for correct);
+/// Evaluate a drift window of the review model's labels (`true` for correct);
 /// `None` below [`DRIFT_WINDOW`] labels.
 #[must_use]
 pub fn signal_drift(window: &[bool]) -> Option<SignalDrift> {
@@ -250,7 +250,7 @@ mod tests {
     }
 
     // 072 T002 (plan D3): both tables are empty at merge; a threshold is
-    // pinned only by a later PR from the owner's labels.
+    // pinned only by a later PR from the review model's labels.
     #[test]
     fn both_tables_are_empty_at_merge() {
         assert!(TURN_SIGNAL_THRESHOLDS.is_empty());
@@ -348,7 +348,7 @@ mod tests {
     }
 
     // 072 review finding 9 (spec FR-007, clarify Q2): a question with fewer
-    // than 60 owner labels in all stays unpinned, even when a cutoff would
+    // than 60 labels in all stays unpinned, even when a cutoff would
     // qualify.
     #[test]
     fn a_pin_needs_sixty_labels_in_all() {

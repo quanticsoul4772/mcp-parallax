@@ -1,11 +1,12 @@
-//! 072 T010: the owner's labels of turn-signal answers (plan D3, D4, D5).
+//! 072: labels of turn-signal answers (plan D3, D4, D5; owner decision
+//! 2026-11-30: the checkpoint review's routed model labels, not the owner).
 //!
-//! `turn-signals-sample` writes a per-band sample of unlabeled rows, each turn
-//! rebuilt from its transcript, to `data/turn-signals-sample.jsonl`;
-//! `turn-signals-labels` imports the owner's `correct` marks and runs the
-//! drift check; `turn-signals-threshold` prints each question's cutoff by the
-//! fixed rule; `turn-signals-report` prints the delivered and suppressed
-//! shares and the yes rate per question over a date range.
+//! `turn-signals-autolabel` takes a per-band selection of unlabeled rows,
+//! rebuilds each turn's state from its transcript, has the review model
+//! label it and runs the drift check; `turn-signals-threshold` prints each
+//! question's cutoff by the fixed rule on those labels; `turn-signals-report`
+//! prints the delivered and suppressed shares and the yes rate per question
+//! over a date range.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use mcp_parallax::checkpoint::review;
@@ -18,18 +19,18 @@ use mcp_parallax::jev::policy::signals::{
 };
 use mcp_parallax::jev::questions::{pushback_reversal_question, unverified_fact_question};
 use mcp_parallax::jev::redact::Redactor;
-use mcp_parallax::jev::shadow::{pushback_state, unverified_state, SignalInputs};
-use mcp_parallax::storage::jev::{JevLabelUpdate, JevOutcome, JevRecord};
-use mcp_parallax::storage::jev_signal_revert::{SignalKey, SignalRevert, OWNER_LABEL_SOURCE};
+use mcp_parallax::jev::shadow::{
+    label_signal, pushback_state, signal_label_source, unverified_state, SignalInputs,
+};
+use mcp_parallax::routing::CallSite;
+use mcp_parallax::storage::jev::{JevOutcome, JevRecord};
+use mcp_parallax::storage::jev_signal_revert::{SignalKey, SignalRevert};
 use mcp_parallax::storage::SqliteStorage;
 use mcp_parallax::traits::classifier::{JevMode, JevSite};
 use mcp_parallax::traits::storage::Storage;
 use mcp_parallax::traits::trajectory::{FsTrajectoryReader, TrajectoryReader};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
-
-/// Where the sample is written (gitignored, beside the databases).
-pub const SAMPLE_FILE: &str = "./data/turn-signals-sample.jsonl";
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// The answer band a row falls in (plan D4).
 pub fn band(answer: f64) -> &'static str {
@@ -109,51 +110,19 @@ pub fn select_sample(
     sample
 }
 
-/// The owner's marks read from a sample file.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Marks {
-    /// `(row id, correct)` for each marked line.
-    pub entries: Vec<(String, bool)>,
-    /// Lines with a row id and no `true`/`false` mark.
-    pub unmarked: usize,
-    /// Lines that are not JSON or have no row id.
-    pub bad: usize,
-}
-
-/// Read the marks; blank lines are ignored.
-pub fn parse_marks(text: &str) -> Marks {
-    let mut parsed = Marks {
-        entries: Vec::new(),
-        unmarked: 0,
-        bad: 0,
-    };
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            parsed.bad += 1;
-            continue;
-        };
-        match (
-            value.get("row_id").and_then(Value::as_str),
-            value.get("correct"),
-        ) {
-            (Some(id), Some(Value::Bool(correct))) => {
-                parsed.entries.push((id.to_string(), *correct));
-            }
-            (Some(_), _) => parsed.unmarked += 1,
-            (None, _) => parsed.bad += 1,
-        }
-    }
-    parsed
-}
-
-/// The owner's labels for `question`, as the rule reads them (plan D3), on
-/// `model`'s answers to the question's current version.
-pub fn labeled_answers(rows: &[JevRecord], question: &str, model: &str) -> Vec<Labeled> {
+/// The labels from `label_source` for `question`, as the rule reads them
+/// (plan D3), on `model`'s answers to the question's current version.
+pub fn labeled_answers(
+    rows: &[JevRecord],
+    question: &str,
+    model: &str,
+    label_source: &str,
+) -> Vec<Labeled> {
     rows.iter()
         .filter(|r| {
             r.site == JevSite::TurnSignals
                 && current_key(r, model)
-                && r.label_source.as_deref() == Some(OWNER_LABEL_SOURCE)
+                && r.label_source.as_deref() == Some(label_source)
                 && question_of(r) == Some(question)
         })
         .filter_map(|r| {
@@ -259,7 +228,7 @@ pub async fn rebuild_signal_inputs(row: &JevRecord) -> Result<SignalTurnInputs, 
 }
 
 /// The state the server sends for `question` on these inputs (072 review
-/// finding 3: the owner judges what Jev judged). `send_user_text` is today's
+/// finding 3: the label judges what Jev judged). `send_user_text` is today's
 /// setting; rows do not record the one in force when they were written.
 ///
 /// # Errors
@@ -291,118 +260,6 @@ pub fn signal_view(
         .ok_or("state not an object")
 }
 
-/// One sample line: every field of the state Jev saw, then the row's id,
-/// question, answer and band, and an empty mark (072 T018: `activity` was
-/// left out).
-pub fn sample_line(row: &JevRecord, state: &Value) -> Value {
-    let mut line = state.as_object().cloned().unwrap_or_default();
-    let answer = answer_of(row).unwrap_or_default();
-    line.insert("row_id".into(), json!(row.id));
-    line.insert(
-        "question".into(),
-        json!(question_of(row).unwrap_or_default()),
-    );
-    line.insert("answer".into(), json!(answer));
-    line.insert("band".into(), json!(band(answer)));
-    line.insert("correct".into(), Value::Null);
-    Value::Object(line)
-}
-
-/// Write `text` to `path` only when no file is there (072 review finding 6:
-/// unimported marks are never overwritten).
-///
-/// # Errors
-///
-/// The file exists or cannot be written; the message names it.
-pub fn write_new_sample(path: &std::path::Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                format!(
-                    "{} already exists; import its marks with turn-signals-labels, or move it, \
-                     before sampling again",
-                    path.display()
-                )
-            } else {
-                format!("{}: {e}", path.display())
-            }
-        })?;
-    file.write_all(text.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Where a mark goes (072 review finding 7).
-#[derive(Debug, PartialEq, Eq)]
-pub enum Target {
-    /// No row has this id.
-    Missing,
-    /// The row is not a turn-signal row.
-    OtherSite,
-    /// The row is already labeled.
-    Already,
-    /// The row takes the owner's label.
-    Label,
-}
-
-/// Where a mark for `row` goes.
-pub fn label_target(row: Option<&JevRecord>) -> Target {
-    match row {
-        None => Target::Missing,
-        Some(r) if r.site != JevSite::TurnSignals => Target::OtherSite,
-        Some(r) if r.label_json.is_some() => Target::Already,
-        Some(_) => Target::Label,
-    }
-}
-
-/// `turn-signals-sample [per-band] [--delivered-only]`.
-pub async fn sample(
-    storage: &SqliteStorage,
-    config: &Config,
-    per_band: usize,
-    delivered_only: bool,
-) {
-    let path = std::path::Path::new(SAMPLE_FILE);
-    if path.exists() {
-        println!(
-            "{} already exists; import its marks with turn-signals-labels, or move it, before \
-             sampling again",
-            path.display()
-        );
-        std::process::exit(1);
-    }
-    let rows = storage.load_jev_records().await.expect("jev records");
-    let selected = select_sample(&rows, per_band, delivered_only, &config.jev.model);
-    let redactor = Redactor::from_env();
-    let mut lines = Vec::new();
-    let mut skipped: BTreeMap<&'static str, u32> = BTreeMap::new();
-    for row in &selected {
-        let question = question_of(row).unwrap_or_default();
-        let view = match rebuild_signal_inputs(row).await {
-            Ok(inputs) => signal_view(&redactor, &inputs, question, config.jev.send_user_text),
-            Err(reason) => Err(reason),
-        };
-        match view {
-            Ok(state) => lines.push(sample_line(row, &state).to_string()),
-            Err(reason) => *skipped.entry(reason).or_insert(0) += 1,
-        }
-    }
-    std::fs::create_dir_all("./data").expect("data folder");
-    let mut text = lines.join("\n");
-    text.push('\n');
-    if let Err(error) = write_new_sample(path, &text) {
-        println!("{error}");
-        std::process::exit(1);
-    }
-    println!("sampled {} rows to {SAMPLE_FILE}", lines.len());
-    for (reason, n) in &skipped {
-        println!("not rebuilt, {reason}: {n}");
-    }
-}
-
 /// The two turn-signal questions' drift keys for the configured Jev model.
 fn drift_keys(config: &Config) -> Vec<SignalKey> {
     [pushback_reversal_question(), unverified_fact_question()]
@@ -415,44 +272,72 @@ fn drift_keys(config: &Config) -> Vec<SignalKey> {
         .collect()
 }
 
-/// `turn-signals-labels <file>`: import the marks, then run the drift check
-/// for each question and store any revert (plan D5).
-pub async fn import_labels(storage: &SqliteStorage, config: &Config, path: &str) {
-    let text = std::fs::read_to_string(path).expect("the sample file");
-    let marks = parse_marks(&text);
+/// `turn-signals-autolabel [per-band] [--delivered-only]`: the review model
+/// labels a per-band selection of unlabeled rows (the selection the sample
+/// drew), one at a time; then the drift check runs (plan D4, D5).
+pub async fn autolabel(
+    storage: &SqliteStorage,
+    config: &Config,
+    per_band: usize,
+    delivered_only: bool,
+) {
+    let label_model = config
+        .routing
+        .model_for(CallSite::CheckpointReview)
+        .to_string();
+    let client = mcp_parallax::client::build_model_client(
+        config,
+        &reqwest::Client::new(),
+        &label_model,
+        None,
+    );
     let rows = storage.load_jev_records().await.expect("jev records");
-    let by_id: HashMap<&str, &JevRecord> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
-    let (mut imported, mut already, mut missing, mut other_site) = (0, 0, 0, 0);
-    for (id, correct) in &marks.entries {
-        let row = by_id.get(id.as_str()).copied();
-        match label_target(row) {
-            Target::Missing => missing += 1,
-            Target::OtherSite => other_site += 1,
-            Target::Already => already += 1,
-            Target::Label => {
-                let Some(row) = row else { continue };
-                let update = JevLabelUpdate {
-                    label_json: Some(json!({ "correct": correct })),
-                    label_source: Some(OWNER_LABEL_SOURCE.to_string()),
-                    label_cost_usd: None,
-                    error_class: row.error_class.clone(),
-                };
+    let selected = select_sample(&rows, per_band, delivered_only, &config.jev.model);
+    let redactor = Redactor::from_env();
+    let (mut labeled, mut cost) = (0_u32, 0.0_f64);
+    let mut skipped: BTreeMap<String, u32> = BTreeMap::new();
+    for row in &selected {
+        let question = question_of(row).unwrap_or_default();
+        let state = match rebuild_signal_inputs(row).await {
+            Ok(inputs) => signal_view(&redactor, &inputs, question, config.jev.send_user_text),
+            Err(reason) => Err(reason),
+        };
+        let state = match state {
+            Ok(state) => state,
+            Err(reason) => {
+                *skipped.entry(reason.to_string()).or_insert(0) += 1;
+                continue;
+            }
+        };
+        match label_signal(client.as_ref(), &label_model, question, &state.to_string()).await {
+            Ok(mut update) => {
+                update.error_class.clone_from(&row.error_class);
+                cost += update.label_cost_usd.unwrap_or(0.0);
                 storage
-                    .update_jev_label(id, &update)
+                    .update_jev_label(&row.id, &update)
                     .await
                     .expect("label update");
-                imported += 1;
+                labeled += 1;
             }
+            Err(reason) => *skipped.entry(format!("label: {reason}")).or_insert(0) += 1,
         }
     }
     println!(
-        "imported {imported}; already labeled {already}; unknown row {missing}; not a \
-         turn-signal row {other_site}; unmarked {}; unreadable {}",
-        marks.unmarked, marks.bad
+        "labeled {labeled} of {} rows with {label_model} (cost ${cost:.4})",
+        selected.len()
     );
+    for (reason, n) in &skipped {
+        println!("not labeled, {reason}: {n}");
+    }
+    drift_check(storage, config, &signal_label_source(&label_model)).await;
+}
+
+/// The drift check for each question on `label_source`'s labels; a failed
+/// check stores a revert (plan D5).
+async fn drift_check(storage: &SqliteStorage, config: &Config, label_source: &str) {
     for key in drift_keys(config) {
         let window = storage
-            .signal_drift_window(&key, DRIFT_WINDOW)
+            .signal_drift_window(&key, label_source, DRIFT_WINDOW)
             .await
             .expect("drift window");
         match signal_drift(&window) {
@@ -490,16 +375,19 @@ pub async fn import_labels(storage: &SqliteStorage, config: &Config, path: &str)
 }
 
 /// `turn-signals-threshold`: each question's cutoff by the fixed rule, on
-/// the configured Jev model's labels for the question's current version.
+/// the review model's labels of the configured Jev model's answers to the
+/// question's current version.
 pub async fn threshold(storage: &SqliteStorage, config: &Config) {
     let rows = storage.load_jev_records().await.expect("jev records");
     let model = &config.jev.model;
+    let source = signal_label_source(config.routing.model_for(CallSite::CheckpointReview));
+    println!("labels from {source}");
     for question in [pushback_reversal_question(), unverified_fact_question()] {
         println!(
             "{} (model {model}, version {}):",
             question.id, question.version
         );
-        let labels = labeled_answers(&rows, &question.id, model);
+        let labels = labeled_answers(&rows, &question.id, model, &source);
         match pick_threshold(&labels) {
             RuleResult::Pinned {
                 cutoff,
@@ -569,9 +457,8 @@ pub async fn report(storage: &SqliteStorage, from: &str, to: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        band, label_target, labeled_answers, parse_marks, report_counts, sample_line,
-        select_sample, signal_view, write_new_sample, Marks, ReportCounts, SignalTurnInputs,
-        Target,
+        band, labeled_answers, report_counts, select_sample, signal_view, ReportCounts,
+        SignalTurnInputs,
     };
     use chrono::{TimeZone, Utc};
     use mcp_parallax::error::Outcome;
@@ -579,6 +466,7 @@ mod tests {
     use mcp_parallax::traits::classifier::{JevMode, JevSite};
 
     const MODEL: &str = "jev-1.14.0";
+    const SOURCE: &str = "claude-opus-4-8:turn_signal_label_v1";
 
     fn row(id: &str, question: &str, answer: f64) -> JevRecord {
         JevRecord {
@@ -670,43 +558,21 @@ mod tests {
         assert_eq!(only, ["delivered"]);
     }
 
-    // 072 T010: marks are read from the sample file; unmarked lines and lines
-    // that are not JSON or lack a row id are counted, not imported.
-    #[test]
-    fn marks_are_read_and_unmarked_or_bad_lines_counted() {
-        let text = concat!(
-            "{\"row_id\":\"a\",\"correct\":true}\n",
-            "{\"row_id\":\"b\",\"correct\":false}\n",
-            "{\"row_id\":\"c\",\"correct\":null}\n",
-            "not json\n",
-            "{\"correct\":true}\n",
-            "\n"
-        );
-        assert_eq!(
-            parse_marks(text),
-            Marks {
-                entries: vec![("a".into(), true), ("b".into(), false)],
-                unmarked: 1,
-                bad: 2,
-            }
-        );
-    }
-
-    // 072 T010 (plan D3): the rule reads only owner labels for the question.
+    // 072 T010 (plan D3): the rule reads only the given source's labels for the question.
     #[test]
     fn labeled_answers_are_the_owners_labels_for_one_question() {
         let mut yes = row("yes", "unverified_fact", 0.9);
         yes.label_json = Some(serde_json::json!({ "correct": true }));
-        yes.label_source = Some("owner".into());
+        yes.label_source = Some(SOURCE.into());
         let mut no = row("no", "unverified_fact", 0.6);
         no.label_json = Some(serde_json::json!({ "correct": false }));
-        no.label_source = Some("owner".into());
+        no.label_source = Some(SOURCE.into());
         let mut other_source = row("other-source", "unverified_fact", 0.9);
         other_source.label_json = Some(serde_json::json!({ "correct": true }));
-        other_source.label_source = Some("claude-opus-4-8/checkpoint_review".into());
+        other_source.label_source = Some("owner".into());
         let mut other_question = row("other-question", "pushback_reversal", 0.9);
         other_question.label_json = Some(serde_json::json!({ "correct": true }));
-        other_question.label_source = Some("owner".into());
+        other_question.label_source = Some(SOURCE.into());
         let rows = [
             yes,
             no,
@@ -714,7 +580,7 @@ mod tests {
             other_question,
             row("unlabeled", "unverified_fact", 0.9),
         ];
-        let got: Vec<(f64, bool)> = labeled_answers(&rows, "unverified_fact", MODEL)
+        let got: Vec<(f64, bool)> = labeled_answers(&rows, "unverified_fact", MODEL, SOURCE)
             .iter()
             .map(|l| (l.answer, l.correct))
             .collect();
@@ -765,40 +631,14 @@ mod tests {
             .into_iter()
             .map(|mut r| {
                 r.label_json = Some(serde_json::json!({ "correct": true }));
-                r.label_source = Some("owner".into());
+                r.label_source = Some(SOURCE.into());
                 r
             })
             .collect();
-        assert_eq!(labeled_answers(&labeled, "unverified_fact", MODEL).len(), 1);
-    }
-
-    // 072 review finding 6: an existing sample file is never overwritten.
-    #[test]
-    fn an_existing_sample_file_is_not_overwritten() {
-        let path = std::env::temp_dir().join(format!("sample-{}.jsonl", uuid::Uuid::new_v4()));
-        std::fs::write(&path, "marked\n").unwrap();
-        let error = write_new_sample(&path, "new\n").unwrap_err();
-        assert!(error.contains(&path.display().to_string()), "{error}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "marked\n");
-        let fresh = path.with_extension("fresh");
-        write_new_sample(&fresh, "new\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "new\n");
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(&fresh);
-    }
-
-    // 072 review finding 7: a mark on another site's row is not imported.
-    #[test]
-    fn marks_on_other_sites_rows_are_not_imported() {
-        let mut other = row("other", "unverified_fact", 0.9);
-        other.site = JevSite::TurnReview;
-        let mut labeled = row("labeled", "unverified_fact", 0.9);
-        labeled.label_json = Some(serde_json::json!({ "correct": true }));
-        let fresh = row("fresh", "unverified_fact", 0.9);
-        assert_eq!(label_target(None), Target::Missing);
-        assert_eq!(label_target(Some(&other)), Target::OtherSite);
-        assert_eq!(label_target(Some(&labeled)), Target::Already);
-        assert_eq!(label_target(Some(&fresh)), Target::Label);
+        assert_eq!(
+            labeled_answers(&labeled, "unverified_fact", MODEL, SOURCE).len(),
+            1
+        );
     }
 
     // 072 review finding 11: shadow and `on` rows are counted separately.
@@ -876,25 +716,5 @@ mod tests {
             .unwrap()
             .contains("VIEW-MARKER-072"));
         let _ = std::fs::remove_file(&path);
-    }
-
-    // 072 T018: a sample line carries every field of the state Jev saw
-    // (`activity` was left out), the row's identity and answer, and no mark.
-    #[test]
-    fn a_sample_line_carries_every_field_of_the_state_jev_saw() {
-        let state = serde_json::json!({
-            "activity": "ran cargo test",
-            "final_message": "Tests pass.",
-            "statement_pairs": [],
-            "user_text": "is that right?"
-        });
-        let line = sample_line(&row("r1", "pushback_reversal", 0.8), &state);
-        for key in ["activity", "final_message", "statement_pairs", "user_text"] {
-            assert_eq!(line[key], state[key], "{key}");
-        }
-        assert_eq!(line["row_id"], "r1");
-        assert_eq!(line["question"], "pushback_reversal");
-        assert_eq!(line["band"], "0.7-0.9");
-        assert!(line["correct"].is_null());
     }
 }

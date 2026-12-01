@@ -7,8 +7,8 @@
 | `mode` | `on` when the site ran under `on` |
 | `applied` | `true` only when the signal was delivered (at or above its pinned threshold, not cooldown-suppressed, answered by the pinned model) |
 | `cooldown_suppressed` | 068's rule with the pinned threshold in place of 0.5 under `on` |
-| `label_json` | owner label, `{"correct": true}` or `{"correct": false}`; null until labeled |
-| `label_source` | `"owner"` for labels imported by `turn-signals-labels` |
+| `label_json` | review-model label, `{"correct": true}` or `{"correct": false}`; null until labeled |
+| `label_source` | `<review model>:turn_signal_label_v1` for labels written by `turn-signals-autolabel` |
 
 No migration: every field exists.
 
@@ -30,7 +30,3 @@ Empty at merge. A question with no entry for the configured model is recorded on
 ## Revert (`jev_signal_reverts`, new table)
 
 One row per failed drift check: `id`, `created_at`, `jev_model`, `question_id`, `question_version`, `correct`, `incorrect`, `bound`, `target`. A question with a stored revert for its current key (Jev model, question id, question version) records only, as 071 matches its own key. A migration, a JSON-schema contract and a two-way binding test, as `jev_reverts`.
-
-## Sample file (`data/turn-signals-sample.jsonl`, gitignored)
-
-One JSON object per line: `row_id`, `question`, `answer`, `band`, `final_message` (rebuilt, redacted), `statement_pairs` (rebuilt, redacted), `user_prompt` (that turn's user prompt, rebuilt, redacted; empty when none), `correct` (null until the owner marks it `true` or `false`).

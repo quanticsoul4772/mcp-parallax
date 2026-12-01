@@ -1,11 +1,9 @@
 # Quickstart: Jev turn signals on (072)
 
-## 1. Label a sample (owner)
+## 1. Label a sample (review model)
 
 ```bash
-DATABASE_PATH="$APPDATA/Claude/parallax.db" cargo run --release --example jev_backtest -- turn-signals-sample 30
-# mark each line's "correct" as true or false in data/turn-signals-sample.jsonl
-DATABASE_PATH="$APPDATA/Claude/parallax.db" cargo run --release --example jev_backtest -- turn-signals-labels data/turn-signals-sample.jsonl
+DATABASE_PATH="$APPDATA/Claude/parallax.db" cargo run --release --example jev_backtest -- turn-signals-autolabel 30
 DATABASE_PATH="$APPDATA/Claude/parallax.db" cargo run --release --example jev_backtest -- turn-signals-threshold
 ```
 
@@ -21,4 +19,4 @@ At a turn end with a pinned question's answer at or above its cutoff, the transc
 
 ## 4. Drift
 
-Each month, label delivered flags with `turn-signals-sample --delivered-only` and `turn-signals-labels`; with 60 labeled delivered rows for a question, the check runs on import, and a failed check stores a revert that keeps that question recorded-only until its key changes.
+Each month, label delivered flags with `turn-signals-autolabel --delivered-only`; with 60 labeled delivered rows for a question, the check runs after labeling, and a failed check stores a revert that keeps that question recorded-only until its key changes.

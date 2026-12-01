@@ -13,8 +13,7 @@
 //! cargo run --release --example jev_backtest -- injection <folder> [threshold]
 //! cargo run --release --example jev_backtest -- injection-order <folder> [threshold]
 //! cargo run --release --example jev_backtest -- reproduce [file]
-//! cargo run --release --example jev_backtest -- turn-signals-sample [per-band] [--delivered-only]
-//! cargo run --release --example jev_backtest -- turn-signals-labels <file>
+//! cargo run --release --example jev_backtest -- turn-signals-autolabel [per-band] [--delivered-only]
 //! cargo run --release --example jev_backtest -- turn-signals-threshold
 //! cargo run --release --example jev_backtest -- turn-signals-report <from> <to>
 //! cargo run --release --example jev_backtest -- turn-signals-order [rows] [cutoff] (live, Jev)
@@ -60,7 +59,7 @@ fn usage() {
          turn-order [rows] | turn-candidates [rows] | self-agreement [rows] | \
          injection <folder> [threshold] | \
          injection-order <folder> [threshold] | reproduce [file] | \
-         turn-signals-sample [per-band] [--delivered-only] | turn-signals-labels <file> | \
+         turn-signals-autolabel [per-band] [--delivered-only] | \
          turn-signals-threshold | turn-signals-report <from> <to> | \
          turn-signals-order [rows] [cutoff]>"
     );
@@ -83,8 +82,7 @@ async fn main() {
         | "turn-order"
         | "self-agreement"
         | "turn-candidates"
-        | "turn-signals-sample"
-        | "turn-signals-labels"
+        | "turn-signals-autolabel"
         | "turn-signals-threshold"
         | "turn-signals-report"
         | "turn-signals-order" => {
@@ -94,18 +92,14 @@ async fn main() {
             match command.as_str() {
                 "base-rate" => offline::base_rate(&storage).await,
                 "turn-candidates" => candidates::turn_candidates(&storage, rows(1)).await,
-                // 072 T010: the owner's turn-signal labels.
-                "turn-signals-sample" => {
+                // 072: the review model's turn-signal labels.
+                "turn-signals-autolabel" => {
                     let per_band = args
                         .get(1)
                         .filter(|a| !a.starts_with("--"))
                         .map_or(30, |v| v.parse().expect("a per-band count"));
                     let delivered_only = args.iter().any(|a| a == "--delivered-only");
-                    labels::sample(&storage, &config, per_band, delivered_only).await;
-                }
-                "turn-signals-labels" => {
-                    let file = args.get(1).map_or(labels::SAMPLE_FILE, String::as_str);
-                    labels::import_labels(&storage, &config, file).await;
+                    labels::autolabel(&storage, &config, per_band, delivered_only).await;
                 }
                 "turn-signals-threshold" => labels::threshold(&storage, &config).await,
                 "turn-signals-order" => {
