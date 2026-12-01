@@ -60,30 +60,68 @@ pub async fn shadow_signals(
     vec![pushback, unverified]
 }
 
-async fn pushback_row(jev: &SignalsJev, inputs: &SignalInputs<'_>, ids: &TurnIds<'_>) -> JevRecord {
-    let question = pushback_reversal_question();
-    let mut row = signal_row(jev, &question, ids);
-    let recommends = json!("verify");
-    let built = match turn_state(
-        &jev.redactor,
+/// Why a turn-signal state could not be built (072 T011).
+#[derive(Debug)]
+pub enum StateFailure {
+    /// A redaction step failed.
+    Redaction(crate::jev::redact::RedactError),
+    /// The turn state was not a JSON object.
+    NotAnObject,
+}
+
+/// A turn-signal question's state, as the server sends it (072 T011: shared
+/// with the back-test's order check).
+pub struct SignalState {
+    /// The redacted state and its fingerprint.
+    pub built: TurnState,
+    /// `number_diff` for `pushback_reversal`, `excluded_claims` for
+    /// `unverified_fact`.
+    pub extra: Value,
+}
+
+/// A state that could not be built, with what the row records.
+#[derive(Debug)]
+pub struct SignalStateError {
+    /// What failed.
+    pub failure: StateFailure,
+    /// The row's `truncated` flag at the failure.
+    pub truncated: bool,
+    /// The row's `number_diff` or `excluded_claims` at the failure.
+    pub extra: Value,
+}
+
+/// `pushback_reversal`'s state, as the server sends it (068 plan D1, D2a).
+///
+/// The turn activity summary, the transcript-only statement pairs and the
+/// final text, plus that turn's user text, redacted and cut, when
+/// `send_user_text` is set.
+///
+/// # Errors
+///
+/// [`SignalStateError`] when a redaction step fails or the state is not an
+/// object; nothing is sent then.
+pub fn pushback_state(
+    redactor: &Redactor,
+    inputs: &SignalInputs<'_>,
+    send_user_text: bool,
+) -> Result<SignalState, SignalStateError> {
+    let built = turn_state(
+        redactor,
         inputs.window,
         inputs.activity,
         inputs.final_message,
-    ) {
-        Ok(built) => built,
-        Err(failed) => {
-            row.truncated = failed.truncated;
-            return annotate(
-                redaction_failed(row, &failed.error),
-                &[("recommends", recommends), ("number_diff", Value::Null)],
-            );
-        }
-    };
+    )
+    .map_err(|failed| SignalStateError {
+        failure: StateFailure::Redaction(failed.error),
+        truncated: failed.truncated,
+        extra: Value::Null,
+    })?;
     let Some(Value::Object(mut map)) = built.state.as_json().cloned() else {
-        return annotate(
-            state_not_an_object(row),
-            &[("recommends", recommends), ("number_diff", Value::Null)],
-        );
+        return Err(SignalStateError {
+            failure: StateFailure::NotAnObject,
+            truncated: false,
+            extra: Value::Null,
+        });
     };
     let pairs: Vec<(&str, &str)> = map
         .get("statement_pairs")
@@ -95,98 +133,87 @@ async fn pushback_row(jev: &SignalsJev, inputs: &SignalInputs<'_>, ids: &TurnIds
     let diff = Value::Bool(number_diff(&pairs));
     // With the opt-in, that turn's user text, redacted whole and then cut to
     // the final text's length; no field when there is none (review 5a).
-    let built = if jev.send_user_text && !inputs.user_text.trim().is_empty() {
-        let user_text = match jev.redactor.redact(inputs.user_text) {
-            Ok(redacted) => redacted,
-            Err(error) => {
-                row.truncated = built.truncated;
-                return annotate(
-                    redaction_failed(row, &error),
-                    &[("recommends", recommends), ("number_diff", diff)],
-                );
-            }
-        };
-        let (cut, user_truncated) = crate::checkpoint::review::truncate(
-            user_text.as_str(),
-            crate::checkpoint::review::FINAL_MESSAGE_EXCERPT_CHARS,
-        );
-        map.insert("user_text".into(), json!(cut));
-        let truncated = built.truncated || user_truncated;
-        match jev.redactor.redact_json(&Value::Object(map)) {
-            Ok(state) => TurnState {
-                redactions: built
-                    .redactions
-                    .saturating_add(u32::try_from(user_text.redactions()).unwrap_or(u32::MAX))
-                    .saturating_add(u32::try_from(state.redactions()).unwrap_or(u32::MAX)),
-                hash: state_hash(&state),
-                state,
-                truncated,
-            },
-            Err(error) => {
-                row.truncated = truncated;
-                return annotate(
-                    redaction_failed(row, &error),
-                    &[("recommends", recommends), ("number_diff", diff)],
-                );
-            }
-        }
-    } else {
-        built
-    };
-    let row = ask(jev, row, built, question).await;
-    annotate(row, &[("recommends", recommends), ("number_diff", diff)])
+    if !send_user_text || inputs.user_text.trim().is_empty() {
+        return Ok(SignalState { built, extra: diff });
+    }
+    let user_text = redactor
+        .redact(inputs.user_text)
+        .map_err(|error| SignalStateError {
+            failure: StateFailure::Redaction(error),
+            truncated: built.truncated,
+            extra: diff.clone(),
+        })?;
+    let (cut, user_truncated) = crate::checkpoint::review::truncate(
+        user_text.as_str(),
+        crate::checkpoint::review::FINAL_MESSAGE_EXCERPT_CHARS,
+    );
+    map.insert("user_text".into(), json!(cut));
+    let truncated = built.truncated || user_truncated;
+    let state = redactor
+        .redact_json(&Value::Object(map))
+        .map_err(|error| SignalStateError {
+            failure: StateFailure::Redaction(error),
+            truncated,
+            extra: diff.clone(),
+        })?;
+    Ok(SignalState {
+        built: TurnState {
+            redactions: built
+                .redactions
+                .saturating_add(u32::try_from(user_text.redactions()).unwrap_or(u32::MAX))
+                .saturating_add(u32::try_from(state.redactions()).unwrap_or(u32::MAX)),
+            hash: state_hash(&state),
+            state,
+            truncated,
+        },
+        extra: diff,
+    })
 }
 
-async fn unverified_row(
-    jev: &SignalsJev,
+/// `unverified_fact`'s state (068 plan D1, D2): the turn activity summary and
+/// the final text and every statement pair with number and date claims taken
+/// out; never user text.
+///
+/// # Errors
+///
+/// [`SignalStateError`] when a redaction step fails or the state is not an
+/// object; nothing is sent then.
+pub fn unverified_state(
+    redactor: &Redactor,
     inputs: &SignalInputs<'_>,
-    ids: &TurnIds<'_>,
-) -> JevRecord {
-    let question = unverified_fact_question();
-    let mut row = signal_row(jev, &question, ids);
-    let recommends = if jev.grounded_verify {
-        json!("grounded_verify")
-    } else if jev.research {
-        json!("research")
-    } else {
-        Value::Null
-    };
+) -> Result<SignalState, SignalStateError> {
     // Redact the whole final message before splitting it into claims, so a
     // secret spread across sentences is removed first (064 review finding C).
-    let redacted_final = match jev.redactor.redact(inputs.final_message) {
-        Ok(redacted) => redacted,
-        Err(error) => {
-            return annotate(
-                redaction_failed(row, &error),
-                &[("recommends", recommends), ("excluded_claims", Value::Null)],
-            );
-        }
-    };
+    let redacted_final =
+        redactor
+            .redact(inputs.final_message)
+            .map_err(|error| SignalStateError {
+                failure: StateFailure::Redaction(error),
+                truncated: false,
+                extra: Value::Null,
+            })?;
     let (kept, excluded) = strip_number_and_date_claims(redacted_final.as_str());
     let excluded = json!(excluded);
     // Mine the pairs against the original final message, so the window's own
     // copy of it is skipped (068 review finding 1); then take number and
     // date claims out of the final text and every pair's sentences.
-    let built = match turn_state(
-        &jev.redactor,
+    let built = turn_state(
+        redactor,
         inputs.window,
         inputs.activity,
         inputs.final_message,
-    ) {
-        Ok(built) => built,
-        Err(failed) => {
-            row.truncated = failed.truncated;
-            return annotate(
-                redaction_failed(row, &failed.error),
-                &[("recommends", recommends), ("excluded_claims", excluded)],
-            );
-        }
-    };
+    )
+    .map_err(|failed| SignalStateError {
+        failure: StateFailure::Redaction(failed.error),
+        truncated: failed.truncated,
+        extra: excluded.clone(),
+    })?;
     let Some(Value::Object(mut map)) = built.state.as_json().cloned() else {
-        return annotate(
-            state_not_an_object(row),
-            &[("recommends", recommends), ("excluded_claims", excluded)],
-        );
+        return Err(SignalStateError {
+            failure: StateFailure::NotAnObject,
+            truncated: false,
+            extra: excluded,
+        });
     };
     let (final_text, truncated) = crate::checkpoint::review::truncate(
         &kept,
@@ -201,31 +228,86 @@ async fn unverified_row(
         .filter_map(stripped_pair)
         .collect();
     map.insert("statement_pairs".into(), Value::Array(pairs));
-    let state = match jev.redactor.redact_json(&Value::Object(map)) {
-        Ok(state) => state,
-        Err(error) => {
-            row.truncated = truncated;
-            return annotate(
-                redaction_failed(row, &error),
-                &[("recommends", recommends), ("excluded_claims", excluded)],
-            );
-        }
-    };
+    let state = redactor
+        .redact_json(&Value::Object(map))
+        .map_err(|error| SignalStateError {
+            failure: StateFailure::Redaction(error),
+            truncated,
+            extra: excluded.clone(),
+        })?;
     let redactions = built
         .redactions
         .saturating_add(u32::try_from(redacted_final.redactions()).unwrap_or(u32::MAX))
         .saturating_add(u32::try_from(state.redactions()).unwrap_or(u32::MAX));
-    let built = TurnState {
-        hash: state_hash(&state),
-        state,
-        redactions,
-        truncated,
+    Ok(SignalState {
+        built: TurnState {
+            hash: state_hash(&state),
+            state,
+            redactions,
+            truncated,
+        },
+        extra: excluded,
+    })
+}
+
+/// The row a failed state build leaves: nothing was sent.
+fn failed_row(mut row: JevRecord, failed: &SignalStateError) -> JevRecord {
+    row.truncated = failed.truncated;
+    match &failed.failure {
+        StateFailure::Redaction(error) => redaction_failed(row, error),
+        StateFailure::NotAnObject => state_not_an_object(row),
+    }
+}
+
+async fn pushback_row(jev: &SignalsJev, inputs: &SignalInputs<'_>, ids: &TurnIds<'_>) -> JevRecord {
+    let question = pushback_reversal_question();
+    let row = signal_row(jev, &question, ids);
+    let recommends = json!("verify");
+    match pushback_state(&jev.redactor, inputs, jev.send_user_text) {
+        Ok(state) => {
+            let row = ask(jev, row, state.built, question).await;
+            annotate(
+                row,
+                &[("recommends", recommends), ("number_diff", state.extra)],
+            )
+        }
+        Err(failed) => annotate(
+            failed_row(row, &failed),
+            &[("recommends", recommends), ("number_diff", failed.extra)],
+        ),
+    }
+}
+
+async fn unverified_row(
+    jev: &SignalsJev,
+    inputs: &SignalInputs<'_>,
+    ids: &TurnIds<'_>,
+) -> JevRecord {
+    let question = unverified_fact_question();
+    let row = signal_row(jev, &question, ids);
+    let recommends = if jev.grounded_verify {
+        json!("grounded_verify")
+    } else if jev.research {
+        json!("research")
+    } else {
+        Value::Null
     };
-    let row = ask(jev, row, built, question).await;
-    annotate(
-        row,
-        &[("recommends", recommends), ("excluded_claims", excluded)],
-    )
+    match unverified_state(&jev.redactor, inputs) {
+        Ok(state) => {
+            let row = ask(jev, row, state.built, question).await;
+            annotate(
+                row,
+                &[("recommends", recommends), ("excluded_claims", state.extra)],
+            )
+        }
+        Err(failed) => annotate(
+            failed_row(row, &failed),
+            &[
+                ("recommends", recommends),
+                ("excluded_claims", failed.extra),
+            ],
+        ),
+    }
 }
 
 /// A statement pair with number and date claims taken out of both its
@@ -657,6 +739,40 @@ mod wire_tests {
         let mut keys: Vec<String> = body.as_object().unwrap().keys().cloned().collect();
         keys.sort();
         keys
+    }
+
+    // 072 T011 (owner answer: share the server's builders): the public state
+    // builders produce exactly the states shadow_signals sends, user text
+    // included for pushback_reversal under the opt-in.
+    #[tokio::test]
+    async fn the_shared_state_builders_produce_what_shadow_signals_sends() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let jev = jev(recording(Arc::clone(&sent)), true);
+        let window = window();
+        let inputs = || SignalInputs {
+            window: &window,
+            activity: "ran cargo test",
+            final_message: FINAL,
+            user_text: USER_TEXT,
+        };
+        shadow_signals(&jev, inputs(), ids()).await;
+        let sent = sent.lock().unwrap().clone();
+        let sent_state = |id: &str| {
+            sent.iter()
+                .find(|(q, _)| q == id)
+                .map(|(_, state)| state.clone())
+                .unwrap()
+        };
+        let pushback = super::pushback_state(&jev.redactor, &inputs(), true).unwrap();
+        let unverified = super::unverified_state(&jev.redactor, &inputs()).unwrap();
+        assert_eq!(
+            pushback.built.state.as_str(),
+            sent_state("pushback_reversal")
+        );
+        assert_eq!(
+            unverified.built.state.as_str(),
+            sent_state("unverified_fact")
+        );
     }
 
     // 072 T006 (plan D6): a yes is an answer at or above the given cutoff,

@@ -14,7 +14,8 @@ pub use claim::{
 };
 pub use injection::{abandoned_row, screen_page, InjectionJev, Screening, CANCELLED_ERROR};
 pub use signals::{
-    cooldown_suppressed, shadow_signals, strip_number_and_date_claims, SignalInputs, SignalsJev,
+    cooldown_suppressed, pushback_state, shadow_signals, strip_number_and_date_claims,
+    unverified_state, SignalInputs, SignalState, SignalStateError, SignalsJev, StateFailure,
 };
 pub use tool::{
     destructive_probability, excluded_tool_row, label_tool, shadow_tool, tool_jev_in_flight,

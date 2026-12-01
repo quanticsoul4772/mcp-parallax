@@ -17,6 +17,7 @@
 //! cargo run --release --example jev_backtest -- turn-signals-labels <file>
 //! cargo run --release --example jev_backtest -- turn-signals-threshold
 //! cargo run --release --example jev_backtest -- turn-signals-report <from> <to>
+//! cargo run --release --example jev_backtest -- turn-signals-order [rows] [cutoff] (live, Jev)
 //! ```
 //!
 //! The database is `DATABASE_PATH` (default `./data/parallax.db`). Noise,
@@ -58,7 +59,10 @@ fn usage() {
         "usage: jev_backtest <base-rate | report | noise [rows] | order [rows] | \
          turn-order [rows] | turn-candidates [rows] | self-agreement [rows] | \
          injection <folder> [threshold] | \
-         injection-order <folder> [threshold] | reproduce [file] | \n         turn-signals-sample [per-band] [--delivered-only] | turn-signals-labels <file> | \n         turn-signals-threshold | turn-signals-report <from> <to>>"
+         injection-order <folder> [threshold] | reproduce [file] | \
+         turn-signals-sample [per-band] [--delivered-only] | turn-signals-labels <file> | \
+         turn-signals-threshold | turn-signals-report <from> <to> | \
+         turn-signals-order [rows] [cutoff]>"
     );
 }
 
@@ -82,7 +86,8 @@ async fn main() {
         | "turn-signals-sample"
         | "turn-signals-labels"
         | "turn-signals-threshold"
-        | "turn-signals-report" => {
+        | "turn-signals-report"
+        | "turn-signals-order" => {
             let storage = SqliteStorage::connect(&config.database_path)
                 .await
                 .expect("database");
@@ -103,6 +108,10 @@ async fn main() {
                     labels::import_labels(&storage, &config, file).await;
                 }
                 "turn-signals-threshold" => labels::threshold(&storage).await,
+                "turn-signals-order" => {
+                    let cutoff = args.get(2).map_or(0.5, |c| c.parse().expect("a cutoff"));
+                    order_check::turn_signals_order(&config, &storage, rows(1), cutoff).await;
+                }
                 "turn-signals-report" => {
                     let from = args.get(1).expect("a from date (YYYY-MM-DD)");
                     let to = args.get(2).expect("a to date (YYYY-MM-DD)");

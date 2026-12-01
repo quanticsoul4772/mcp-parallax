@@ -22,7 +22,7 @@ Every code task is test first: the test is written, run and seen to fail before 
 ## Phase 3: User Story 3 and the labeling tool (P1)
 
 - [x] T010 [US3] `examples/jev_backtest/labels.rs`, tests first on fixtures: `turn-signals-sample [per-band] [--delivered-only]` (up to 30 rows per band by default across the four bands, fewer where a band has fewer; `--delivered-only` samples applied rows for the drift check; turns rebuilt with `turn_rows`, skipped rows counted, writes `data/turn-signals-sample.jsonl`), `turn-signals-labels <file>` (imports `correct` marks as `label_json` `{"correct": bool}`, `label_source = "owner"`, already-labeled rows left and counted, then runs the drift evaluation and stores any revert), `turn-signals-threshold` (prints each question's cutoff by the T002 rule, or unpinned with the reason), `turn-signals-report <from> <to>` (read-only: per question, delivered share, suppressed share and yes rate over the range; SC-004); wired in `examples/jev_backtest/main.rs` and its usage line (plan D4)
-- [ ] T011 [US3] `turn-signals-order [rows]` in `examples/jev_backtest/order_check.rs`, tests first: each question asked with its criteria in both orders and once more in the first, flip rates printed at a given cutoff, as 071's `turn-order`; used when a threshold is pinned (plan D3)
+- [x] T011 [US3] `turn-signals-order [rows]` in `examples/jev_backtest/order_check.rs`, tests first: each question asked with its criteria in both orders and once more in the first, flip rates printed at a given cutoff, as 071's `turn-order`; used when a threshold is pinned (plan D3)
 
 ## Phase 4: Docs and corpus
 

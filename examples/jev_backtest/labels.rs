@@ -191,13 +191,23 @@ struct SignalTurn {
     user_prompt: String,
 }
 
+/// A turn-signal row's turn inputs, rebuilt from its transcript (072 T011:
+/// the order check builds the server's states from them).
+pub struct SignalTurnInputs {
+    /// The window, read with the server's reader.
+    pub window: mcp_parallax::checkpoint::trajectory::TrajectoryWindow,
+    /// The turn activity summary.
+    pub activity: String,
+    /// The final assistant message.
+    pub final_message: String,
+    /// That turn's user prompt, unredacted (the server's builders redact).
+    pub user_text: String,
+}
+
 /// Rebuild a turn-signal row's turn from its transcript, cut at the row's
 /// time, with no fingerprint check (turn-signal rows store a different state
 /// hash than the turn review).
-async fn rebuild_signal_turn(
-    row: &JevRecord,
-    redactor: &Redactor,
-) -> Result<SignalTurn, &'static str> {
+pub async fn rebuild_signal_inputs(row: &JevRecord) -> Result<SignalTurnInputs, &'static str> {
     let path = row.transcript_ref.as_deref().ok_or("no transcript path")?;
     let session = row.harness_session_id.as_deref().ok_or("no session id")?;
     let bytes = std::fs::read(path).map_err(|e| {
@@ -218,11 +228,30 @@ async fn rebuild_signal_turn(
     let _ = std::fs::remove_file(&temp);
     let (window, lines) = read.map_err(|_| "window unreadable")?;
     let activity = review::turn_activity(&window);
-    let built =
-        turn_state(redactor, &window, &activity, &final_message).map_err(|_| "redaction failed")?;
+    Ok(SignalTurnInputs {
+        window,
+        activity,
+        final_message,
+        user_text: parse_turn(&lines).user_prompt,
+    })
+}
+
+/// A turn-signal row's turn, rebuilt and redacted for labeling.
+async fn rebuild_signal_turn(
+    row: &JevRecord,
+    redactor: &Redactor,
+) -> Result<SignalTurn, &'static str> {
+    let inputs = rebuild_signal_inputs(row).await?;
+    let built = turn_state(
+        redactor,
+        &inputs.window,
+        &inputs.activity,
+        &inputs.final_message,
+    )
+    .map_err(|_| "redaction failed")?;
     let state = built.state.as_json().cloned().unwrap_or(Value::Null);
     let user_prompt = redactor
-        .redact(&parse_turn(&lines).user_prompt)
+        .redact(&inputs.user_text)
         .map_err(|_| "redaction failed")?;
     Ok(SignalTurn {
         final_message: state["final_message"]
