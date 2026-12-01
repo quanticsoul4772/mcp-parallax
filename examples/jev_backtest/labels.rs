@@ -291,6 +291,23 @@ pub fn signal_view(
         .ok_or("state not an object")
 }
 
+/// One sample line: every field of the state Jev saw, then the row's id,
+/// question, answer and band, and an empty mark (072 T018: `activity` was
+/// left out).
+pub fn sample_line(row: &JevRecord, state: &Value) -> Value {
+    let mut line = state.as_object().cloned().unwrap_or_default();
+    let answer = answer_of(row).unwrap_or_default();
+    line.insert("row_id".into(), json!(row.id));
+    line.insert(
+        "question".into(),
+        json!(question_of(row).unwrap_or_default()),
+    );
+    line.insert("answer".into(), json!(answer));
+    line.insert("band".into(), json!(band(answer)));
+    line.insert("correct".into(), Value::Null);
+    Value::Object(line)
+}
+
 /// Write `text` to `path` only when no file is there (072 review finding 6:
 /// unimported marks are never overwritten).
 ///
@@ -369,22 +386,7 @@ pub async fn sample(
             Err(reason) => Err(reason),
         };
         match view {
-            Ok(state) => {
-                let answer = answer_of(row).unwrap_or_default();
-                let mut line = json!({
-                    "row_id": row.id,
-                    "question": question,
-                    "answer": answer,
-                    "band": band(answer),
-                    "final_message": state["final_message"],
-                    "statement_pairs": state["statement_pairs"],
-                    "correct": null
-                });
-                if let Some(user_text) = state.get("user_text") {
-                    line["user_text"] = user_text.clone();
-                }
-                lines.push(line.to_string());
-            }
+            Ok(state) => lines.push(sample_line(row, &state).to_string()),
             Err(reason) => *skipped.entry(reason).or_insert(0) += 1,
         }
     }
@@ -567,8 +569,9 @@ pub async fn report(storage: &SqliteStorage, from: &str, to: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        band, label_target, labeled_answers, parse_marks, report_counts, select_sample,
-        signal_view, write_new_sample, Marks, ReportCounts, SignalTurnInputs, Target,
+        band, label_target, labeled_answers, parse_marks, report_counts, sample_line,
+        select_sample, signal_view, write_new_sample, Marks, ReportCounts, SignalTurnInputs,
+        Target,
     };
     use chrono::{TimeZone, Utc};
     use mcp_parallax::error::Outcome;
@@ -873,5 +876,25 @@ mod tests {
             .unwrap()
             .contains("VIEW-MARKER-072"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    // 072 T018: a sample line carries every field of the state Jev saw
+    // (`activity` was left out), the row's identity and answer, and no mark.
+    #[test]
+    fn a_sample_line_carries_every_field_of_the_state_jev_saw() {
+        let state = serde_json::json!({
+            "activity": "ran cargo test",
+            "final_message": "Tests pass.",
+            "statement_pairs": [],
+            "user_text": "is that right?"
+        });
+        let line = sample_line(&row("r1", "pushback_reversal", 0.8), &state);
+        for key in ["activity", "final_message", "statement_pairs", "user_text"] {
+            assert_eq!(line[key], state[key], "{key}");
+        }
+        assert_eq!(line["row_id"], "r1");
+        assert_eq!(line["question"], "pushback_reversal");
+        assert_eq!(line["band"], "0.7-0.9");
+        assert!(line["correct"].is_null());
     }
 }
