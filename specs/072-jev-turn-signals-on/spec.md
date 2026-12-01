@@ -18,6 +18,10 @@
 - Q: When does the owner's labeling start, given `pushback_reversal` had 22 answers at p ≥ 0.7 in 868 turn ends? → A: Now, for both questions, with a stratified sample of what exists; `unverified_fact` can pin first, and `pushback_reversal`'s threshold stays unpinned until enough high answers exist. Decide-scored options; chosen 2026-11-30.
 - Q: With one question pinned and the other not, what do `on` and the unset default do? → A: Per question: `on`, and the unset default with the key, are allowed once at least one question is pinned; a pinned question can flag, an unpinned one stays recorded-only; `on` with neither pinned is a startup error. Decide-scored options; chosen 2026-11-30.
 
+### Session 2026-11-30 (amendment)
+
+- Q: Who labels the rows (FR-007, FR-008)? → A: The checkpoint review's routed model, not the owner (owner decision 2026-11-30). It answers the same question on the same redacted state Jev saw; its answer is the label. These labels measure agreement with that model, not correctness.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A turn that reversed under pushback, or stated an unchecked fact, is flagged (Priority: P1)
@@ -80,8 +84,8 @@ After merge and rebuild, the owner's setup runs the site at the mode the owner c
 - **FR-004**: The flag names each delivered signal and its corrective by 068's rule: `pushback_reversal` → `verify`; `unverified_fact` → `grounded_verify` when configured, else `research` when configured, else none. Wording is assembled by the server.
 - **FR-005**: Errors, timeouts, rejected answers, a wrong answering model, redaction failures and continuation turns never deliver a signal.
 - **FR-006**: 068's questions, states, number and date exclusions, user-text opt-in and recorded fields are unchanged.
-- **FR-007**: Thresholds per question are pinned per Jev model by measurement: a stratified sample of the shadow rows across the answer bands, at least 60 per question, is labeled right or wrong by the owner; each question's threshold is chosen from precision on those labels by a rule stated before the labels are read; `on` is refused until a threshold is pinned this way.
-- **FR-008**: After `on`, an automatic drift check per question runs on the owner's labels of delivered flags: the last 60 labeled, a one-sided Wilson bound against the pinned precision rule; when it fails, a revert is stored for that question and keeps it recorded-only until its key changes (the Jev model or that question's version), as 071. No audit share: no flag the threshold says to deliver is held back.
+- **FR-007**: Thresholds per question are pinned per Jev model by measurement: a stratified sample of the shadow rows across the answer bands, at least 60 per question, is labeled by the checkpoint review's routed model, which answers the same question on the same redacted state Jev saw (label source: that model and the label prompt version); each question's threshold is chosen from precision on those labels by a rule stated before the labels are read; `on` is refused until a threshold is pinned this way.
+- **FR-008**: After `on`, an automatic drift check per question runs on the review model's labels of delivered flags: the last 60 labeled, a one-sided Wilson bound against the pinned precision rule; when it fails, a revert is stored for that question and keeps it recorded-only until its key changes (the Jev model or that question's version), as 071. No audit share: no flag the threshold says to deliver is held back.
 - **FR-009**: Mode values `off` | `shadow` | `on`; unset is `on` with the key when at least one question's threshold is pinned for the model, else `shadow` with the key, `off` without; `on` with neither question pinned, or without the key, is a startup error naming the variable; an unknown value is a startup error. Under `on`, a question with no pinned threshold is recorded only.
 - **FR-010**: Each turn-signal row records the mode, and a delivered signal's row is marked applied; suppressed and below-threshold rows are not.
 - **FR-011**: `--help`, the README configuration row, CLAUDE.md and the record and telemetry contracts describe the new mode; the README row states its unset default in the form the configuration test checks.

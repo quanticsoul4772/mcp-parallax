@@ -4,6 +4,7 @@
 
 mod claim;
 mod injection;
+mod signal_label;
 mod signals;
 mod tool;
 mod turn;
@@ -13,6 +14,7 @@ pub use claim::{
     PreparedClaim, ABANDONED_ERROR,
 };
 pub use injection::{abandoned_row, screen_page, InjectionJev, Screening, CANCELLED_ERROR};
+pub use signal_label::{label_signal, signal_label_source, SIGNAL_LABEL_PROMPT_VERSION};
 pub use signals::{
     cooldown_suppressed, pushback_state, shadow_signals, strip_number_and_date_claims,
     unverified_state, SignalInputs, SignalState, SignalStateError, SignalsJev, StateFailure,

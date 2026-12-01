@@ -883,9 +883,10 @@ impl Storage for SqliteStorage {
     async fn signal_drift_window(
         &self,
         key: &super::jev_signal_revert::SignalKey,
+        label_source: &str,
         limit: u32,
     ) -> Result<Vec<bool>, AppError> {
-        super::jev_signal_revert::drift_window(&self.pool, key, limit).await
+        super::jev_signal_revert::drift_window(&self.pool, key, label_source, limit).await
     }
 
     async fn record_checkpoint(&self, record: &CheckpointRecord) -> Result<(), AppError> {

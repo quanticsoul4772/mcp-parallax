@@ -26,9 +26,6 @@ CREATE INDEX IF NOT EXISTS jev_signal_reverts_key
     ON jev_signal_reverts (jev_model, question_id, question_version);
 ";
 
-/// The `label_source` of the owner's labels (plan D4).
-pub const OWNER_LABEL_SOURCE: &str = "owner";
-
 /// The key a turn-signal threshold, order check and revert are pinned to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalKey {
@@ -129,7 +126,7 @@ pub async fn find(pool: &SqlitePool, key: &SignalKey) -> Result<Option<SignalRev
     }))
 }
 
-/// The owner's labels of the last `limit` delivered `on` rows for `key`,
+/// The review model's labels of the last `limit` delivered `on` rows for `key`,
 /// newest first: `true` for correct (plan D5).
 ///
 /// Delivered means `applied`; the key's Jev model answered, and the row's
@@ -141,6 +138,7 @@ pub async fn find(pool: &SqlitePool, key: &SignalKey) -> Result<Option<SignalRev
 pub async fn drift_window(
     pool: &SqlitePool,
     key: &SignalKey,
+    label_source: &str,
     limit: u32,
 ) -> Result<Vec<bool>, AppError> {
     let rows = sqlx::query(
@@ -155,7 +153,7 @@ pub async fn drift_window(
     .bind(JevSite::TurnSignals.as_str())
     .bind(JevMode::On.as_str())
     .bind(&key.jev_model)
-    .bind(OWNER_LABEL_SOURCE)
+    .bind(label_source)
     .bind(&key.question_id)
     .bind(i64::from(key.question_version))
     .bind(i64::from(limit))
@@ -251,6 +249,8 @@ mod tests {
         assert_eq!(not_null, required);
     }
 
+    const SOURCE: &str = "claude-opus-4-8:turn_signal_label_v1";
+
     fn key() -> SignalKey {
         SignalKey {
             jev_model: "jev-1.14.0".into(),
@@ -300,7 +300,7 @@ mod tests {
         }
     }
 
-    /// A delivered, owner-labeled turn-signal row for the drift window.
+    /// A delivered, model-labeled turn-signal row for the drift window.
     fn signal(id: &str, minutes: i64, correct: bool) -> JevRecord {
         JevRecord {
             id: id.into(),
@@ -326,7 +326,7 @@ mod tests {
             claim_key: None,
             source_ids: None,
             label_json: Some(serde_json::json!({ "correct": correct })),
-            label_source: Some("owner".into()),
+            label_source: Some(SOURCE.into()),
             label_cost_usd: None,
             cooldown_suppressed: None,
             skip_decision: None,
@@ -339,7 +339,7 @@ mod tests {
         }
     }
 
-    // 072 T001 (plan D5): the last 60 owner-labeled delivered rows for the
+    // 072 T001 (plan D5): the last 60 model-labeled delivered rows for the
     // key, newest first, as correct or not; unlabeled, other-source,
     // undelivered, shadow, other-question, other-version and other-model rows
     // are left out.
@@ -353,7 +353,7 @@ mod tests {
         unlabeled.label_json = None;
         unlabeled.label_source = None;
         let mut other_source = signal("other-source", 101, true);
-        other_source.label_source = Some("claude-sonnet-5-5/checkpoint_review".into());
+        other_source.label_source = Some("owner".into());
         let mut undelivered = signal("undelivered", 102, true);
         undelivered.applied = false;
         let mut shadow = signal("shadow", 103, true);
@@ -381,7 +381,10 @@ mod tests {
             other_model,
         ]);
         storage.record_jev(&rows).await.unwrap();
-        let window = storage.signal_drift_window(&key(), 60).await.unwrap();
+        let window = storage
+            .signal_drift_window(&key(), SOURCE, 60)
+            .await
+            .unwrap();
         let expected: Vec<bool> = (5..65).rev().map(|m| m % 5 != 0).collect();
         assert_eq!(window, expected);
     }

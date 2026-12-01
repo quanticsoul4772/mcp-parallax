@@ -4,7 +4,7 @@
 
 ## 1. Summary
 
-With `PARALLAX_JEV_MODE_TURN_SIGNALS=on`, the Stop hook waits up to 1000 ms for 068's two turn-signal answers and delivers each answer at or above its pinned threshold, not cooldown-suppressed, as a Stop hook `additionalContext` note naming the signal and its corrective. Thresholds are pinned only from the owner's labels by a rule fixed before the labels are read (precision target 0.80, one-sided 95% Wilson lower bound, at least 30 labeled yes answers at the cutoff). An automatic drift check on the owner's labels of delivered flags stores a revert to shadow, as 071. 068's questions, states, exclusions and records are unchanged.
+With `PARALLAX_JEV_MODE_TURN_SIGNALS=on`, the Stop hook waits up to 1000 ms for 068's two turn-signal answers and delivers each answer at or above its pinned threshold, not cooldown-suppressed, as a Stop hook `additionalContext` note naming the signal and its corrective. Thresholds are pinned only from the review model's labels by a rule fixed before the labels are read (precision target 0.80, one-sided 95% Wilson lower bound, at least 30 labeled yes answers at the cutoff). An automatic drift check on the review model's labels of delivered flags stores a revert to shadow, as 071. 068's questions, states, exclusions and records are unchanged.
 
 ## 2. Technical context
 
@@ -37,20 +37,19 @@ Under `on`, `run_turn` awaits the turn-signal requests started after the transcr
 
 A pinned table per question, `TURN_SIGNAL_THRESHOLDS: &[(jev_model, question_id, question_version, threshold)]`, empty at merge; a question with no entry for the configured model is recorded only. An option-order check entry is required beside each threshold, as 071 (`TURN_SIGNAL_ORDER_CHECKED`). Unset mode is `on` with the key when at least one question has both; `on` with neither is a startup error naming the variable.
 
-**The rule, fixed now (before any label is read)**: for each question, over the owner's labels, the lowest cutoff in 0.50, 0.55, …, 0.95 such that at least 30 labeled rows have an answer at or above it and the one-sided 95% Wilson lower bound on the share labeled correct among them is at least 0.80. No qualifying cutoff: the question stays unpinned. The rule is a pure function with tests; its printed result is what the pin PR copies.
+**The rule, fixed now (before any label is read)**: for each question, over the review model's labels, the lowest cutoff in 0.50, 0.55, …, 0.95 such that at least 30 labeled rows have an answer at or above it and the one-sided 95% Wilson lower bound on the share labeled correct among them is at least 0.80. No qualifying cutoff: the question stays unpinned. The rule is a pure function with tests; its printed result is what the pin PR copies.
 
 ### D4. Labeling tool (owner decision 4)
 
-Three `jev_backtest` subcommands, offline except for transcript reads:
+The `jev_backtest` subcommands:
 
-- `turn-signals-sample [per-band] [--delivered-only]` (default 30 per band): up to that many `turn_signals` rows per question in each answer band (<0.5, 0.5–0.7, 0.7–0.9, ≥0.9), fewer where a band has fewer rows (about 120 labels for `unverified_fact` and 80 for `pushback_reversal` on the 2026-11-30 data); `--delivered-only` samples only delivered (`applied`) rows, for the drift check; each turn rebuilt from its transcript; writes `data/turn-signals-sample.jsonl` (gitignored) with row id, question, answer, the rebuilt final message and statement pairs, and an empty `correct` field. Rows whose transcript is gone are skipped and counted.
-- `turn-signals-labels <file>`: imports the owner's `correct: true|false` marks into `jev_records.label_json` (`{"correct": bool}`) with `label_source = "owner"`; rows already labeled are left as they are and counted.
+- `turn-signals-autolabel [per-band] [--delivered-only]` (default 30 per band): the same per-band selection of unlabeled rows; each turn's state rebuilt from its transcript as the server built it; the checkpoint review's routed model answers the row's question on it, stored as `{"correct": bool}` with `label_source = "<model>:turn_signal_label_v1"`; rows whose transcript is gone, or whose label call fails, are skipped and counted.
 - `turn-signals-threshold`: prints each question's cutoff by the D3 rule, the counts and the bound, or "unpinned" with the reason.
 - `turn-signals-report <from> <to>`: read-only; per question, the delivered share, suppressed share and yes rate over a date range (spec SC-004).
 
 ### D5. Drift check (spec FR-008; owner clarify answer 3)
 
-Per question, over the last 60 owner-labeled rows that were delivered (`applied = true`): the one-sided 95% Wilson lower bound on the share labeled correct; below 0.80, a revert is stored in a new `jev_signal_reverts` table (key: Jev model, question id, question version; counts: correct, incorrect; bound; target) and that question records only until its key changes, as 071 (whose key is site, Jev model, review model and question version; turn signals have no review model). 071's `jev_reverts` table and readers are unchanged. Evaluated when the labels command imports labels. Under `on`, each turn looks up a stored revert for each pinned question before delivering (one indexed read per pinned question), so a revert written by the labels command applies without a restart; `main.rs` logs any stored revert at startup. Fewer than 60 labeled delivered rows: not evaluated. The owner labels delivered flags monthly (`turn-signals-sample --delivered-only`, then `turn-signals-labels`). No audit share.
+Per question, over the last 60 model-labeled rows that were delivered (`applied = true`): the one-sided 95% Wilson lower bound on the share labeled correct; below 0.80, a revert is stored in a new `jev_signal_reverts` table (key: Jev model, question id, question version; counts: correct, incorrect; bound; target) and that question records only until its key changes, as 071 (whose key is site, Jev model, review model and question version; turn signals have no review model). 071's `jev_reverts` table and readers are unchanged. Evaluated when the labels command imports labels. Under `on`, each turn looks up a stored revert for each pinned question before delivering (one indexed read per pinned question), so a revert written by the labels command applies without a restart; `main.rs` logs any stored revert at startup. Fewer than 60 labeled delivered rows: not evaluated. Delivered flags are labeled monthly with `turn-signals-autolabel --delivered-only`. No audit share.
 
 ### D6. Cooldown and records (spec FR-002, FR-010)
 
