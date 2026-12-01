@@ -59,6 +59,9 @@ pub struct CheckpointDeps {
     pub tool_jev: Option<Arc<crate::jev::shadow::ToolJev>>,
     /// The Jev turn-signal shadow (068); `None` when the site is off.
     pub signals_jev: Option<Arc<crate::jev::shadow::SignalsJev>>,
+    /// The turn-signal site under `on` (072): each question's pinned
+    /// threshold; `None` keeps 068's shadow path.
+    pub signals_on: Option<crate::jev::policy::signals::SignalDelivery>,
     /// Set when the turn-review drift check fails, or at startup when a
     /// revert is stored for the key (071 FR-005): turns take the shadow path.
     pub turn_review_reverted: Arc<std::sync::atomic::AtomicBool>,
@@ -434,43 +437,221 @@ fn spawn_turn_signals(
         {
             Ok(earlier) => {
                 for row in &mut rows {
+                    // Shadow path: a yes is 0.5 or more (068 plan D3 note).
                     row.cooldown_suppressed =
-                        Some(crate::jev::shadow::cooldown_suppressed(row, &earlier));
+                        Some(crate::jev::shadow::cooldown_suppressed(row, &earlier, 0.5));
                 }
             }
             Err(error) => {
                 tracing::warn!(%error, "turn-signal cooldown lookup failed; cooldown_suppressed stays null");
             }
         }
-        if let Err(error) = storage.record_jev(&rows).await {
-            tracing::warn!(%error, "turn-signal jev rows write failed; the turn is unaffected");
-            return;
-        }
-        for row in &rows {
+        write_signal_rows(storage.as_ref(), &rows, &eval_id, &costs, true).await;
+    });
+}
+
+/// Write the turn-signal rows, export each row's span when `export_spans`
+/// (068 plan D7a; under `on` the spans wait for delivery, 072 T009), and hand
+/// their costs to the checkpoint record.
+async fn write_signal_rows(
+    storage: &dyn Storage,
+    rows: &[crate::storage::jev::JevRecord],
+    eval_id: &str,
+    costs: &std::sync::Mutex<SignalCosts>,
+    export_spans: bool,
+) {
+    if let Err(error) = storage.record_jev(rows).await {
+        tracing::warn!(%error, "turn-signal jev rows write failed; the turn is unaffected");
+        return;
+    }
+    if export_spans {
+        for row in rows {
             crate::observability::emit_turn_signals(row);
         }
-        // Add the costs now if the record is written; otherwise leave them
-        // for run_turn to add once it writes the record.
-        let row_costs: Vec<f64> = rows.iter().filter_map(|r| r.cost_usd).collect();
-        let to_add: Vec<f64> = {
-            let mut handoff = costs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if handoff.record_written {
-                drop(handoff);
-                row_costs
-            } else {
-                handoff.pending.extend(row_costs);
-                drop(handoff);
-                Vec::new()
-            }
+    }
+    // Add the costs now if the record is written; otherwise leave them
+    // for run_turn to add once it writes the record.
+    let row_costs: Vec<f64> = rows.iter().filter_map(|r| r.cost_usd).collect();
+    let to_add: Vec<f64> = {
+        let mut handoff = costs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if handoff.record_written {
+            drop(handoff);
+            row_costs
+        } else {
+            handoff.pending.extend(row_costs);
+            drop(handoff);
+            Vec::new()
+        }
+    };
+    for cost in to_add {
+        if let Err(error) = storage.add_checkpoint_jev_cost(eval_id, cost).await {
+            tracing::warn!(%error, "checkpoint jev cost addition failed; the turn is unaffected");
+        }
+    }
+}
+
+/// 072: the turn-signal requests under `on`. As 068's shadow path, they start
+/// right after the transcript read and their rows are written from the task,
+/// so a cancelled call still leaves them; rows are written unapplied, with
+/// mode `on` and the cooldown counted from delivered rows at each question's
+/// threshold. The rows come back to `run_turn`, which decides delivery.
+fn spawn_turn_signals_on(
+    deps: &CheckpointDeps,
+    jev: Arc<crate::jev::shadow::SignalsJev>,
+    params: &CheckpointTurnParams,
+    eval_id: String,
+    state: SignalState,
+    costs: Arc<std::sync::Mutex<SignalCosts>>,
+    delivery: crate::jev::policy::signals::SignalDelivery,
+) -> tokio::task::JoinHandle<Vec<crate::storage::jev::JevRecord>> {
+    use crate::jev::shadow::{shadow_signals, SignalInputs, TurnIds};
+    let storage = Arc::clone(&deps.storage);
+    let now = deps.clock.now();
+    let session_id = params.session_id.clone();
+    let transcript_path = params.transcript_path.clone();
+    let final_message = params.final_message.clone();
+    tokio::spawn(async move {
+        let ids = TurnIds {
+            eval_id: &eval_id,
+            harness_session_id: &session_id,
+            transcript_path: &transcript_path,
+            now,
         };
-        for cost in to_add {
-            if let Err(error) = storage.add_checkpoint_jev_cost(&eval_id, cost).await {
-                tracing::warn!(%error, "checkpoint jev cost addition failed; the turn is unaffected");
+        let inputs = SignalInputs {
+            window: &state.window,
+            activity: &state.activity,
+            final_message: &final_message,
+            user_text: &state.user_text,
+        };
+        let mut rows = shadow_signals(&jev, inputs, ids).await;
+        let since = now - Duration::milliseconds(COOLDOWN_WINDOW_MS);
+        let earlier = storage
+            .turn_signal_delivered_kinds_since(&session_id, since)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(%error, "turn-signal delivered lookup failed; no signal is delivered this turn");
+            })
+            .ok();
+        for row in &mut rows {
+            row.mode = crate::traits::classifier::JevMode::On;
+            if let Some(earlier) = &earlier {
+                let id = row.questions_json[0]["id"].as_str().unwrap_or_default();
+                let yes_at = delivery.threshold(id).unwrap_or(0.5);
+                row.cooldown_suppressed = Some(crate::jev::shadow::cooldown_suppressed(
+                    row, earlier, yes_at,
+                ));
             }
         }
+        write_signal_rows(storage.as_ref(), &rows, &eval_id, &costs, false).await;
+        rows
+    })
+}
+
+/// 072 plan D2, D6: which `on` rows are delivered, and the Stop note for
+/// them; `run_turn` marks them applied once the checkpoint record exists (072
+/// review finding 2). A question is delivered when it is pinned, its answer
+/// came from the pinned model at or above the threshold, the cooldown lookup
+/// worked and did not suppress it, and (for `unverified_fact`) the final
+/// message kept a claim after the number and date exclusions.
+async fn deliver_turn_signals(
+    deps: &CheckpointDeps,
+    final_message: &str,
+    jev: &crate::jev::shadow::SignalsJev,
+    delivery: crate::jev::policy::signals::SignalDelivery,
+    rows: &[crate::storage::jev::JevRecord],
+) -> (Option<String>, Vec<String>) {
+    use crate::storage::jev::JevOutcome;
+    // 072 review finding 5: on the redacted text Jev saw; a redaction failure
+    // left the row without an answer, so it counts as excluded.
+    let all_excluded = jev.redactor.redact(final_message).map_or(true, |redacted| {
+        crate::jev::shadow::strip_number_and_date_claims(redacted.as_str())
+            .0
+            .trim()
+            .is_empty()
     });
+    let mut delivered_ids = Vec::new();
+    let mut lines: Vec<(String, Option<String>)> = Vec::new();
+    for row in rows {
+        let entry = &row.questions_json[0];
+        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(threshold) = delivery.threshold(id) else {
+            continue;
+        };
+        // 072 T008 (plan D5): a stored drift revert for this question's key
+        // keeps it recorded only; a failed lookup delivers nothing (fail-open).
+        let key = crate::storage::jev_signal_revert::SignalKey {
+            jev_model: jev.model.clone(),
+            question_id: id.to_string(),
+            question_version: entry
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or_default(),
+        };
+        match deps.storage.signal_revert_for(&key).await {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(error) => {
+                tracing::warn!(%error, question = id, "turn-signal revert lookup failed; the signal is not delivered");
+                continue;
+            }
+        }
+        let answered = row.outcome == JevOutcome::Call(crate::error::Outcome::Success)
+            && row.model_answered.as_deref() == Some(jev.model.as_str());
+        let yes = entry
+            .get("answer")
+            .and_then(serde_json::Value::as_f64)
+            .is_some_and(|p| p >= threshold);
+        let not_suppressed = row.cooldown_suppressed.as_ref().is_some_and(Vec::is_empty);
+        let excluded = id == "unverified_fact" && all_excluded;
+        if answered && yes && not_suppressed && !excluded {
+            delivered_ids.push(row.id.clone());
+            let corrective = entry
+                .get("recommends")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            lines.push((id.to_string(), corrective));
+        }
+    }
+    if delivered_ids.is_empty() {
+        return (None, delivered_ids);
+    }
+    let pairs: Vec<(&str, Option<&str>)> = lines
+        .iter()
+        .map(|(id, corrective)| (id.as_str(), corrective.as_deref()))
+        .collect();
+    (
+        Some(crate::checkpoint::contract::turn_signal_note(&pairs)),
+        delivered_ids,
+    )
+}
+
+/// 072 review finding 2: once the checkpoint record exists, mark the
+/// delivered rows applied, then export each row's span with `applied` as
+/// stored (T009).
+async fn mark_and_export_signals(
+    deps: &CheckpointDeps,
+    rows: &[crate::storage::jev::JevRecord],
+    delivered_ids: &[String],
+) {
+    let marked = delivered_ids.is_empty()
+        || deps
+            .storage
+            .mark_jev_applied(delivered_ids)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(%error, "marking delivered turn-signal rows applied failed; the note is still delivered");
+            })
+            .is_ok();
+    for row in rows {
+        let mut exported = row.clone();
+        exported.applied = marked && delivered_ids.contains(&row.id);
+        crate::observability::emit_turn_signals(&exported);
+    }
 }
 
 /// `checkpoint_action` (US2): the risk-matched, deterministic pre-action gate
@@ -619,8 +800,20 @@ pub async fn run_turn(
     let mut jev_row: Option<TurnJevOutcome> = None;
 
     // FR-014: a turn end that follows a forced continuation never reviews
-    // again — continuation cannot loop.
-    if params.continuation {
+    // again — continuation cannot loop. 072 review finding 1: one that
+    // follows a turn that delivered only a turn-signal note is reviewed like
+    // any turn end, with no turn signal asked on it, so notes cannot chain.
+    let after_note = params.continuation
+        && deps.signals_on.is_some()
+        && deps
+            .storage
+            .last_turn_note_only(&params.session_id)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(%error, "note-only lookup failed; the continuation is not reviewed");
+            })
+            .unwrap_or(false);
+    if params.continuation && !after_note {
         let evaluation = Evaluated::pure(
             vec![],
             vec![],
@@ -653,6 +846,9 @@ pub async fn run_turn(
     // 068: the turn-signal rows' costs, handed between this call and the
     // task it spawns (see `SignalCosts`).
     let signal_costs = Arc::new(std::sync::Mutex::new(SignalCosts::default()));
+    // 072: under `on`, the turn-signal task's rows come back here.
+    let mut signals_on_task: Option<tokio::task::JoinHandle<Vec<crate::storage::jev::JevRecord>>> =
+        None;
     let evaluation = async {
         if params.final_message.trim().is_empty() {
             return Ok(Evaluated::pure(
@@ -665,20 +861,32 @@ pub async fn run_turn(
             .reader
             .read(&params.transcript_path, &params.session_id)
             .await?;
-        if let Some(jev) = deps.signals_jev.clone() {
+        if let Some(jev) = deps.signals_jev.clone().filter(|_| !params.continuation) {
             let state = SignalState {
                 activity: review::turn_activity(&window),
                 user_text: crate::checkpoint::turn_view::parse_turn(&lines).user_prompt,
                 window: window.clone(),
             };
-            spawn_turn_signals(
-                deps,
-                jev,
-                params,
-                eval_id.clone(),
-                state,
-                Arc::clone(&signal_costs),
-            );
+            if let Some(delivery) = deps.signals_on {
+                signals_on_task = Some(spawn_turn_signals_on(
+                    deps,
+                    jev,
+                    params,
+                    eval_id.clone(),
+                    state,
+                    Arc::clone(&signal_costs),
+                    delivery,
+                ));
+            } else {
+                spawn_turn_signals(
+                    deps,
+                    jev,
+                    params,
+                    eval_id.clone(),
+                    state,
+                    Arc::clone(&signal_costs),
+                );
+            }
         }
         let (recall, mut input_tokens) = turn_recall(deps, &params.final_message).await?;
         let candidates = review::mine_candidates(&window, &params.final_message, &recall);
@@ -783,6 +991,30 @@ pub async fn run_turn(
 
     let mut evaluation = recover(evaluation, evaluated_kinds, started, "checkpoint_turn");
     evaluation.review_skipped_by = skipped_by;
+    // 072: under `on`, wait for the turn-signal rows (each request is bounded
+    // by its deadline) and add the Stop note for the delivered ones.
+    let mut signal_rows: Vec<crate::storage::jev::JevRecord> = Vec::new();
+    let mut delivered_ids: Vec<String> = Vec::new();
+    if let (Some(task), Some(jev), Some(delivery)) =
+        (signals_on_task, deps.signals_jev.as_ref(), deps.signals_on)
+    {
+        match task.await {
+            Ok(rows) => {
+                let (note, ids) =
+                    deliver_turn_signals(deps, &params.final_message, jev, delivery, &rows).await;
+                if let Some(note) = note {
+                    evaluation.result = evaluation.result.with_stop_note(note);
+                }
+                signal_rows = rows;
+                delivered_ids = ids;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "turn-signal task failed; no signal is delivered this turn");
+            }
+        }
+        // 072 review finding 10: the recorded latency includes the wait.
+        evaluation.result.latency_ms = elapsed_ms(started);
+    }
     // 071: a labeled `on` row (captured is final by now) feeds the drift check.
     let drift_due = jev_row.as_ref().is_some_and(|j| {
         j.row.mode == crate::traits::classifier::JevMode::On && j.row.label_json.is_some()
@@ -797,6 +1029,7 @@ pub async fn run_turn(
         jev_row,
     )
     .await?;
+    mark_and_export_signals(deps, &signal_rows, &delivered_ids).await;
     // The record exists now: add the turn-signal costs the task left here.
     let pending = {
         let mut handoff = signal_costs
@@ -1228,6 +1461,7 @@ mod tests {
         fixed_eval_id: Option<String>,
         tool_jev: Option<Arc<crate::jev::shadow::ToolJev>>,
         signals_jev: Option<Arc<crate::jev::shadow::SignalsJev>>,
+        signals_on: Option<crate::jev::policy::signals::SignalDelivery>,
         turn_review_reverted: Arc<std::sync::atomic::AtomicBool>,
     }
 
@@ -1247,6 +1481,7 @@ mod tests {
                 fixed_eval_id: None,
                 tool_jev: None,
                 signals_jev: None,
+                signals_on: None,
                 turn_review_reverted: Arc::default(),
             }
         }
@@ -1266,6 +1501,7 @@ mod tests {
                 fixed_eval_id: self.fixed_eval_id,
                 tool_jev: self.tool_jev,
                 signals_jev: self.signals_jev,
+                signals_on: self.signals_on,
                 turn_review_reverted: self.turn_review_reverted,
             }
         }
@@ -2309,6 +2545,7 @@ mod tests {
     mod review_skip_on;
     mod tool_risk;
     mod turn_signals_jev;
+    mod turn_signals_on;
 
     // ---- 064 T019: the turn shadow ------------------------------------------
 

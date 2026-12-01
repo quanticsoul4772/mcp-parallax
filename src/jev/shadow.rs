@@ -13,7 +13,10 @@ pub use claim::{
     PreparedClaim, ABANDONED_ERROR,
 };
 pub use injection::{abandoned_row, screen_page, InjectionJev, Screening, CANCELLED_ERROR};
-pub use signals::{cooldown_suppressed, shadow_signals, SignalInputs, SignalsJev};
+pub use signals::{
+    cooldown_suppressed, pushback_state, shadow_signals, strip_number_and_date_claims,
+    unverified_state, SignalInputs, SignalState, SignalStateError, SignalsJev, StateFailure,
+};
 pub use tool::{
     destructive_probability, excluded_tool_row, label_tool, shadow_tool, tool_jev_in_flight,
     tool_questions, ToolIds, ToolJev, LABEL_BUSY, LABEL_IN_FLIGHT, LABEL_PROMPT_VERSION,

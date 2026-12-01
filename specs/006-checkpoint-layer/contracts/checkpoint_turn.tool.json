@@ -100,7 +100,7 @@
           "object",
           "null"
         ],
-        "description": "Harness hook mapping for holds: { hookEventName: \"PreToolUse\", permissionDecision: \"ask\", permissionDecisionReason } (FR-011 escalate-only). Never produced by preference enforcement (flag-only authority). Absent otherwise.",
+        "description": "Harness hook mapping: with a turn-signal note (072) { hookEventName: \"Stop\", additionalContext }, alone or beside a flag's decision/reason. Never produced by preference enforcement (flag-only authority). Absent otherwise.",
         "properties": {
           "hookEventName": {
             "type": "string"
@@ -110,12 +110,13 @@
           },
           "permissionDecisionReason": {
             "type": "string"
+          },
+          "additionalContext": {
+            "type": "string"
           }
         },
         "required": [
-          "hookEventName",
-          "permissionDecision",
-          "permissionDecisionReason"
+          "hookEventName"
         ],
         "additionalProperties": false
       }

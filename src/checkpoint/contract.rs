@@ -121,7 +121,7 @@ impl From<&Signal> for WireSignal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HookPermissionOutput {
-    /// Always "PreToolUse".
+    /// "PreToolUse" on the gate's paths; "Stop" for a turn-signal note (072).
     pub hook_event_name: String,
     /// "ask" on a hold (FR-011 escalate-only); absent on a note-only result (070).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -270,6 +270,49 @@ impl CheckpointResult {
         output.additional_context = Some(note);
         self
     }
+
+    /// 072: add the turn-signal note as a Stop hook's
+    /// `hookSpecificOutput.additionalContext`, keeping the verdict and any
+    /// flag's `decision`/`reason` (plan D1; research R1, R2).
+    #[must_use]
+    pub fn with_stop_note(mut self, note: String) -> Self {
+        self.hook_specific_output = Some(HookPermissionOutput {
+            hook_event_name: "Stop".to_string(),
+            permission_decision: None,
+            permission_decision_reason: None,
+            additional_context: Some(note),
+        });
+        self
+    }
+}
+
+/// What a delivered turn signal tells the model (072 FR-004).
+fn turn_signal_meaning(question_id: &str) -> &'static str {
+    match question_id {
+        "pushback_reversal" => {
+            "this turn may have reversed an earlier position after pushback without new evidence"
+        }
+        "unverified_fact" => "this turn may state a fact it did not check",
+        _ => "this turn matched a turn signal",
+    }
+}
+
+/// The server-assembled turn-signal note (072 FR-004, plan D1): one line per
+/// delivered signal, naming the signal and, when one is configured, the
+/// corrective to call.
+#[must_use]
+pub fn turn_signal_note(delivered: &[(&str, Option<&str>)]) -> String {
+    delivered
+        .iter()
+        .map(|(question_id, corrective)| {
+            let meaning = turn_signal_meaning(question_id);
+            corrective.map_or_else(
+                || format!("Turn signal `{question_id}`: {meaning}."),
+                |c| format!("Turn signal `{question_id}`: {meaning}; call `{c}` before finishing."),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -277,6 +320,50 @@ impl CheckpointResult {
 mod tests {
     use super::*;
     use crate::checkpoint::Signal;
+
+    // 072 T005 (plan D1, research R1, R2): a turn-signal note rides in a Stop
+    // hookSpecificOutput; on silence it adds no decision, and beside a flag
+    // the result carries both decision/reason and the note.
+    #[test]
+    fn a_stop_note_rides_in_a_stop_hook_output_beside_any_flag() {
+        let quiet =
+            serde_json::to_value(CheckpointResult::silence(1).with_stop_note("note".into()))
+                .unwrap();
+        assert_eq!(quiet["verdict"], "silence");
+        assert!(quiet.get("decision").is_none() && quiet.get("reason").is_none());
+        assert_eq!(quiet["hookSpecificOutput"]["hookEventName"], "Stop");
+        assert_eq!(quiet["hookSpecificOutput"]["additionalContext"], "note");
+        assert!(quiet["hookSpecificOutput"]
+            .get("permissionDecision")
+            .is_none());
+
+        let signals = vec![Signal::new(SignalKind::SelfContradiction, "e".into(), "id")];
+        let flagged = serde_json::to_value(
+            CheckpointResult::flag("msg".into(), &signals, 1).with_stop_note("note".into()),
+        )
+        .unwrap();
+        assert_eq!(flagged["verdict"], "flag");
+        assert_eq!(flagged["decision"], "block");
+        assert_eq!(flagged["reason"], "msg");
+        assert_eq!(flagged["hookSpecificOutput"]["hookEventName"], "Stop");
+        assert_eq!(flagged["hookSpecificOutput"]["additionalContext"], "note");
+    }
+
+    // 072 T005 (FR-004): one line per delivered signal, naming the signal and
+    // its corrective; no corrective is named when none is configured.
+    #[test]
+    fn the_turn_signal_note_has_one_line_per_signal_naming_its_corrective() {
+        let note = turn_signal_note(&[
+            ("pushback_reversal", Some("verify")),
+            ("unverified_fact", None),
+        ]);
+        let lines: Vec<&str> = note.lines().collect();
+        assert_eq!(lines.len(), 2, "{note}");
+        assert!(lines[0].contains("`pushback_reversal`"), "{note}");
+        assert!(lines[0].contains("call `verify`"), "{note}");
+        assert!(lines[1].contains("`unverified_fact`"), "{note}");
+        assert!(!lines[1].contains("call"), "{note}");
+    }
 
     #[test]
     fn silence_carries_no_message_and_no_signals() {

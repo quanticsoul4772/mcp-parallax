@@ -122,6 +122,34 @@ pub trait Storage: Send + Sync {
         since: DateTime<Utc>,
     ) -> Result<Vec<String>, AppError>;
 
+    /// The turn-signal kinds delivered to this session since `since` (072
+    /// plan D6): only `on` rows marked applied count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or a contract-violating row.
+    async fn turn_signal_delivered_kinds_since(
+        &self,
+        session_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<String>, AppError>;
+
+    /// Mark these Jev rows applied (072: a delivered turn signal).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] if an update fails.
+    async fn mark_jev_applied(&self, ids: &[String]) -> Result<(), AppError>;
+
+    /// Whether the session's newest turn record had a silent verdict and an
+    /// applied turn-signal row: the continuation after it came from a note,
+    /// not a review block (072 review finding 1).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure.
+    async fn last_turn_note_only(&self, session_id: &str) -> Result<bool, AppError>;
+
     /// Persist one drift-check revert (071 research R4).
     ///
     /// # Errors
@@ -153,6 +181,39 @@ pub trait Storage: Send + Sync {
         key: &crate::storage::jev_revert::JevKey,
         limit: u32,
     ) -> Result<Vec<crate::storage::jev::StoredSkipDecision>, AppError>;
+
+    /// Persist one turn-signal drift-check revert (072 plan D5).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] if the write fails.
+    async fn record_signal_revert(
+        &self,
+        revert: &crate::storage::jev_signal_revert::SignalRevert,
+    ) -> Result<(), AppError>;
+
+    /// The newest stored turn-signal revert for exactly `key`, if any (072
+    /// plan D5).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or a contract-violating row.
+    async fn signal_revert_for(
+        &self,
+        key: &crate::storage::jev_signal_revert::SignalKey,
+    ) -> Result<Option<crate::storage::jev_signal_revert::SignalRevert>, AppError>;
+
+    /// The owner's labels (`true` for correct) of the last `limit` delivered
+    /// turn-signal rows for `key`, newest first (072 plan D5).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or a contract-violating row.
+    async fn signal_drift_window(
+        &self,
+        key: &crate::storage::jev_signal_revert::SignalKey,
+        limit: u32,
+    ) -> Result<Vec<bool>, AppError>;
 
     /// Signal keys delivered (verdict ≠ silence, not suppressed) in this
     /// session since `since` — the FR-010 cooldown lookup.

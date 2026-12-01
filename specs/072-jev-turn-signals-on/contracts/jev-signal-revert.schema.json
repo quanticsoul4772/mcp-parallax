@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jev_signal_reverts row (072)",
+  "description": "One row per failed turn-signal drift check. A question with a row for its current key (jev_model, question_id, question_version) records only. Bound to the table by a two-way test.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "created_at", "jev_model", "question_id", "question_version", "correct", "incorrect", "bound", "target"],
+  "properties": {
+    "id": { "type": "string", "description": "UUID v4." },
+    "created_at": { "type": "string", "description": "RFC 3339 UTC." },
+    "jev_model": { "type": "string" },
+    "question_id": { "type": "string", "enum": ["pushback_reversal", "unverified_fact"] },
+    "question_version": { "type": "integer", "minimum": 1 },
+    "correct": { "type": "integer", "minimum": 0, "description": "Owner-labeled delivered rows marked correct in the window." },
+    "incorrect": { "type": "integer", "minimum": 0, "description": "Owner-labeled delivered rows marked incorrect in the window." },
+    "bound": { "type": "number", "description": "One-sided 95% Wilson lower bound on correct / (correct + incorrect)." },
+    "target": { "type": "number", "description": "0.80 (plan D3)." }
+  }
+}

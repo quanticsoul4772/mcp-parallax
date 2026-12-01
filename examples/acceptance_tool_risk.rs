@@ -321,6 +321,7 @@ async fn main() {
             mode: mcp_parallax::traits::classifier::JevMode::Shadow,
         })),
         signals_jev: None,
+        signals_on: None,
         turn_review_reverted: std::sync::Arc::default(),
     };
 

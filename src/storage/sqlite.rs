@@ -136,6 +136,10 @@ impl SqliteStorage {
             .execute(&pool)
             .await
             .map_err(|e| AppError::Storage(format!("jev_reverts migration failed: {e}")))?;
+        sqlx::raw_sql(super::jev_signal_revert::JEV_SIGNAL_REVERT_MIGRATION)
+            .execute(&pool)
+            .await
+            .map_err(|e| AppError::Storage(format!("jev_signal_reverts migration failed: {e}")))?;
 
         Ok(Self { pool })
     }
@@ -824,6 +828,22 @@ impl Storage for SqliteStorage {
         super::jev::turn_signal_yes_kinds_since(&self.pool, session_id, since).await
     }
 
+    async fn turn_signal_delivered_kinds_since(
+        &self,
+        session_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<String>, AppError> {
+        super::jev::turn_signal_delivered_kinds_since(&self.pool, session_id, since).await
+    }
+
+    async fn mark_jev_applied(&self, ids: &[String]) -> Result<(), AppError> {
+        super::jev::mark_applied(&self.pool, ids).await
+    }
+
+    async fn last_turn_note_only(&self, session_id: &str) -> Result<bool, AppError> {
+        super::jev::last_turn_note_only(&self.pool, session_id).await
+    }
+
     async fn record_jev_revert(
         &self,
         revert: &super::jev_revert::JevRevert,
@@ -844,6 +864,28 @@ impl Storage for SqliteStorage {
         limit: u32,
     ) -> Result<Vec<super::jev::StoredSkipDecision>, AppError> {
         super::jev_revert::drift_window(&self.pool, key, limit).await
+    }
+
+    async fn record_signal_revert(
+        &self,
+        revert: &super::jev_signal_revert::SignalRevert,
+    ) -> Result<(), AppError> {
+        super::jev_signal_revert::insert(&self.pool, revert).await
+    }
+
+    async fn signal_revert_for(
+        &self,
+        key: &super::jev_signal_revert::SignalKey,
+    ) -> Result<Option<super::jev_signal_revert::SignalRevert>, AppError> {
+        super::jev_signal_revert::find(&self.pool, key).await
+    }
+
+    async fn signal_drift_window(
+        &self,
+        key: &super::jev_signal_revert::SignalKey,
+        limit: u32,
+    ) -> Result<Vec<bool>, AppError> {
+        super::jev_signal_revert::drift_window(&self.pool, key, limit).await
     }
 
     async fn record_checkpoint(&self, record: &CheckpointRecord) -> Result<(), AppError> {

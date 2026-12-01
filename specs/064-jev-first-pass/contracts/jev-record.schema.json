@@ -58,7 +58,7 @@
     "latency_ms": { "type": ["integer", "null"], "minimum": 0 },
     "input_tokens": { "type": ["integer", "null"], "minimum": 0 },
     "cost_usd": { "type": ["number", "null"], "minimum": 0 },
-    "applied": { "const": false },
+    "applied": { "type": "boolean" },
     "eval_id": { "type": ["string", "null"] },
     "invocation_id": { "type": ["string", "null"] },
     "claim_key": { "type": ["string", "null"] },
@@ -100,6 +100,13 @@
           "properties": {
             "class": { "enum": ["spend_or_destructive", "state_changing", "read_only"] }
           }
+        },
+        {
+          "description": "Turn signals (072): the owner's mark.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["correct"],
+          "properties": { "correct": { "type": "boolean" } }
         }
       ]
     },

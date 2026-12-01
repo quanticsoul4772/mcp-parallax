@@ -109,9 +109,15 @@ data).
 
 **Added 068.** Exported when the row is written, off the Stop hook's response path, usually before the checkpoint record (with none when the call is cancelled), so it is its own trace root with no caller trace. Attributes: as `parallax.jev.tool_risk` (mode `shadow`, requests 0 or 1, failures, cost_usd when known and equal to the row's `cost_usd`, latency_ms when a request ran, critical_path_ms 0 by design, session_id). Never the state, the answer or the user text.
 
+**Amended 072.** With `PARALLAX_JEV_MODE_TURN_SIGNALS=on`, `parallax.jev.mode` is `on` and a boolean `parallax.jev.applied` says whether the signal was delivered (equal to the row's `applied`); the span is exported after delivery is decided, still as its own trace root, and a call cancelled before then, or whose checkpoint record fails, exports no span for its rows; `parallax.jev.applied` is true only when the row was marked applied. Never the note text.
+
 ### `parallax.jev.turn_review_revert` — one per stored drift revert (kind INTERNAL)
 
 **Added 071.** Exported when a failed turn-review drift check's revert is stored, after the turn's checkpoint record, so it is its own trace root with no caller trace. Attributes: `parallax.jev.site` (`turn_review`), `parallax.jev.drift.jev_model`, `parallax.jev.drift.review_model`, `parallax.jev.drift.question_version`, `parallax.jev.drift.caught`, `parallax.jev.drift.audited_misses`, `parallax.jev.drift.bound`, `parallax.jev.drift.target`.
+
+### `parallax.jev.signal_revert` — one per stored turn-signal drift revert (kind INTERNAL)
+
+**Added 072.** Exported at server startup for each stored turn-signal revert for the configured key (the labels command that stores reverts runs in another process). Attributes: `parallax.jev.site` (`turn_signals`), `parallax.jev.drift.jev_model`, `parallax.jev.drift.question_id`, `parallax.jev.drift.question_version`, `parallax.jev.drift.correct`, `parallax.jev.drift.incorrect`, `parallax.jev.drift.bound`, `parallax.jev.drift.target`.
 
 ## Metrics
 

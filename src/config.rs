@@ -246,15 +246,19 @@ impl JevSettings {
             })?;
             // 071: turn review accepts `on`; its threshold and order-check
             // entries are checked in `Config::from_env` (resolve_turn_review).
+            // 072: so does turn signals (resolve_turn_signals).
             if mode == JevMode::On
                 && !matches!(
                     site,
-                    JevSite::ResearchInjection | JevSite::ToolRisk | JevSite::TurnReview
+                    JevSite::ResearchInjection
+                        | JevSite::ToolRisk
+                        | JevSite::TurnReview
+                        | JevSite::TurnSignals
                 )
             {
                 return Err(ConfigError::Jev(format!(
-                    "`{name}` is `on`, but only RESEARCH_INJECTION, TOOL_RISK and TURN_REVIEW \
-                     accept `on`; use `off` or `shadow`"
+                    "`{name}` is `on`, but only RESEARCH_INJECTION, TOOL_RISK, TURN_REVIEW and \
+                     TURN_SIGNALS accept `on`; use `off` or `shadow`"
                 )));
             }
             if mode != JevMode::Off && settings.api_key.is_none() {
@@ -339,6 +343,46 @@ pub fn resolve_turn_review(
         Some(mode) => Ok(mode),
         None if !has_key => Ok(JevMode::Off),
         None if threshold && order => Ok(JevMode::On),
+        None => Ok(JevMode::Shadow),
+    }
+}
+
+/// The turn-signal site's final mode (072 FR-009, clarify 5).
+///
+/// `set` is the mode from `PARALLAX_JEV_MODE_TURN_SIGNALS` when that variable
+/// is present. A question counts as pinned when it has both a threshold entry
+/// and an order-check entry for the Jev model and its current version. An
+/// explicit `on` needs at least one pinned question; unset with the key, the
+/// site is `on` when one is pinned and `shadow` otherwise; without the key,
+/// `off`. Under `on`, an unpinned question is recorded only.
+///
+/// # Errors
+///
+/// [`ConfigError::Jev`] naming the variable and the Jev model when `on` is
+/// set and neither question is pinned.
+pub fn resolve_turn_signals(
+    set: Option<crate::traits::classifier::JevMode>,
+    has_key: bool,
+    jev_model: &str,
+    thresholds: &[crate::jev::policy::signals::SignalThreshold],
+    order_checks: &[crate::jev::policy::signals::SignalOrderCheck],
+) -> Result<crate::traits::classifier::JevMode, ConfigError> {
+    use crate::jev::policy::signals::threshold_for;
+    use crate::jev::questions::{pushback_reversal_question, unverified_fact_question};
+    use crate::traits::classifier::JevMode;
+    let pinned = [pushback_reversal_question(), unverified_fact_question()]
+        .iter()
+        .any(|q| threshold_for(thresholds, order_checks, jev_model, &q.id, q.version).is_some());
+    match set {
+        Some(JevMode::On) if pinned => Ok(JevMode::On),
+        Some(JevMode::On) => Err(ConfigError::Jev(format!(
+            "`PARALLAX_JEV_MODE_TURN_SIGNALS` is `on`, but neither turn-signal question has a \
+             threshold entry and a recorded order check for Jev model `{jev_model}`; use \
+             `shadow` or `off`"
+        ))),
+        Some(mode) => Ok(mode),
+        None if !has_key => Ok(JevMode::Off),
+        None if pinned => Ok(JevMode::On),
         None => Ok(JevMode::Shadow),
     }
 }
@@ -691,6 +735,20 @@ impl Config {
             routing.model_for(crate::routing::CallSite::CheckpointReview),
             crate::jev::policy::skip::TURN_REVIEW_THRESHOLDS,
             crate::jev::policy::skip::TURN_REVIEW_ORDER_CHECKED,
+        )?;
+        // 072: turn signals' final mode needs whether its variable was set.
+        let turn_signals_set = std::env::var_os(format!(
+            "{JEV_MODE_PREFIX}{}",
+            crate::traits::classifier::JevSite::TurnSignals.suffix()
+        ))
+        .is_some()
+        .then_some(jev.turn_signals);
+        jev.turn_signals = resolve_turn_signals(
+            turn_signals_set,
+            jev.api_key.is_some(),
+            &jev.model,
+            crate::jev::policy::signals::TURN_SIGNAL_THRESHOLDS,
+            crate::jev::policy::signals::TURN_SIGNAL_ORDER_CHECKED,
         )?;
 
         Ok(Self {
@@ -1497,9 +1555,9 @@ mod tests {
 
         // 068 T001 (FR-011, plan D6), defaults changed 2026-11-27 (no
         // feature is opt-in): with the key the turn-signal site is `shadow`
-        // by default and `off` turns it off; `on` is refused, it needs the
-        // key and rejects other values; PARALLAX_JEV_SEND_USER_TEXT is
-        // `true` | `false`, true unless set.
+        // by default and `off` turns it off; it needs the key and rejects
+        // other values; PARALLAX_JEV_SEND_USER_TEXT is `true` | `false`,
+        // true unless set. 072: `on` is checked by `resolve_turn_signals`.
         #[test]
         fn the_turn_signals_site_defaults_on_and_takes_off() {
             let default = JevSettings::resolve(vars(&[KEY])).unwrap();
@@ -1515,11 +1573,17 @@ mod tests {
             assert!(!s.send_user_text);
         }
 
+        // 072 T003: `on` with the key passes this step (its threshold and
+        // order-check entries are checked by `resolve_turn_signals`); `on`
+        // or `shadow` without the key, or an unknown value, is an error.
         #[test]
         fn turn_signals_on_without_key_or_unknown_value_is_an_error_naming_it() {
+            let on = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_TURN_SIGNALS", "on")]))
+                .unwrap();
+            assert_eq!(on.turn_signals, JevMode::On);
             for (vars_set, name) in [
                 (
-                    vec![KEY, ("PARALLAX_JEV_MODE_TURN_SIGNALS", "on")],
+                    vec![("PARALLAX_JEV_MODE_TURN_SIGNALS", "on")],
                     "PARALLAX_JEV_MODE_TURN_SIGNALS",
                 ),
                 (
@@ -1736,6 +1800,115 @@ mod tests {
                             resolve_turn_review(Some(set), true, JEV, REVIEW, &thresholds, &orders);
                         assert_eq!(mode.unwrap(), set);
                     }
+                }
+            }
+        }
+
+        mod turn_signals_entries {
+            use crate::config::resolve_turn_signals;
+            use crate::jev::policy::signals::{SignalOrderCheck, SignalThreshold};
+            use crate::traits::classifier::JevMode;
+
+            const JEV: &str = "jev-1.14.0";
+
+            fn threshold(question_id: &'static str) -> SignalThreshold {
+                SignalThreshold {
+                    jev_model: JEV,
+                    question_id,
+                    question_version: 1,
+                    threshold: 0.85,
+                }
+            }
+
+            fn order(question_id: &'static str) -> SignalOrderCheck {
+                SignalOrderCheck {
+                    jev_model: JEV,
+                    question_id,
+                    question_version: 1,
+                }
+            }
+
+            // 072 T003 (FR-009, clarify 5): explicit `on` with one question
+            // pinned (threshold and order check) is `on`.
+            #[test]
+            fn an_explicit_turn_signals_on_with_one_question_pinned_is_on() {
+                let mode = resolve_turn_signals(
+                    Some(JevMode::On),
+                    true,
+                    JEV,
+                    &[threshold("unverified_fact")],
+                    &[order("unverified_fact")],
+                );
+                assert_eq!(mode.unwrap(), JevMode::On);
+            }
+
+            // 072 T003 (FR-009): explicit `on` with neither question pinned is
+            // a startup error naming the variable and the Jev model, on one
+            // line; a threshold without its order check does not count.
+            #[test]
+            fn an_explicit_turn_signals_on_with_neither_question_pinned_names_it() {
+                for (thresholds, orders) in [
+                    (vec![], vec![]),
+                    (vec![threshold("unverified_fact")], vec![]),
+                    (
+                        vec![threshold("unverified_fact")],
+                        vec![order("pushback_reversal")],
+                    ),
+                ] {
+                    let err =
+                        resolve_turn_signals(Some(JevMode::On), true, JEV, &thresholds, &orders)
+                            .unwrap_err()
+                            .to_string();
+                    for needed in ["PARALLAX_JEV_MODE_TURN_SIGNALS", JEV] {
+                        assert!(err.contains(needed), "{needed}: {err}");
+                    }
+                    assert!(!err.contains('\n'), "{err:?}");
+                }
+            }
+
+            // 072 T003 (FR-009): unset with the key is `on` when at least one
+            // question is pinned for the model, `shadow` otherwise; without
+            // the key, `off`.
+            #[test]
+            fn unset_is_on_with_a_pinned_question_shadow_without_and_off_without_the_key() {
+                let pinned = resolve_turn_signals(
+                    None,
+                    true,
+                    JEV,
+                    &[threshold("pushback_reversal")],
+                    &[order("pushback_reversal")],
+                );
+                assert_eq!(pinned.unwrap(), JevMode::On);
+                let other_model = resolve_turn_signals(
+                    None,
+                    true,
+                    "jev-1.15.0",
+                    &[threshold("pushback_reversal")],
+                    &[order("pushback_reversal")],
+                );
+                assert_eq!(other_model.unwrap(), JevMode::Shadow);
+                assert_eq!(
+                    resolve_turn_signals(None, true, JEV, &[], &[]).unwrap(),
+                    JevMode::Shadow
+                );
+                assert_eq!(
+                    resolve_turn_signals(
+                        None,
+                        false,
+                        JEV,
+                        &[threshold("pushback_reversal")],
+                        &[order("pushback_reversal")]
+                    )
+                    .unwrap(),
+                    JevMode::Off
+                );
+            }
+
+            #[test]
+            fn an_explicit_turn_signals_shadow_or_off_is_kept() {
+                for set in [JevMode::Shadow, JevMode::Off] {
+                    let mode = resolve_turn_signals(Some(set), true, JEV, &[], &[]);
+                    assert_eq!(mode.unwrap(), set);
                 }
             }
         }

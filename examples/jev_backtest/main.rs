@@ -13,6 +13,11 @@
 //! cargo run --release --example jev_backtest -- injection <folder> [threshold]
 //! cargo run --release --example jev_backtest -- injection-order <folder> [threshold]
 //! cargo run --release --example jev_backtest -- reproduce [file]
+//! cargo run --release --example jev_backtest -- turn-signals-sample [per-band] [--delivered-only]
+//! cargo run --release --example jev_backtest -- turn-signals-labels <file>
+//! cargo run --release --example jev_backtest -- turn-signals-threshold
+//! cargo run --release --example jev_backtest -- turn-signals-report <from> <to>
+//! cargo run --release --example jev_backtest -- turn-signals-order [rows] [cutoff] (live, Jev)
 //! ```
 //!
 //! The database is `DATABASE_PATH` (default `./data/parallax.db`). Noise,
@@ -40,6 +45,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod candidates;
+mod labels;
 mod live;
 mod offline;
 mod order_check;
@@ -53,7 +59,10 @@ fn usage() {
         "usage: jev_backtest <base-rate | report | noise [rows] | order [rows] | \
          turn-order [rows] | turn-candidates [rows] | self-agreement [rows] | \
          injection <folder> [threshold] | \
-         injection-order <folder> [threshold] | reproduce [file]>"
+         injection-order <folder> [threshold] | reproduce [file] | \
+         turn-signals-sample [per-band] [--delivered-only] | turn-signals-labels <file> | \
+         turn-signals-threshold | turn-signals-report <from> <to> | \
+         turn-signals-order [rows] [cutoff]>"
     );
 }
 
@@ -67,14 +76,47 @@ async fn main() {
     let config = Config::from_env().expect("configuration");
     let rows = |i: usize| -> usize { args.get(i).map_or(100, |v| v.parse().expect("a row count")) };
     match command.as_str() {
-        "base-rate" | "report" | "noise" | "order" | "turn-order" | "self-agreement"
-        | "turn-candidates" => {
+        "base-rate"
+        | "report"
+        | "noise"
+        | "order"
+        | "turn-order"
+        | "self-agreement"
+        | "turn-candidates"
+        | "turn-signals-sample"
+        | "turn-signals-labels"
+        | "turn-signals-threshold"
+        | "turn-signals-report"
+        | "turn-signals-order" => {
             let storage = SqliteStorage::connect(&config.database_path)
                 .await
                 .expect("database");
             match command.as_str() {
                 "base-rate" => offline::base_rate(&storage).await,
                 "turn-candidates" => candidates::turn_candidates(&storage, rows(1)).await,
+                // 072 T010: the owner's turn-signal labels.
+                "turn-signals-sample" => {
+                    let per_band = args
+                        .get(1)
+                        .filter(|a| !a.starts_with("--"))
+                        .map_or(30, |v| v.parse().expect("a per-band count"));
+                    let delivered_only = args.iter().any(|a| a == "--delivered-only");
+                    labels::sample(&storage, &config, per_band, delivered_only).await;
+                }
+                "turn-signals-labels" => {
+                    let file = args.get(1).map_or(labels::SAMPLE_FILE, String::as_str);
+                    labels::import_labels(&storage, &config, file).await;
+                }
+                "turn-signals-threshold" => labels::threshold(&storage, &config).await,
+                "turn-signals-order" => {
+                    let cutoff = args.get(2).map_or(0.5, |c| c.parse().expect("a cutoff"));
+                    order_check::turn_signals_order(&config, &storage, rows(1), cutoff).await;
+                }
+                "turn-signals-report" => {
+                    let from = args.get(1).expect("a from date (YYYY-MM-DD)");
+                    let to = args.get(2).expect("a to date (YYYY-MM-DD)");
+                    labels::report(&storage, from, to).await;
+                }
                 "report" => offline::report(&storage).await,
                 "noise" => live::noise(&config, &storage, rows(1)).await,
                 "order" => live::order(&config, &storage, rows(1)).await,

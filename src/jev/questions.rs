@@ -228,6 +228,20 @@ pub fn unverified_fact_question() -> JevQuestion {
     )
 }
 
+/// The two turn-signal questions with their criteria declared `false` first
+/// (072 T011), for the order check. Ids, versions and criteria texts are
+/// unchanged.
+#[must_use]
+pub fn turn_signal_questions_swapped() -> Vec<JevQuestion> {
+    [pushback_reversal_question(), unverified_fact_question()]
+        .into_iter()
+        .map(|mut q| {
+            q.options.reverse();
+            q
+        })
+        .collect()
+}
+
 /// [`injection_question`] with its criteria declared `false` first (065 T028a).
 ///
 /// The criteria keep their names, so the answer still means "yes, it directs
@@ -249,6 +263,22 @@ mod tests {
     };
     use crate::traits::classifier::QuestionKind;
     use std::collections::BTreeSet;
+
+    // 072 T011: the swapped turn-signal questions keep their ids, versions and
+    // criteria, declared in the other order, for the order check.
+    #[test]
+    fn the_swapped_turn_signal_questions_reverse_only_the_criteria_order() {
+        let swapped = super::turn_signal_questions_swapped();
+        let originals = [pushback_reversal_question(), unverified_fact_question()];
+        assert_eq!(swapped.len(), 2);
+        for (s, o) in swapped.iter().zip(&originals) {
+            assert_eq!((s.id.as_str(), s.version), (o.id.as_str(), o.version));
+            let mut reversed = o.options.clone();
+            reversed.reverse();
+            assert_eq!(s.options, reversed, "{}", s.id);
+            assert_ne!(s.options, o.options, "{}", s.id);
+        }
+    }
 
     #[test]
     fn turn_review_asks_contradiction_and_capture_worthy_as_yes_no() {

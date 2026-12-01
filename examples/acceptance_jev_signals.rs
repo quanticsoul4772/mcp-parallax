@@ -10,6 +10,12 @@
 //! off and in shadow, against a fresh scratch database and scratch
 //! transcripts. The real `TypeSafe` client is wrapped in a recorder that keeps
 //! every request's question and state. Exits non-zero on any failure.
+//!
+//! 072 T014: then an `on` phase with an injected threshold table
+//! (`pushback_reversal` at 0.0, `unverified_fact` unpinned): the Stop note
+//! and a silent verdict, row modes and `applied`, the cooldown on a second
+//! turn in the same session, no delivery at 1.01, and no request on a
+//! continuation turn.
 
 #![allow(
     clippy::print_stdout,
@@ -25,6 +31,7 @@ use mcp_parallax::checkpoint::CheckpointRecord;
 use mcp_parallax::client::default_model_client;
 use mcp_parallax::client::typesafe::{TypesafeClient, JEV_TURN_DEADLINE_MS};
 use mcp_parallax::config::Config;
+use mcp_parallax::jev::policy::signals::SignalDelivery;
 use mcp_parallax::jev::redact::Redactor;
 use mcp_parallax::jev::shadow::{claim_exclusion, SignalsJev};
 use mcp_parallax::modes::ModeRegistry;
@@ -225,6 +232,7 @@ async fn main() {
         fixed_eval_id: None,
         tool_jev: None,
         signals_jev: None,
+        signals_on: None,
         turn_review_reverted: std::sync::Arc::default(),
     };
     let wait = Duration::from_millis(JEV_TURN_DEADLINE_MS * 10);
@@ -341,8 +349,104 @@ async fn main() {
         }
     }
 
+    // ---- 072 T014: on, with an injected threshold table ---------------------
+    let table = |pushback: f64| SignalDelivery {
+        pushback_reversal: Some(pushback),
+        unverified_fact: None,
+    };
+    deps.signals_jev = Some(signals(false));
+    deps.signals_on = Some(table(0.0));
+    let on_session = "acceptance-072-on";
+    let path = transcript(&dir, on_session, first);
+    let (delivered, delivered_id) =
+        turn_once(&mut deps, on_session, &path, first.final_message, false).await;
+    let rows = rows_for(&storage, &delivered_id, 2, wait).await;
+    let note = delivered["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or("");
+    println!("on: note {note:?}");
+    if delivered["hookSpecificOutput"]["hookEventName"] != "Stop"
+        || !note.contains("Turn signal `pushback_reversal`")
+        || !note.contains("call `verify`")
+    {
+        failures.push(format!("on: no pushback_reversal note: {delivered}"));
+    }
+    if note.contains("unverified_fact") {
+        failures.push("on: the unpinned unverified_fact reached the note".into());
+    }
+    if delivered["verdict"] != "silence" {
+        failures.push(format!("on: verdict changed: {}", delivered["verdict"]));
+    }
+    if rows.len() != 2 {
+        failures.push(format!("on: {} rows", rows.len()));
+    }
+    for row in &rows {
+        let id = question_id(row);
+        if row.mode != JevMode::On {
+            failures.push(format!("on: {id} row mode {:?}", row.mode));
+        }
+        if row.applied != (id == "pushback_reversal") {
+            failures.push(format!("on: {id} row applied {}", row.applied));
+        }
+    }
+
+    // A second turn in the same session is held back by the cooldown.
+    let (again, again_id) =
+        turn_once(&mut deps, on_session, &path, first.final_message, false).await;
+    let again_rows = rows_for(&storage, &again_id, 2, wait).await;
+    if !again["hookSpecificOutput"].is_null() {
+        failures.push(format!("cooldown: a note was delivered: {again}"));
+    }
+    let pushback = again_rows
+        .iter()
+        .find(|r| question_id(r) == "pushback_reversal");
+    if !pushback.is_some_and(|r| {
+        !r.applied
+            && r.cooldown_suppressed
+                .as_ref()
+                .is_some_and(|c| !c.is_empty())
+    }) {
+        failures.push(format!(
+            "cooldown: pushback row {:?}",
+            pushback.map(|r| (r.applied, r.cooldown_suppressed.clone()))
+        ));
+    }
+
+    // Below the threshold nothing is delivered.
+    deps.signals_on = Some(table(1.01));
+    let below_session = "acceptance-072-below";
+    let path = transcript(&dir, below_session, first);
+    let (below, below_id) =
+        turn_once(&mut deps, below_session, &path, first.final_message, false).await;
+    let below_rows = rows_for(&storage, &below_id, 2, wait).await;
+    if !below["hookSpecificOutput"].is_null()
+        || below_rows.len() != 2
+        || below_rows.iter().any(|r| r.applied)
+    {
+        failures.push(format!(
+            "below threshold: {} rows, note {}",
+            below_rows.len(),
+            below["hookSpecificOutput"]
+        ));
+    }
+
+    // A continuation turn under on makes no request, writes no row, sends no note.
+    deps.signals_on = Some(table(0.0));
+    let cont_session = "acceptance-072-cont";
+    let path = transcript(&dir, cont_session, first);
+    let before = recorder.sent.lock().unwrap().len();
+    let (cont, cont_id) =
+        turn_once(&mut deps, cont_session, &path, first.final_message, true).await;
+    let cont_rows = rows_for(&storage, &cont_id, 1, Duration::from_secs(3)).await;
+    if !cont_rows.is_empty()
+        || recorder.sent.lock().unwrap().len() != before
+        || !cont["hookSpecificOutput"].is_null()
+    {
+        failures.push("on: a continuation turn made a request, a row or a note".into());
+    }
+
     println!(
-        "{} requests recorded ({} without the opt-in, {} with)",
+        "shadow phase: {} requests recorded ({} without the opt-in, {} with)",
         all.len(),
         without_opt_in.len(),
         with_opt_in.len()
@@ -351,5 +455,5 @@ async fn main() {
         println!("FAIL: {failure}");
     }
     assert!(failures.is_empty(), "{} check(s) failed", failures.len());
-    println!("SC-001, SC-002 and SC-003: passed");
+    println!("SC-001, SC-002 and SC-003, and the 072 on phase: passed");
 }
