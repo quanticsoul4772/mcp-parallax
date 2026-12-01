@@ -31,8 +31,8 @@ Every code task is test first: the test is written, run and seen to fail before 
 
 ## Phase 5: Finish
 
-- [ ] T014 Live example: `examples/acceptance_jev_signals.rs` gains an `on` run with an injected threshold table, asserting delivery, `applied`, the note, and no delivery below threshold; exits non-zero on failure
-- [ ] T015 Full gate: `cargo fmt --all -- --check && cargo clippy -j 2 --all-features --all-targets -- -D warnings && cargo test -j 2 --all-features --tests`
+- [x] T014 Live example: `examples/acceptance_jev_signals.rs` gains an `on` run with an injected threshold table, asserting delivery, `applied`, the note, and no delivery below threshold; exits non-zero on failure
+- [x] T015 Full gate: `cargo fmt --all -- --check && cargo clippy -j 2 --all-features --all-targets -- -D warnings && cargo test -j 2 --all-features --tests`
 - [ ] T016 Independent review (fresh subagent, brief shown first); each finding asked
 - [ ] T017 Commit, count-only check, push, PR (text shown first)
 - [ ] T018 After merge and rebuild: the owner labels a sample (`turn-signals-sample`, then `turn-signals-labels`), then `turn-signals-threshold` (quickstart steps 1)
