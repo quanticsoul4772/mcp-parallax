@@ -13,6 +13,17 @@ arc.
 
 ### Added
 
+* **Turn signals `on`** (072) — `PARALLAX_JEV_MODE_TURN_SIGNALS` accepts `on`: at a turn end, an answer at or above
+  its question's pinned threshold, not suppressed by the 30-minute cooldown (delivered signals only), reaches the
+  model as a Stop hook `additionalContext` note naming the signal and its corrective (`verify`; `grounded_verify`,
+  else `research`). The turn end waits up to 1000 ms. Thresholds are pinned only from the owner's labels:
+  `jev_backtest turn-signals-sample`, `turn-signals-labels`, `turn-signals-threshold` (lowest cutoff with at least 30
+  labeled rows and a one-sided 95% Wilson lower bound of at least 0.80) and `turn-signals-order`; none is pinned yet,
+  so the unset default stays `shadow`. A drift check on labeled delivered flags stores a per-question revert
+  (`jev_signal_reverts`) that holds until that question's key changes; `turn-signals-report` gives the delivered and
+  suppressed shares. Spans: `parallax.jev.applied` on `parallax.jev.turn_signals` under `on`, and
+  `parallax.jev.signal_revert`.
+
 * **`jev_backtest turn-candidates`** (071) — rebuilds stored turn-review turns from their transcripts and reports how
   often a transcript candidate, a memory candidate or truncation blocks the turn-review skip, and the share that
   would skip or go to audit. Read-only; no Jev or model calls.

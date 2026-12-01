@@ -325,14 +325,17 @@ JEV (TypeSafe; with TYPESAFE_API_KEY set every site is on by default; shadow rec
                                   by default; never logged
     PARALLAX_JEV_MODE_<SITE>      off | shadow | on; unset is shadow with the key
                                   (on for RESEARCH_INJECTION with a pinned
-                                  threshold, for TOOL_RISK, and for TURN_REVIEW
-                                  with pinned entries), off without.
+                                  threshold, for TOOL_RISK, for TURN_REVIEW
+                                  with pinned entries, and for TURN_SIGNALS
+                                  once a question is pinned), off without.
                                   shadow asks Jev beside the big model and
                                   records its answer; nothing changes. on warns
                                   on kept research pages (RESEARCH_INJECTION,
                                   pinned threshold), notes destructive tool
-                                  calls (TOOL_RISK) or skips quiet end-of-turn
-                                  reviews (TURN_REVIEW). Needs TYPESAFE_API_KEY
+                                  calls (TOOL_RISK), skips quiet end-of-turn
+                                  reviews (TURN_REVIEW) or notes turn signals
+                                  at the turn end (TURN_SIGNALS).
+                                  Needs TYPESAFE_API_KEY
     SITES:  TURN_REVIEW RESEARCH_CLAIMS RESEARCH_INJECTION TOOL_RISK TURN_SIGNALS
     PARALLAX_JEV_MODEL            Pinned Jev model; jev-1.14.0 unless set
     PARALLAX_JEV_SEND_USER_TEXT   true | false, true unless set; true sends that
@@ -616,7 +619,10 @@ mod tests {
             );
             let default = if matches!(
                 site,
-                JevSite::ResearchInjection | JevSite::ToolRisk | JevSite::TurnReview
+                JevSite::ResearchInjection
+                    | JevSite::ToolRisk
+                    | JevSite::TurnReview
+                    | JevSite::TurnSignals
             ) {
                 "unset is `on` when"
             } else {
