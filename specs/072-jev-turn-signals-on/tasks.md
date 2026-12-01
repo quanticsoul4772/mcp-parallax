@@ -27,7 +27,7 @@ Every code task is test first: the test is written, run and seen to fail before 
 ## Phase 4: Docs and corpus
 
 - [x] T012 Contracts and docs: the `specs/006` `checkpoint_turn` contract (Stop note), the record contract note on `applied` and `label_json` for turn signals, the `specs/007` telemetry contract, `--help` text and its test in `src/main.rs`, the README Jev row for this site (now "unset is `on` when …"; this changes the README Jev-row test in `src/main.rs`, which lists the sites whose rows say "unset is `on` when", to include turn signals), CLAUDE.md runtime paragraph, CHANGELOG `[Unreleased]` (FR-011)
-- [ ] T013 Design corpus: `docs/design/WATCHDOG_LAYER.md` dated amendment (turn signals deliver a Stop feedback note), the Jev roadmap §6.2 and §7 notes for U1 (owner's plan file, exact text shown first) (Constitution I)
+- [x] T013 Design corpus: `docs/design/WATCHDOG_LAYER.md` dated amendment (turn signals deliver a Stop feedback note), the Jev roadmap §6.2 and §7 notes for U1 (owner's plan file, exact text shown first) (Constitution I)
 
 ## Phase 5: Finish
 
