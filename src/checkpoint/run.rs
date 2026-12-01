@@ -572,6 +572,25 @@ async fn deliver_turn_signals(
         let Some(threshold) = delivery.threshold(id) else {
             continue;
         };
+        // 072 T008 (plan D5): a stored drift revert for this question's key
+        // keeps it recorded only; a failed lookup delivers nothing (fail-open).
+        let key = crate::storage::jev_signal_revert::SignalKey {
+            jev_model: jev.model.clone(),
+            question_id: id.to_string(),
+            question_version: entry
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or_default(),
+        };
+        match deps.storage.signal_revert_for(&key).await {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(error) => {
+                tracing::warn!(%error, question = id, "turn-signal revert lookup failed; the signal is not delivered");
+                continue;
+            }
+        }
         let answered = row.outcome == JevOutcome::Call(crate::error::Outcome::Success)
             && row.model_answered.as_deref() == Some(jev.model.as_str());
         let yes = entry

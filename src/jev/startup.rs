@@ -157,6 +157,50 @@ pub async fn stored_turn_review_revert(
     Ok(storage.jev_revert_for(&key).await?.is_some())
 }
 
+/// The turn-signal questions with a stored drift revert for the configured
+/// key (072 plan D5), for the startup log; empty unless turn signals are
+/// `on`. Delivery itself checks each turn.
+///
+/// # Errors
+///
+/// [`crate::error::AppError::Storage`] when a lookup fails.
+pub async fn stored_signal_reverts(
+    storage: &dyn crate::traits::storage::Storage,
+    config: &crate::config::Config,
+) -> Result<Vec<String>, crate::error::AppError> {
+    use crate::jev::questions::{pushback_reversal_question, unverified_fact_question};
+    if config.jev.turn_signals != JevMode::On {
+        return Ok(vec![]);
+    }
+    let mut reverted = Vec::new();
+    for question in [pushback_reversal_question(), unverified_fact_question()] {
+        let key = crate::storage::jev_signal_revert::SignalKey {
+            jev_model: config.jev.model.clone(),
+            question_id: question.id.clone(),
+            question_version: question.version,
+        };
+        if storage.signal_revert_for(&key).await?.is_some() {
+            reverted.push(question.id);
+        }
+    }
+    Ok(reverted)
+}
+
+/// One startup line per turn-signal question with a stored drift revert
+/// (072 plan D5).
+#[must_use]
+pub fn signal_revert_lines(jev_model: &str, reverted: &[String]) -> Vec<String> {
+    reverted
+        .iter()
+        .map(|question| {
+            format!(
+                "Jev turn_signals: a stored drift revert for {question} with {jev_model} keeps \
+                 it recording only until its key changes"
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -175,6 +219,68 @@ mod tests {
             turn_signals: JevMode::Off,
             send_user_text: false,
         }
+    }
+
+    // 072 T008 (plan D5): with turn signals `on`, the questions with a stored
+    // revert for exactly the configured key are listed; off or shadow lists
+    // none.
+    #[tokio::test]
+    async fn stored_signal_reverts_lists_the_reverted_questions_for_the_configured_key() {
+        use crate::storage::jev_signal_revert::{SignalKey, SignalRevert};
+        use crate::storage::SqliteStorage;
+        use crate::traits::storage::Storage;
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        let mut config = crate::config::test_config();
+        config.jev = settings(Some("k"), JevMode::Off, JevMode::Off);
+        config.jev.turn_signals = JevMode::On;
+        let revert = |id: &str, model: &str, question: &str| SignalRevert {
+            id: id.into(),
+            created_at: chrono::Utc::now(),
+            key: SignalKey {
+                jev_model: model.into(),
+                question_id: question.into(),
+                question_version: 1,
+            },
+            correct: 40,
+            incorrect: 20,
+            bound: 0.55,
+            target: 0.8,
+        };
+        storage
+            .record_signal_revert(&revert("other-model", "jev-9.9.9", "pushback_reversal"))
+            .await
+            .unwrap();
+        assert!(super::stored_signal_reverts(&storage, &config)
+            .await
+            .unwrap()
+            .is_empty());
+        storage
+            .record_signal_revert(&revert("mine", DEFAULT_JEV_MODEL, "unverified_fact"))
+            .await
+            .unwrap();
+        assert_eq!(
+            super::stored_signal_reverts(&storage, &config)
+                .await
+                .unwrap(),
+            ["unverified_fact"]
+        );
+        config.jev.turn_signals = JevMode::Shadow;
+        assert!(super::stored_signal_reverts(&storage, &config)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    // 072 T008: one startup line per reverted question, naming it and the
+    // Jev model.
+    #[test]
+    fn each_reverted_question_gets_a_startup_line() {
+        let lines = super::signal_revert_lines(DEFAULT_JEV_MODEL, &["unverified_fact".to_string()]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("unverified_fact"), "{}", lines[0]);
+        assert!(lines[0].contains(DEFAULT_JEV_MODEL), "{}", lines[0]);
+        assert!(lines[0].contains("recording only"), "{}", lines[0]);
+        assert!(super::signal_revert_lines(DEFAULT_JEV_MODEL, &[]).is_empty());
     }
 
     // 071 T008 (clarify 5): a stored revert for exactly the configured key

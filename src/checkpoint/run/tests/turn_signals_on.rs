@@ -92,9 +92,32 @@ type Rows = Arc<Mutex<Vec<JevRecord>>>;
 
 /// A builder that reads `reversal_window`, records every Jev row (marking
 /// rows applied as the storage does), and reports `earlier` as this session's
-/// earlier delivered kinds.
+/// earlier delivered kinds; no question has a stored revert.
 fn capturing(rows: &Rows, earlier: &'static [&'static str]) -> DepsBuilder {
+    capturing_with_reverts(rows, earlier, &[])
+}
+
+/// As [`capturing`], with a stored drift revert for each question in
+/// `reverted` (072 T008).
+fn capturing_with_reverts(
+    rows: &Rows,
+    earlier: &'static [&'static str],
+    reverted: &'static [&'static str],
+) -> DepsBuilder {
     let mut b = DepsBuilder::new();
+    b.storage.expect_signal_revert_for().returning(move |key| {
+        Ok(reverted.contains(&key.question_id.as_str()).then(|| {
+            crate::storage::jev_signal_revert::SignalRevert {
+                id: "revert-1".into(),
+                created_at: fixed_now(),
+                key: key.clone(),
+                correct: 40,
+                incorrect: 20,
+                bound: 0.55,
+                target: 0.8,
+            }
+        }))
+    });
     b.reader
         .expect_read()
         .returning(|_, _| Ok((reversal_window(), vec![])));
@@ -381,4 +404,26 @@ async fn a_contradiction_and_a_signal_in_one_turn_carry_both_channels() {
     assert!(result.reason.is_some());
     let note = note(&result).expect("a Stop note beside the block");
     assert!(note.contains("pushback_reversal"), "{note}");
+}
+
+// 072 T008 (FR-008, plan D5): a question with a stored drift revert for its
+// key is recorded only; the other question still delivers.
+#[tokio::test]
+async fn a_reverted_question_is_recorded_only() {
+    let rows = Rows::default();
+    let mut b = capturing_with_reverts(&rows, &[], &["unverified_fact"]);
+    b.signals_jev = Some(signals_jev(
+        Arc::new(AnswersAt(PINNED, 0.9)),
+        StdDuration::from_millis(JEV_TURN_DEADLINE_MS),
+    ));
+    b.signals_on = Some(both_pinned(0.85));
+    let (result, _, _) = run_turn(&b.build(), &turn_params(FINAL, false), None)
+        .await
+        .unwrap();
+    let rows = rows_after(&rows, 2).await;
+    let note = note(&result).expect("a Stop note");
+    assert!(note.contains("pushback_reversal"), "{note}");
+    assert!(!note.contains("unverified_fact"), "{note}");
+    assert!(!row(&rows, "unverified_fact").applied);
+    assert!(row(&rows, "pushback_reversal").applied);
 }

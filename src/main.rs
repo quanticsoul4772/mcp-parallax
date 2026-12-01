@@ -93,6 +93,7 @@ async fn main() {
     // factory hands back the right adapter and the server never knows which.
     let client = default_model_client(&config);
     let turn_review_reverted = turn_review_revert_at_startup(storage.as_ref(), &config).await;
+    log_signal_reverts_at_startup(storage.as_ref(), &config).await;
     let server = match Parallax::new(
         client,
         storage,
@@ -164,6 +165,24 @@ async fn turn_review_revert_at_startup(
             }
         };
     reverted
+}
+
+/// 072 T008 (plan D5): name any stored turn-signal drift revert. Delivery
+/// checks each turn, so a failed lookup here only skips the line.
+async fn log_signal_reverts_at_startup(
+    storage: &dyn mcp_parallax::traits::storage::Storage,
+    config: &Config,
+) {
+    match mcp_parallax::jev::startup::stored_signal_reverts(storage, config).await {
+        Ok(reverted) => {
+            for line in
+                mcp_parallax::jev::startup::signal_revert_lines(&config.jev.model, &reverted)
+            {
+                tracing::info!("{line}");
+            }
+        }
+        Err(e) => tracing::warn!("turn-signal revert lookup failed at startup: {e}"),
+    }
 }
 
 /// On `claude_cli`, the CLI must run before the server starts, so a wrong
