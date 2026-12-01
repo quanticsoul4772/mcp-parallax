@@ -33,4 +33,4 @@ One row per failed drift check: `id`, `created_at`, `jev_model`, `question_id`, 
 
 ## Sample file (`data/turn-signals-sample.jsonl`, gitignored)
 
-One JSON object per line: `row_id`, `question`, `answer`, `band`, `final_message` (rebuilt, redacted), `statement_pairs` (rebuilt, redacted), `correct` (null until the owner marks it `true` or `false`).
+One JSON object per line: `row_id`, `question`, `answer`, `band`, `final_message` (rebuilt, redacted), `statement_pairs` (rebuilt, redacted), `user_prompt` (that turn's user prompt, rebuilt, redacted; empty when none), `correct` (null until the owner marks it `true` or `false`).
