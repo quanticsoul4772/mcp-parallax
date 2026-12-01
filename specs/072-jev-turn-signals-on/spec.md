@@ -111,3 +111,7 @@ After merge and rebuild, the owner's setup runs the site at the mode the owner c
 - The live yes rates in the Input (868 turn ends, 6 sessions, 2026-11-27 to 2026-11-30) are the only data; no answer has been checked by hand, so the share of correct flags is unknown.
 - The turn-review hop (071) and the tool-risk note (070) are unchanged.
 - Research claims stay shadow-only; that is a separate feature.
+
+## Outcome (2026-12-01)
+
+Thresholds were measured on 202 rows (82 `pushback_reversal`, 120 `unverified_fact`; `jev-1.14.0`, question version 1). On `claude-sonnet-5-5` labels (stored), neither question pins: `pushback_reversal` best cutoff 0.60, 33 rows, lower bound 0.191; `unverified_fact` best cutoff 0.80, 48 rows, lower bound 0.636. On `claude-opus-4-8` labels (compared, not stored): `pushback_reversal` 0.60, 33 rows, 0.651; `unverified_fact` 0.85, 38 rows, 0.635. The two labelers agree on 73% and 85% of rows. The target is a lower bound of 0.80, so turn signals stay `shadow` (recording only). The owner accepted this result on 2026-12-01.

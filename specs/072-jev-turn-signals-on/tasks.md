@@ -35,10 +35,10 @@ Every code task is test first: the test is written, run and seen to fail before 
 - [x] T015 Full gate: `cargo fmt --all -- --check && cargo clippy -j 2 --all-features --all-targets -- -D warnings && cargo test -j 2 --all-features --tests`
 - [x] T016 Independent review (fresh subagent, brief shown first); each finding asked
 - [ ] T017 Commit, count-only check, push, PR (text shown first)
-- [ ] T018 After merge and rebuild: the review model labels a sample (`turn-signals-autolabel`), then `turn-signals-threshold` (quickstart steps 1)
-- [ ] T019 Pin PR, per question that qualifies: `turn-signals-order` flip rates at the printed cutoff (5% or less, else stop and ask), then the threshold and order-check entries (quickstart step 2)
-- [ ] T020 Owner setup, after a pin is merged and rebuilt: exact keys shown first (FR-012); until then the unset default stays `shadow` and nothing changes; after it, delivered flags are labeled monthly with `turn-signals-autolabel --delivered-only` so the drift check runs
-- [ ] T021 One week after the setup change: `turn-signals-report` for that week, recorded here beside the shadow yes rates (SC-004)
+- [x] T018 After merge and rebuild: the review model labels a sample (`turn-signals-autolabel`), then `turn-signals-threshold` (quickstart steps 1) — done 2026-12-01: 202 rows labeled; neither question pins (spec Outcome).
+- [ ] T019 Pin PR, per question that qualifies: `turn-signals-order` flip rates at the printed cutoff (5% or less, else stop and ask), then the threshold and order-check entries (quickstart step 2) — not reachable: no question pins under the rule (spec Outcome; owner decision 2026-12-01).
+- [ ] T020 Owner setup, after a pin is merged and rebuilt: exact keys shown first (FR-012); until then the unset default stays `shadow` and nothing changes; after it, delivered flags are labeled monthly with `turn-signals-autolabel --delivered-only` so the drift check runs — not reachable: no question pins under the rule (spec Outcome; owner decision 2026-12-01).
+- [ ] T021 One week after the setup change: `turn-signals-report` for that week, recorded here beside the shadow yes rates (SC-004) — not reachable: no question pins under the rule (spec Outcome; owner decision 2026-12-01).
 
 ## Dependencies
 
