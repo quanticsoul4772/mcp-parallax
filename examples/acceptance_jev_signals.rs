@@ -225,6 +225,7 @@ async fn main() {
         fixed_eval_id: None,
         tool_jev: None,
         signals_jev: None,
+        signals_on: None,
         turn_review_reverted: std::sync::Arc::default(),
     };
     let wait = Duration::from_millis(JEV_TURN_DEADLINE_MS * 10);

@@ -80,6 +80,29 @@ pub fn threshold_for(
         .map(|t| t.threshold)
 }
 
+/// The turn-signal site under `on` (072 plan D2): each question's pinned
+/// threshold, `None` when the question is recorded only (unpinned or
+/// reverted).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SignalDelivery {
+    /// `pushback_reversal`'s threshold.
+    pub pushback_reversal: Option<f64>,
+    /// `unverified_fact`'s threshold.
+    pub unverified_fact: Option<f64>,
+}
+
+impl SignalDelivery {
+    /// The threshold for `question_id`, if it is delivered at all.
+    #[must_use]
+    pub fn threshold(&self, question_id: &str) -> Option<f64> {
+        match question_id {
+            "pushback_reversal" => self.pushback_reversal,
+            "unverified_fact" => self.unverified_fact,
+            _ => None,
+        }
+    }
+}
+
 /// One owner-labeled answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Labeled {

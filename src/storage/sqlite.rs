@@ -828,6 +828,18 @@ impl Storage for SqliteStorage {
         super::jev::turn_signal_yes_kinds_since(&self.pool, session_id, since).await
     }
 
+    async fn turn_signal_delivered_kinds_since(
+        &self,
+        session_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<String>, AppError> {
+        super::jev::turn_signal_delivered_kinds_since(&self.pool, session_id, since).await
+    }
+
+    async fn mark_jev_applied(&self, ids: &[String]) -> Result<(), AppError> {
+        super::jev::mark_applied(&self.pool, ids).await
+    }
+
     async fn record_jev_revert(
         &self,
         revert: &super::jev_revert::JevRevert,

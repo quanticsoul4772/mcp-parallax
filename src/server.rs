@@ -546,6 +546,27 @@ impl Parallax {
             jev: turn_jev,
             tool_jev,
             signals_jev,
+            // 072: an `on` turn-signal site gets each question's pinned
+            // threshold; config allows `on` only when one is pinned.
+            signals_on: (config.jev.turn_signals == crate::traits::classifier::JevMode::On).then(
+                || {
+                    let pinned = |q: crate::traits::classifier::JevQuestion| {
+                        crate::jev::policy::signals::threshold_for(
+                            crate::jev::policy::signals::TURN_SIGNAL_THRESHOLDS,
+                            crate::jev::policy::signals::TURN_SIGNAL_ORDER_CHECKED,
+                            &config.jev.model,
+                            &q.id,
+                            q.version,
+                        )
+                    };
+                    crate::jev::policy::signals::SignalDelivery {
+                        pushback_reversal: pinned(
+                            crate::jev::questions::pushback_reversal_question(),
+                        ),
+                        unverified_fact: pinned(crate::jev::questions::unverified_fact_question()),
+                    }
+                },
+            ),
             // 071 T008: main.rs looked up a stored revert for the key.
             turn_review_reverted: Arc::new(std::sync::atomic::AtomicBool::new(
                 turn_review_reverted,

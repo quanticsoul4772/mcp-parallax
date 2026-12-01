@@ -122,6 +122,25 @@ pub trait Storage: Send + Sync {
         since: DateTime<Utc>,
     ) -> Result<Vec<String>, AppError>;
 
+    /// The turn-signal kinds delivered to this session since `since` (072
+    /// plan D6): only `on` rows marked applied count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or a contract-violating row.
+    async fn turn_signal_delivered_kinds_since(
+        &self,
+        session_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<String>, AppError>;
+
+    /// Mark these Jev rows applied (072: a delivered turn signal).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] if an update fails.
+    async fn mark_jev_applied(&self, ids: &[String]) -> Result<(), AppError>;
+
     /// Persist one drift-check revert (071 research R4).
     ///
     /// # Errors

@@ -242,19 +242,20 @@ fn stripped_pair(pair: &Value) -> Option<Value> {
     Some(pair)
 }
 
-/// A turn-signal row's `cooldown_suppressed` (068 plan D3, FR-007).
+/// A turn-signal row's `cooldown_suppressed` (068 plan D3, FR-007; 072 plan D6).
 ///
-/// Its own kind when its answer is a yes (0.5 or more, the plan D3 note) and
-/// the session already had a yes for that kind inside the cooldown window;
-/// otherwise empty.
+/// Its own kind when its answer is a yes (at or above `yes_at`: 0.5 in
+/// shadow, the 068 plan D3 note; the question's pinned threshold under `on`)
+/// and the session already had a yes for that kind inside the cooldown
+/// window; otherwise empty.
 #[must_use]
-pub fn cooldown_suppressed(row: &JevRecord, earlier_yes: &[String]) -> Vec<String> {
+pub fn cooldown_suppressed(row: &JevRecord, earlier_yes: &[String], yes_at: f64) -> Vec<String> {
     let entry = row.questions_json.get(0);
     let kind = entry.and_then(|e| e.get("id")).and_then(Value::as_str);
     let yes = entry
         .and_then(|e| e.get("answer"))
         .and_then(Value::as_f64)
-        .is_some_and(|p| p >= 0.5);
+        .is_some_and(|p| p >= yes_at);
     match kind {
         Some(kind) if yes && earlier_yes.iter().any(|k| k == kind) => vec![kind.to_string()],
         _ => vec![],
@@ -347,10 +348,13 @@ fn signal_row(jev: &SignalsJev, question: &JevQuestion, ids: &TurnIds<'_>) -> Je
     }
 }
 
-/// The final text for `unverified_fact` (068 plan D2, FR-004): each claim
-/// (sentence) that [`claim_exclusion`] marks as a number or a date is taken
-/// out; returns the kept claims joined by single spaces and how many were
-/// taken out.
+/// The final text for `unverified_fact`, with number and date claims taken
+/// out (068 plan D2, FR-004).
+///
+/// Each claim (sentence) that [`claim_exclusion`] marks as a number or a date
+/// is taken out; returns the kept claims joined by single spaces and how many
+/// were taken out.
+#[must_use]
 pub fn strip_number_and_date_claims(text: &str) -> (String, usize) {
     let mut kept: Vec<&str> = Vec::new();
     let mut removed = 0;
@@ -653,6 +657,26 @@ mod wire_tests {
         let mut keys: Vec<String> = body.as_object().unwrap().keys().cloned().collect();
         keys.sort();
         keys
+    }
+
+    // 072 T006 (plan D6): a yes is an answer at or above the given cutoff,
+    // 0.5 in shadow and the pinned threshold under `on`; an answer exactly
+    // at the cutoff counts.
+    #[test]
+    fn cooldown_suppression_uses_the_given_yes_cutoff() {
+        let jev = jev(MockClassifier::new(), false);
+        let mut row = super::signal_row(
+            &jev,
+            &crate::jev::questions::unverified_fact_question(),
+            &ids(),
+        );
+        row.questions_json[0]["answer"] = serde_json::json!(0.8);
+        let earlier = vec!["unverified_fact".to_string()];
+        let listed = vec!["unverified_fact".to_string()];
+        assert_eq!(super::cooldown_suppressed(&row, &earlier, 0.5), listed);
+        assert_eq!(super::cooldown_suppressed(&row, &earlier, 0.8), listed);
+        assert!(super::cooldown_suppressed(&row, &earlier, 0.85).is_empty());
+        assert!(super::cooldown_suppressed(&row, &[], 0.5).is_empty());
     }
 
     // 068 T010 (plan D1, FR-009, SC-002): without the opt-in, each request's

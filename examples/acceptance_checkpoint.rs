@@ -127,6 +127,7 @@ async fn main() {
         fixed_eval_id: None,
         tool_jev: None,
         signals_jev: None,
+        signals_on: None,
         turn_review_reverted: std::sync::Arc::default(),
     };
     let dir = tempfile::tempdir().unwrap();
