@@ -144,6 +144,10 @@ impl SqliteStorage {
             .execute(&pool)
             .await
             .map_err(|e| AppError::Storage(format!("jev_confirm_looks migration failed: {e}")))?;
+        sqlx::raw_sql(super::jev_claim_revert::JEV_CLAIM_REVERT_MIGRATION)
+            .execute(&pool)
+            .await
+            .map_err(|e| AppError::Storage(format!("jev_claim_reverts migration failed: {e}")))?;
 
         Ok(Self { pool })
     }

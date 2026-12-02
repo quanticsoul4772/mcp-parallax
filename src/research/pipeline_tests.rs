@@ -3402,7 +3402,8 @@ mod jev_shadow {
                 "votes_supported": 1,
                 "votes_refuted": 0,
                 "votes_completed": 1,
-                "sources": 2
+                "sources": 2,
+                "verify_prompt_version": 1
             }))
         );
         assert!(shared.state_json.is_some());

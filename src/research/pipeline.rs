@@ -1235,6 +1235,18 @@ fn record_claim_row(
         verdict.passes,
         sources,
     ));
+    // 073: the verify prompt version the ensemble ran under, so the claims
+    // drift window matches the settle key.
+    if let Some(label) = row
+        .label_json
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        label.insert(
+            "verify_prompt_version".into(),
+            serde_json::Value::from(crate::modes::verify::VERIFY_PROMPT_VERSION),
+        );
+    }
     row.label_source = Some(format!(
         "{}/research-verify",
         deps.routing
