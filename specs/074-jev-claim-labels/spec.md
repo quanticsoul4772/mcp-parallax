@@ -54,15 +54,15 @@ The owner wants Jev asked the question the verifier actually answers: do the exc
 
 ### User Story 3 - A fresh, single-look measurement (Priority: P1)
 
-The owner wants a clean yes or no: fresh research runs after a new cutoff, a tune/confirm split, 073's promotion terms unchanged, and one recorded confirmation look per key, where the key now includes the label-pass version.
+The owner wants a clean yes or no: fresh research runs recorded by the 074 build, a tune/confirm split, 073's promotion terms unchanged, and one recorded confirmation look per key, where the key now includes the label-pass version.
 
 **Why this priority**: Re-tuning on 073's runs, or looking more than once, would make any pass meaningless.
 
-**Independent Test**: On a fixture database with runs on both sides of the new cutoff, the tune rule reads only tune runs, the confirm step reads only confirmation runs, the count gate refuses below 59 positives, and a second look at the same key is refused.
+**Independent Test**: On a fixture database with runs from before the 074 build and runs on both sides of the tune mark, the tune rule reads only tune runs, the confirm step reads only confirmation runs, the count gate refuses below 59 positives, and a second look at the same key is refused.
 
 **Acceptance Scenarios**:
 
-1. **Given** runs recorded before and after the new cutoff, **When** the measurement splits them, **Then** whole runs go to one side only.
+1. **Given** runs recorded before and after the tune mark, **When** the measurement splits them, **Then** whole runs go to one side only.
 2. **Given** a recorded look for a key, **When** the confirm step runs again for the same key, **Then** it is refused and records nothing new.
 3. **Given** a version that passes every term, **When** its look is recorded, **Then** a pin entry for that version, label-pass version and models can be added by a later change; a version that fails any term pins nothing.
 
@@ -85,7 +85,7 @@ The owner wants a clean yes or no: fresh research runs after a new cutoff, a tun
 - **FR-002**: The measurement label of a claim MUST be computed from its four passes by a rule fixed before any fresh data is seen: three or four passes refuting make it a positive, three or four supporting make it a negative, and a 2-2 split counts as a positive (a claim Jev must not settle), in both the tune and confirmation sets.
 - **FR-003**: Claims with fewer than four completed label passes MUST be left out of the measurement and counted in the report.
 - **FR-004**: A new claim question version (2) MUST ask whether the excerpts explicitly establish every part of the claim; Jev MUST be asked both version 1 and version 2 for each source in measurement runs, and each answer MUST be recorded with its version.
-- **FR-005**: The measurement MUST use only runs recorded after a new start cutoff, set when the build carrying FR-001 and FR-004 starts recording. Whole runs MUST be split by time: the first runs are tune runs until the tune set holds at least 59 positives for each question version; a second cutoff is then recorded, before any confirmation data is read, and every later run is a confirmation run.
+- **FR-005**: The measurement MUST use only runs whose rows carry the label-pass version, which only the build carrying FR-001 and FR-004 writes. Whole runs MUST be split by time: the first runs are tune runs until the tune set holds at least 59 positives for each question version; a second cutoff is then recorded, before any confirmation data is read, and every later run is a confirmation run.
 - **FR-006**: The tune rule, count gate and confirmation terms MUST be 073's, unchanged: the lowest supports threshold on the 0.50-1.00 grid whose recall lower bound reaches 0.95; at least 59 confirmation positives; a recall lower bound of at least 0.95 (lower of Clopper-Pearson and the run-clustered bootstrap); a wrong-settle cap of 2%; a skip-share minimum of 20%; results beating the always-skip and never-skip baselines.
 - **FR-007**: The measurement MUST report each question version separately, with a breakdown by research depth, and MUST record at most one confirmation look per key, where the key is the Jev model, the verify model, the question version, the verify prompt version and the label-pass version.
 - **FR-008**: The live research result MUST be unchanged by the label passes: findings, labels and confidences come from the normal ensemble only.
@@ -112,5 +112,5 @@ The owner wants a clean yes or no: fresh research runs after a new cutoff, a tun
 - The split-vote rule and the label-pass size are fixed in clarify and written into the spec before the build that records fresh data.
 - The research claim question version 1 stays as 073 defined it; version 2 reuses its per-source structure with a stricter supports criterion.
 - Measurement runs use the owner's existing research configuration (standard depth, the configured verify model) apart from the extra label passes.
-- 073's measurement code is extended, not replaced; the new cutoff and label-pass version are new constants.
+- 073's measurement code is extended, not replaced; the label-pass version is a new constant, and the tune mark is recorded in the database.
 - Extra Jev requests per claim (two question versions) stay within the per-process request cap.
