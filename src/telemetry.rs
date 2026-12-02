@@ -261,6 +261,8 @@ pub struct JevShadow {
     /// 073: a research-claims drift revert holds for this run's key, so no
     /// claim settles.
     settle_reverted: std::sync::atomic::AtomicBool,
+    /// 074 D4: this run measures (label passes and the version 2 question).
+    claims_measuring: std::sync::atomic::AtomicBool,
 }
 
 impl JevShadow {
@@ -293,6 +295,19 @@ impl JevShadow {
     #[must_use]
     pub fn settle_reverted(&self) -> bool {
         self.settle_reverted
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Mark that this run measures for 074 (D4).
+    pub fn set_claims_measuring(&self) {
+        self.claims_measuring
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether this run measures for 074 (D4).
+    #[must_use]
+    pub fn claims_measuring(&self) -> bool {
+        self.claims_measuring
             .load(std::sync::atomic::Ordering::Acquire)
     }
 

@@ -901,6 +901,13 @@ impl Storage for SqliteStorage {
         super::jev_claim_revert::find(&self.pool, key).await
     }
 
+    async fn confirm_look_for(
+        &self,
+        key: &super::jev_confirm_look::LookKey,
+    ) -> Result<Option<super::jev_confirm_look::JevConfirmLook>, AppError> {
+        super::jev_confirm_look::find(&self.pool, key).await
+    }
+
     async fn record_signal_revert(
         &self,
         revert: &super::jev_signal_revert::SignalRevert,

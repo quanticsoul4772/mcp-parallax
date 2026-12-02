@@ -9,7 +9,7 @@
 - [X] T001 [P] Test first, then add `label_pass_version` (default 0) to `jev_confirm_looks` with the unique index rebuilt over the six-part key, migration included; 073's rows read 0 and stay findable in src/storage/jev_confirm_look.rs
 - [X] T002 [P] Test first, then add the `jev_tune_marks` table (insert, find, one mark per key, migration) with a two-way test against contracts/jev-tune-mark.schema.json in src/storage/jev_tune_mark.rs
 - [X] T003 Test first, then add `label_pass_version` to `ClaimThresholdEntry` and its key, updating config resolution and the server's settle lookup in src/jev/policy/settle.rs, src/config.rs and src/server.rs
-- [ ] T004 Test first, then add the per-run measuring lookup (shadow, key set, not both versions' 074 looks recorded for the configured models; a failed lookup counts as measuring) as a flag on the run's Jev accumulator, set by the research handler, in src/storage/jev_confirm_look.rs, src/telemetry.rs and src/server.rs
+- [X] T004 Test first, then add the per-run measuring lookup (shadow, key set, not both versions' 074 looks recorded for the configured models; a failed lookup counts as measuring) as a flag on the run's Jev accumulator, set by the research handler, in src/storage/jev_confirm_look.rs, src/telemetry.rs and src/server.rs
 
 ## Phase 2: User Story 1 - Firmer labels (P1)
 

@@ -51,6 +51,11 @@ pub const RESEARCH_CLAIM_QUESTION_VERSION: u32 = 1;
 /// D8); a pin from a 074 look changes it with the entry.
 pub const RESEARCH_CLAIM_LABEL_PASS_VERSION: u32 = 0;
 
+/// The label-pass version of 074's four-vote labels (074 D1).
+pub const CLAIMS_074_LABEL_PASS_VERSION: u32 = 1;
+/// The claim question versions 074 measures, each with its own look (D6).
+pub const CLAIMS_074_QUESTION_VERSIONS: [u32; 2] = [1, 2];
+
 /// Pinned thresholds: none until a confirmation look passes (FR-010).
 pub const RESEARCH_CLAIM_THRESHOLDS: &[ClaimThresholdEntry] = &[];
 /// Recorded order checks: none yet.

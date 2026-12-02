@@ -5,6 +5,7 @@
 //! no Jev answer changes any decision.
 
 pub mod claims_measure;
+pub mod claims_window;
 pub mod exclusion;
 pub mod injection;
 pub mod measure;

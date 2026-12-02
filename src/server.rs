@@ -1166,6 +1166,19 @@ impl Parallax {
         if let Some(key) = &claims_key {
             self.mark_claims_revert(key, &jev_rows).await;
         }
+        // 074 D4: in shadow with the key, the run measures until both 074
+        // looks are recorded; read once per run.
+        if crate::jev::claims_window::claims_measuring(
+            self.storage.as_ref(),
+            deps.jev.as_ref().map(|jev| jev.model.as_str()),
+            deps.claim_settle.is_some(),
+            deps.routing.model_for(CallSite::ResearchVerify),
+            crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+        )
+        .await
+        {
+            jev_rows.set_claims_measuring();
+        }
         // 028 FR-015: a caller may reduce concurrency, never raise it. Clamped
         // rather than rejected — see 028 research D3: the caller asked for the
         // research, and the concurrency was advice about running it, so a
