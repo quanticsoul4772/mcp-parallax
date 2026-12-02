@@ -138,6 +138,20 @@ fn a_claim_source_jev_was_not_asked_about_has_no_answer() {
         .all(|a| *a == SourceAnswer::Failed(Failure::NoAnswer)));
 }
 
+// 073 review nit 2b: as the settle key and the drift window, the
+// measurement keeps only rows asked at the claim question version.
+#[test]
+fn rows_of_another_question_version_are_left_out() {
+    let mut other = claim_row("c2", "run-b", 1, 0.99, "refuted");
+    for q in other.questions_json.as_array_mut().unwrap() {
+        q["version"] = serde_json::json!(2);
+    }
+    let rows = vec![claim_row("c1", "run-a", 0, 0.99, "refuted"), other];
+    let items = claim_items(&rows, JEV, ENSEMBLE);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].run, "run-a");
+}
+
 fn item(run: &str, minutes: i64, supports: f64, positive: bool) -> ClaimItem {
     ClaimItem {
         run: run.into(),

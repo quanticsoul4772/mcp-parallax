@@ -72,8 +72,17 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
         .collect();
     let prefix = format!("{ensemble_model}/");
     let version = u64::from(crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION);
+    let question_version = u64::from(crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION);
     rows.iter()
         .filter(|r| r.site == JevSite::ResearchClaims && r.model_requested == jev_model)
+        // Review nit 2b: as the settle key and the drift window, only rows
+        // asked at the claim question version.
+        .filter(|r| {
+            r.questions_json.as_array().is_some_and(|qs| {
+                qs.iter()
+                    .any(|q| q["version"].as_u64() == Some(question_version))
+            })
+        })
         .filter(|r| {
             r.label_source
                 .as_deref()
