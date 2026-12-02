@@ -1261,7 +1261,7 @@ fn record_claim_row(
     {
         label.insert(
             "verify_prompt_version".into(),
-            serde_json::Value::from(crate::modes::verify::VERIFY_PROMPT_VERSION),
+            serde_json::Value::from(crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION),
         );
     }
     row.label_source = Some(format!(

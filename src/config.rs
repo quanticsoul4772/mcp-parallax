@@ -813,7 +813,7 @@ impl Config {
             jev.api_key.is_some(),
             &jev.model,
             routing.model_for(crate::routing::CallSite::ResearchVerify),
-            crate::modes::verify::VERIFY_PROMPT_VERSION,
+            crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
             crate::jev::policy::settle::RESEARCH_CLAIM_THRESHOLDS,
             crate::jev::policy::settle::RESEARCH_CLAIM_ORDER_CHECKED,
         )?;

@@ -26,12 +26,6 @@ pub const VERIFY_DESCRIPTION: &str = "Independently verify a claim. Runs multipl
     be refuted with high confidence. Claim and context together are limited by INPUT_MAX_CHARS. \
     Use when an assertion matters and being confidently wrong is costly.";
 
-/// The verify prompt's version, part of the research-claims settle key (073 FR-012).
-///
-/// Raise it by hand whenever `PROMPT_TEMPLATE` or `LENSES` change: the
-/// ensemble's labels are the reference a settle threshold is measured on.
-pub const VERIFY_PROMPT_VERSION: u32 = 1;
-
 /// The calibrated verifier profile (design §5): every refutation must name a
 /// specific concrete error, and the claim is steelmanned before judgment.
 /// Placeholders exist for the **lens** (a fixed critical perspective, not

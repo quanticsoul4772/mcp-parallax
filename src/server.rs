@@ -398,7 +398,6 @@ impl Parallax {
         let session_id = uuid::Uuid::new_v4().to_string();
         // 064: one TypeSafe client for every Jev site, so its 4-request cap
         // holds per process; built only when some site is in shadow.
-        let shadow = crate::traits::classifier::JevMode::Shadow;
         // 071 re-review nit 1: a stored revert is a safety event, so its
         // turn-review line is a warning; the other lines stay info.
         let revert_review =
@@ -431,7 +430,10 @@ impl Parallax {
                 )
             })
         };
-        let claim_jev = if config.jev.research_claims == shadow {
+        // 073: the claim Jev is needed beside verify (shadow) and before it (on).
+        let claim_jev = if config.jev.research_claims == crate::traits::classifier::JevMode::Off {
+            None
+        } else {
             typesafe.clone().map(|client| {
                 crate::jev::shadow::ClaimJev::new(
                     client,
@@ -439,8 +441,6 @@ impl Parallax {
                     session_id.clone(),
                 )
             })
-        } else {
-            None
         };
         let injection_jev =
             if config.jev.research_injection == crate::traits::classifier::JevMode::Off {
@@ -618,28 +618,11 @@ impl Parallax {
                 concurrency: usize::from(config.research_concurrency),
                 max_age_hours: config.exa_max_age_hours,
                 jev: claim_jev,
-                // 073: with research claims on, the pinned entry and 065's
-                // injection threshold; config allows `on` only when the entry exists.
-                claim_settle: if config.jev.research_claims
-                    == crate::traits::classifier::JevMode::On
-                {
-                    crate::jev::policy::settle::claim_threshold_for(
-                        crate::jev::policy::settle::RESEARCH_CLAIM_THRESHOLDS,
-                        &config.jev.model,
-                        config.routing.model_for(CallSite::ResearchVerify),
-                        crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
-                        crate::modes::verify::VERIFY_PROMPT_VERSION,
-                    )
-                    .zip(crate::jev::policy::injection_threshold(&config.jev.model))
-                    .map(|(entry, injection_threshold)| {
-                        crate::research::pipeline::ClaimSettle {
-                            entry,
-                            injection_threshold,
-                        }
-                    })
-                } else {
-                    None
-                },
+                // 073: the pinned entry and 065's injection threshold under `on`.
+                claim_settle: claim_settle_for(
+                    config,
+                    crate::jev::policy::settle::RESEARCH_CLAIM_THRESHOLDS,
+                ),
                 jev_injection: injection_jev,
             })),
             None => None,
@@ -1477,6 +1460,32 @@ impl ServerHandler for Parallax {
     }
 }
 
+/// 073: the research-claims settle configuration under `on`: the entry in
+/// `thresholds` matching the configured key and 065's injection threshold for
+/// the Jev model; `None` otherwise.
+fn claim_settle_for(
+    config: &Config,
+    thresholds: &[crate::jev::policy::settle::ClaimThresholdEntry],
+) -> Option<crate::research::pipeline::ClaimSettle> {
+    if config.jev.research_claims != crate::traits::classifier::JevMode::On {
+        return None;
+    }
+    crate::jev::policy::settle::claim_threshold_for(
+        thresholds,
+        &config.jev.model,
+        config.routing.model_for(CallSite::ResearchVerify),
+        crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
+        crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+    )
+    .zip(crate::jev::policy::injection_threshold(&config.jev.model))
+    .map(
+        |(entry, injection_threshold)| crate::research::pipeline::ClaimSettle {
+            entry,
+            injection_threshold,
+        },
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -1568,6 +1577,70 @@ mod tests {
             .unwrap();
             assert_eq!(server.checkpoint.jev.is_some(), built, "{mode:?}");
         }
+    }
+
+    // 073 review finding 1: with the key and Exa, the research claim Jev is
+    // built when research claims are shadow or on, and not when off.
+    #[tokio::test]
+    async fn the_claim_jev_is_built_for_shadow_and_on_but_not_off() {
+        use crate::traits::classifier::JevMode;
+        for (mode, built) in [
+            (JevMode::Shadow, true),
+            (JevMode::On, true),
+            (JevMode::Off, false),
+        ] {
+            let mut config = test_config();
+            config.jev.api_key = Some("ts-test-key".into());
+            config.exa_api_key = Some("exa-test-key".into());
+            config.jev.research_claims = mode;
+            let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+            let server = Parallax::new(
+                Arc::new(MockModelClient::new()),
+                storage,
+                Arc::new(SystemClock),
+                &config,
+                false,
+            )
+            .unwrap();
+            let research = server
+                .research
+                .as_ref()
+                .expect("research deps with an Exa key");
+            assert_eq!(research.jev.is_some(), built, "{mode:?}");
+        }
+    }
+
+    // 073 review finding 1: the settle configuration comes from the matching
+    // entry and 065's injection threshold when research claims are on, and is
+    // absent in shadow or without a matching entry.
+    #[test]
+    fn the_settle_configuration_comes_from_the_matching_entry_when_on() {
+        use crate::jev::policy::settle::ClaimThresholdEntry;
+        use crate::traits::classifier::JevMode;
+        let mut config = test_config();
+        config.jev.model = "jev-1.14.0".into();
+        config.jev.research_claims = JevMode::On;
+        let ensemble: &'static str = Box::leak(
+            config
+                .routing
+                .model_for(CallSite::ResearchVerify)
+                .to_string()
+                .into_boxed_str(),
+        );
+        let entry = ClaimThresholdEntry {
+            jev_model: "jev-1.14.0",
+            ensemble_model: ensemble,
+            question_version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
+            verify_prompt_version: crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+            supports_threshold: 0.9,
+            jev_settle_weight: 0.5,
+        };
+        let settle = claim_settle_for(&config, &[entry]).expect("a settle configuration");
+        assert_eq!(settle.entry, entry);
+        assert!((settle.injection_threshold - 0.35).abs() < f64::EPSILON);
+        assert!(claim_settle_for(&config, &[]).is_none());
+        config.jev.research_claims = JevMode::Shadow;
+        assert!(claim_settle_for(&config, &[entry]).is_none());
     }
 
     fn catalog(server: &Parallax) -> Vec<String> {

@@ -51,7 +51,7 @@ A settled claim is `Unverified` whatever its source count; `claim_confidence` ta
 
 ### D6. Pinning and modes (spec FR-012, FR-013)
 
-`RESEARCH_CLAIM_THRESHOLDS` keyed by Jev model, ensemble model, Jev question version and `VERIFY_PROMPT_VERSION` (a new constant beside the verify prompt in `src/modes/verify.rs`, raised by hand when the prompt changes), holding the supports threshold and `jev_settle_weight`, empty at merge, with an order-check table beside it as 071. Unset mode is `on` with the key and a matching entry, else `shadow` with the key, `off` without. `on` with no entry, or an unknown value, is a startup error naming the variable. `JevSettings::resolve` accepts `on` for this site; the entry check runs in `Config::from_env`, as `resolve_turn_review` does.
+`RESEARCH_CLAIM_THRESHOLDS` keyed by Jev model, ensemble model, Jev question version and `RESEARCH_VERIFY_PROMPT_VERSION` (a new constant beside the research verify prompt in `src/research/prompts.rs`, raised by hand when the prompt changes), holding the supports threshold and `jev_settle_weight`, empty at merge, with an order-check table beside it as 071. Unset mode is `on` with the key and a matching entry, else `shadow` with the key, `off` without. `on` with no entry, or an unknown value, is a startup error naming the variable. `JevSettings::resolve` accepts `on` for this site; the entry check runs in `Config::from_env`, as `resolve_turn_review` does.
 
 ### D7. Drift (spec FR-014)
 
@@ -72,7 +72,7 @@ After merge and rebuild, about 15 research runs recorded after the count fill th
 ## 5. Project structure
 
 - **Added**: `src/jev/policy/settle.rs` (settle decision, threshold and order-check tables, audit draw, drift adapter) and its tests; `examples/jev_backtest/claims.rs` (the two commands), `src/storage/jev_claim_revert.rs` (table, migration, contract and two-way test).
-- **Changed**: `src/modes/verify.rs` (`VERIFY_PROMPT_VERSION`), `src/research/pipeline.rs` (Jev first under `on`), `src/jev/shadow/claim.rs` (row settle outcome), `src/research/verdict.rs` (settle weight, refutation rate), `src/jev/metrics.rs` (split by cutoff, bootstrap quantile, promotion terms), `src/config.rs`, `src/jev/startup.rs`, `src/main.rs`, the research result type (`settled_by`), `src/storage/jev_revert.rs` (claims drift window), a new `src/storage/jev_confirm_look.rs` (table, migration, contract and two-way test), `examples/jev_backtest/main.rs`, README, CLAUDE.md, CHANGELOG, contracts, the three design documents.
+- **Changed**: `src/research/prompts.rs` (`RESEARCH_VERIFY_PROMPT_VERSION`), `src/research/pipeline.rs` (Jev first under `on`), `src/jev/shadow/claim.rs` (row settle outcome), `src/research/verdict.rs` (settle weight, refutation rate), `src/jev/metrics.rs` (split by cutoff, bootstrap quantile, promotion terms), `src/config.rs`, `src/jev/startup.rs`, `src/main.rs`, the research result type (`settled_by`), `src/storage/jev_revert.rs` (claims drift window), a new `src/storage/jev_confirm_look.rs` (table, migration, contract and two-way test), `examples/jev_backtest/main.rs`, README, CLAUDE.md, CHANGELOG, contracts, the three design documents.
 
 ## 6. Process
 

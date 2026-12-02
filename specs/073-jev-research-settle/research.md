@@ -62,7 +62,7 @@ Each decision below gives what was chosen, why, and what else was considered. Pl
 
 ## R10. Verify prompt version
 
-- **Decision**: `VERIFY_PROMPT_VERSION` in `src/modes/verify.rs`, starting at 1, part of the pin key.
+- **Decision**: `RESEARCH_VERIFY_PROMPT_VERSION` in `src/research/prompts.rs` beside `RESEARCH_VERIFY_TEMPLATE`, starting at 1, part of the pin key.
 - **Rationale**: FR-012. The ensemble's labels define the positives, so a verify prompt change voids the pin.
 - **Alternatives**: a hash of the prompt text (changes on wording-only edits too); leaving it out of the key.
 

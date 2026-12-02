@@ -71,7 +71,7 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
         })
         .collect();
     let prefix = format!("{ensemble_model}/");
-    let version = u64::from(crate::modes::verify::VERIFY_PROMPT_VERSION);
+    let version = u64::from(crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION);
     rows.iter()
         .filter(|r| r.site == JevSite::ResearchClaims && r.model_requested == jev_model)
         .filter(|r| {

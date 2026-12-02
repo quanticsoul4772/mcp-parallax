@@ -15,7 +15,7 @@ arc.
 
 * **Jev settles research claims** (073) — `PARALLAX_JEV_MODE_RESEARCH_CLAIMS` accepts `on` once a threshold entry and
   an order check are pinned for the Jev model, the research verify model, the claim question version and the new
-  `VERIFY_PROMPT_VERSION`: each research claim asks Jev first (500 ms), and a claim whose every source answers
+  `RESEARCH_VERIFY_PROMPT_VERSION`: each research claim asks Jev first (500 ms), and a claim whose every source answers
   `supports` at or above the threshold, `contradicts` at most 0.10 and `same_subject` at least 0.90, with every page's
   injection probability below 0.35, skips the verify ensemble and is reported `unverified` with `settled_by: jev`
   (every finding now carries `settled_by`), except a 10% audit share; `refutation_rate` leaves settled claims out.
