@@ -77,3 +77,7 @@ After merge and rebuild, about 15 research runs recorded after the count fill th
 ## 6. Process
 
 Test-first for every change; the full gate before each commit; an independent review of the diff; the live example; the PR. Collecting the confirmation runs, the confirmation look and the threshold pin are later steps.
+
+## 7. Outcome (2026-12-02)
+
+The tune rule did not pin a threshold. On the 55 tune runs (4,201 claims Jev answered, 220 positives), the best one-sided 95% recall lower bound was 0.7996, at supports 1.00, against the 0.95 target, so no confirmation look was taken and the site stays `shadow`. At 1.00 Jev would settle 3,516 claims (84%), 34 of them positives (23 refuted 0-2, 11 contested 1-1); on every miss Jev answered `supports` 1.00, `contradicts` 0.00 and `same_subject` at least 0.90, and 32 of the 34 had a single source. The refute-biased ensemble refutes what an excerpt does not establish, while Jev's `supports` is more lenient; a revised question or rule would need a new question version and fresh data, in a separate feature.
