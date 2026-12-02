@@ -35,7 +35,7 @@ A pure function over the claim's per-source answers and the run's injection answ
 
 ### D3. Labels and confidence (spec FR-003 to FR-005, FR-007, FR-016)
 
-A settled claim is `Unverified` whatever its source count; `claim_confidence` takes `jev_settle_weight` in place of the agreement term. `jev_settle_weight` is a documented constant: at most the confirmation set's one-sided 95% lower bound on P(ensemble supports | Jev settles), below 2/3 (every `Confirmed` agreement exceeds 2/3 under `verdict::support`'s contested band), independent of Jev's probability, and re-derived when the pinned key changes. `refutation_rate` counts ensemble-verified claims only. Findings gain `settled_by: jev | ensemble`; ensemble results are otherwise unchanged.
+A settled claim is `Unverified` whatever its source count; `claim_confidence` takes `jev_settle_weight` in place of the agreement term. `jev_settle_weight` is a documented value in the threshold entry, set by the pin PR from the confirmation look: at most the confirmation set's one-sided 95% lower bound on P(ensemble supports | Jev settles), below 2/3 (every `Confirmed` agreement exceeds 2/3 under `verdict::support`'s contested band), independent of Jev's probability, and re-derived when the pinned key changes. `refutation_rate` counts ensemble-verified claims only. Findings gain `settled_by: jev | ensemble`; ensemble results are otherwise unchanged.
 
 ### D4. Audit share (spec FR-006, FR-015)
 
@@ -51,11 +51,11 @@ A settled claim is `Unverified` whatever its source count; `claim_confidence` ta
 
 ### D6. Pinning and modes (spec FR-012, FR-013)
 
-`RESEARCH_CLAIM_THRESHOLDS` keyed by Jev model, ensemble model and prompt version, holding the supports threshold, empty at merge, with an order-check table beside it as 071. Unset mode is `on` with the key and a matching entry, else `shadow` with the key, `off` without. `on` with no entry, or an unknown value, is a startup error naming the variable. `JevSettings::resolve` accepts `on` for this site; the entry check runs in `Config::from_env`, as `resolve_turn_review` does.
+`RESEARCH_CLAIM_THRESHOLDS` keyed by Jev model, ensemble model, Jev question version and `VERIFY_PROMPT_VERSION` (a new constant beside the verify prompt in `src/modes/verify.rs`, raised by hand when the prompt changes), holding the supports threshold and `jev_settle_weight`, empty at merge, with an order-check table beside it as 071. Unset mode is `on` with the key and a matching entry, else `shadow` with the key, `off` without. `on` with no entry, or an unknown value, is a startup error naming the variable. `JevSettings::resolve` accepts `on` for this site; the entry check runs in `Config::from_env`, as `resolve_turn_review` does.
 
 ### D7. Drift (spec FR-014)
 
-Over the last 60 positives, audited misses weighted by 10 (100 / the audit percent), the one-sided 95% Wilson lower bound on recall, target 0.95: below it, a revert is stored in 071's `jev_reverts` (key: site, Jev model, ensemble model, prompt version) and the site records only until the key changes. At this target, 60 caught with no miss gives 0.957 and passes; one audited miss fails. The window comes from a new claims query beside 071's `drift_window`, selecting positives by `label_json` support `refuted` or `contested`; 071's query is unchanged.
+Over the last 60 positives, audited misses weighted by 10 (100 / the audit percent), the one-sided 95% Wilson lower bound on recall, target 0.95: below it, a revert is stored in a new `jev_claim_reverts` table keyed on the same four parts, as 072's `jev_signal_reverts` (071's `jev_reverts` is unchanged), and the site records only until the key changes. At this target, 60 caught with no miss gives 0.957 and passes; one audited miss fails. The window comes from a new claims query beside 071's `drift_window`, selecting positives by `label_json` support `refuted` or `contested`; 071's query is unchanged.
 
 ### D8. Configuration and docs (spec FR-007, FR-013, FR-017)
 
@@ -71,8 +71,8 @@ After merge and rebuild, about 15 research runs recorded after the count fill th
 
 ## 5. Project structure
 
-- **Added**: `src/jev/policy/settle.rs` (settle decision, threshold and order-check tables, audit draw, drift adapter) and its tests; `examples/jev_backtest/claims.rs` (the two commands).
-- **Changed**: `src/research/pipeline.rs` (Jev first under `on`), `src/jev/shadow/claim.rs` (row settle outcome), `src/research/verdict.rs` (settle weight, refutation rate), `src/jev/metrics.rs` (split by cutoff, bootstrap quantile, promotion terms), `src/config.rs`, `src/jev/startup.rs`, `src/main.rs`, the research result type (`settled_by`), `src/storage/jev_revert.rs` (claims drift window), a new `src/storage/jev_confirm_look.rs` (table, migration, contract and two-way test), `examples/jev_backtest/main.rs`, README, CLAUDE.md, CHANGELOG, contracts, the three design documents.
+- **Added**: `src/jev/policy/settle.rs` (settle decision, threshold and order-check tables, audit draw, drift adapter) and its tests; `examples/jev_backtest/claims.rs` (the two commands), `src/storage/jev_claim_revert.rs` (table, migration, contract and two-way test).
+- **Changed**: `src/modes/verify.rs` (`VERIFY_PROMPT_VERSION`), `src/research/pipeline.rs` (Jev first under `on`), `src/jev/shadow/claim.rs` (row settle outcome), `src/research/verdict.rs` (settle weight, refutation rate), `src/jev/metrics.rs` (split by cutoff, bootstrap quantile, promotion terms), `src/config.rs`, `src/jev/startup.rs`, `src/main.rs`, the research result type (`settled_by`), `src/storage/jev_revert.rs` (claims drift window), a new `src/storage/jev_confirm_look.rs` (table, migration, contract and two-way test), `examples/jev_backtest/main.rs`, README, CLAUDE.md, CHANGELOG, contracts, the three design documents.
 
 ## 6. Process
 

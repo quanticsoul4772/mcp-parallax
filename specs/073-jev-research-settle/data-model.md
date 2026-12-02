@@ -23,7 +23,7 @@ Each finding gains `settled_by`: `jev` or `ensemble`, required. A `jev` finding 
 
 ## 3. Settle threshold entry (code constant)
 
-`RESEARCH_CLAIM_THRESHOLDS`: `{ jev_model, ensemble_model, prompt_version, supports_threshold }`, empty at merge; `RESEARCH_CLAIM_ORDER_CHECKED`: `{ jev_model, ensemble_model, prompt_version }`. Fixed alongside, not per entry: contradicts at most 0.10, same_subject at least 0.90, injection below 065's pinned threshold.
+`RESEARCH_CLAIM_THRESHOLDS`: `{ jev_model, ensemble_model, question_version, verify_prompt_version, supports_threshold, jev_settle_weight }`, empty at merge; `RESEARCH_CLAIM_ORDER_CHECKED`: `{ jev_model, ensemble_model, question_version, verify_prompt_version }`. Fixed alongside, not per entry: contradicts at most 0.10, same_subject at least 0.90, injection below 065's pinned threshold.
 
 ## 4. Split cutoff (code constant)
 
@@ -34,7 +34,7 @@ Each finding gains `settled_by`: `jev` or `ensemble`, required. A `jev` finding 
 | Column | Meaning |
 |---|---|
 | `id`, `created_at` | identity |
-| `site`, `jev_model`, `big_model`, `question_version` | the pinned key (`big_model` is the ensemble model) |
+| `site`, `jev_model`, `big_model`, `question_version`, `verify_prompt_version` | the pinned key (`big_model` is the ensemble model) |
 | `threshold` | the supports threshold the tune rule chose |
 | `tune_runs`, `confirm_runs` | run counts (clusters) |
 | `confirm_positives`, `settled`, `misses` | confirmation counts |
@@ -44,9 +44,9 @@ Each finding gains `settled_by`: `jev` or `ensemble`, required. A `jev` finding 
 
 A unique index on the key refuses a second look. A look refused by the count gate writes nothing. Migration at startup; a two-way contract test against its JSON schema, as `jev_reverts`.
 
-## 6. Revert (`jev_reverts`, existing)
+## 6. Revert (`jev_claim_reverts`, new table)
 
-Key: site `research_claims`, the Jev model, `big_model` = the ensemble model, `question_version` = the claim questions' version. A stored revert keeps the site recording only until the key changes.
+Columns: `id`, `created_at`, `jev_model`, `big_model` (the ensemble model), `question_version`, `verify_prompt_version`, `caught`, `audited_misses`, `estimate`, `bound`, `target`. A stored revert keeps the site recording only until the key changes. Migration at startup; a two-way contract test, as 072's `jev_signal_reverts`.
 
 ## 7. Drift window (new query beside `drift_window`)
 

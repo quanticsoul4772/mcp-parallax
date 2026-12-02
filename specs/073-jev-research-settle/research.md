@@ -51,11 +51,17 @@ Each decision below gives what was chosen, why, and what else was considered. Pl
 
 ## R8. Drift at a 0.95 target
 
-- **Decision**: 071's form with target 0.95: the last 60 positives, audited misses weighted by 10, the one-sided 95% Wilson lower bound; a failure stores a revert in 071's `jev_reverts` (key: site, Jev model, ensemble model, prompt version).
+- **Decision**: 071's form with target 0.95: the last 60 positives, audited misses weighted by 10, the one-sided 95% Wilson lower bound; a failure stores a revert in a new `jev_claim_reverts` table (key: Jev model, ensemble model, Jev question version, verify prompt version).
 - **Evidence**: with 60 caught and no miss the bound is 0.957 (071 R1), which passes 0.95; one audited miss gives 0.772 and fails.
-- **Alternatives**: a new revert table (071's key already fits); target 0.90 as 071 (below the promotion target).
+- **Alternatives**: a column added to 071's `jev_reverts` (changes turn review's table and contract); both versions in one number (unreadable); target 0.90 as 071 (below the promotion target).
 
 ## R9. Commands
 
 - **Decision**: `jev_backtest research-claims-threshold` prints the tune choice by the rule; `jev_backtest research-claims-confirm` runs the count gate and, if it passes, the single logged confirmation look.
 - **Alternatives**: one command doing both (a tune rerun would then look at the confirmation set).
+
+## R10. Verify prompt version
+
+- **Decision**: `VERIFY_PROMPT_VERSION` in `src/modes/verify.rs`, starting at 1, part of the pin key.
+- **Rationale**: FR-012. The ensemble's labels define the positives, so a verify prompt change voids the pin.
+- **Alternatives**: a hash of the prompt text (changes on wording-only edits too); leaving it out of the key.
