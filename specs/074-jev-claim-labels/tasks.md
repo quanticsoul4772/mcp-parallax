@@ -16,7 +16,7 @@
 **Independent test**: with a scripted verifier, a measurement run records four votes per claim and the live result is identical to a run without label passes.
 
 - [ ] T005 [US1] Write failing tests in src/research/pipeline_tests/label_pass.rs: each depth gets `4 - verify_k` label passes (quick 3, standard 2, deep 1); the live verdict, support, confidence and refutation rate are unchanged; outside the measuring window no label pass runs
-- [ ] T006 [US1] Add src/research/label_pass.rs: run a clone of the research verify mode with `ensemble_k = 4 - verify_k` on the same claim and excerpts, on its own concurrency pool, outside the run's deadline and token ceiling, metered separately
+- [ ] T006 [US1] Add src/research/label_pass.rs: run a clone of the research verify mode with `ensemble_k = 4 - verify_k` on the same claim and excerpts, on its own pool of at most 2, taking a model slot only when no live research call is waiting for one, outside the run's deadline and token ceiling, metered separately
 - [ ] T007 [US1] Add the four-vote fields (`label_pass_version`, `label_votes_supported`, `label_votes_refuted`, `label_votes_completed`) to the claim label and fold the label-pass votes into it in src/jev/shadow/claim.rs and src/research/pipeline.rs
 - [ ] T008 [US1] Make the research call wait for outstanding label passes, for at most 120 seconds from when the live result is ready, before recording rows and returning; a timed-out or failed label pass leaves `label_votes_completed` below 4, in src/research/pipeline.rs
 - [ ] T009 [US1] Test that a research result's JSON is identical with and without label passes (SC-003), including a run whose label passes fail or time out, in src/research/pipeline_tests/label_pass.rs
@@ -45,7 +45,7 @@
 - [ ] T019 [P] Bind the row contract additions and the extended look key with tests against contracts/jev-record-research-claims-074.md and contracts/jev-confirm-look-074.md
 - [ ] T020 [P] Record label-pass tokens and cost separately on the invocation record and telemetry, kept out of the research token totals, in src/telemetry.rs and src/observability.rs, with the telemetry contract updated
 - [ ] T021 [P] Update README, CLAUDE.md (074 status) and CHANGELOG
-- [ ] T022 Extend examples/acceptance_jev.rs: a live shadow research run has four label votes and version 2 answers on its rows and an unchanged result shape; run it live
+- [ ] T022 Extend examples/acceptance_jev.rs: a live shadow research run has four label votes and version 2 answers on its rows and an unchanged result shape; run it live; the run's live research time stays unchanged within noise, compared with a run outside the measuring window
 - [ ] T023 Full gate (fmt, clippy, all tests)
 - [ ] T024 Independent review of the diff by a fresh general-purpose subagent told to trace every caller; each finding asked before any fix
 - [ ] T025 After merge and rebuild: collect runs until the tune command writes the tune mark, then until the confirm gate passes; run `research-claims-074-confirm`; a pin PR only for a version that passes every term (version 2 if both pass)
