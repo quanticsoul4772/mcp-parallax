@@ -442,8 +442,9 @@ arc.
 ### Fixed
 
 * The research-claims measurement (`jev_backtest research-claims-threshold` and `research-claims-confirm`) leaves
-  out claims excluded in code, which were never sent to Jev. Before, they counted as caught positives in the tune
-  recall, the 59-positive count gate and the confirm recall (073).
+  out claims never sent to Jev: claims excluded in code, claims whose redaction failed, and claims reached with no
+  run time left. Before, they counted as caught positives in the tune recall, the 59-positive count gate and the
+  confirm recall (073).
 * **Risk patterns read a Bash call's command and a Write or Edit call's file path.** The tool-risk pattern note and
   the memory-hold check no longer match words in a Bash `description` or in the text being written or edited. Other
   tools, and inputs that aren't JSON or lack the field, are still read whole.

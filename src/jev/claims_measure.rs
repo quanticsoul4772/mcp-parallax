@@ -75,9 +75,9 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
     let question_version = u64::from(crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION);
     rows.iter()
         .filter(|r| r.site == JevSite::ResearchClaims && r.model_requested == jev_model)
-        // A claim excluded in code was never sent to Jev, so it is not part of
-        // the measurement (spec basis: 220 Jev-asked positives, about 4 per run).
-        .filter(|r| r.outcome != JevOutcome::Excluded)
+        // A claim never sent to Jev is not part of the measurement (spec basis:
+        // 220 Jev-asked positives, about 4 per run).
+        .filter(|r| !never_sent(r))
         // Review nit 2b: as the settle key and the drift window, only rows
         // asked at the claim question version.
         .filter(|r| {
@@ -115,6 +115,18 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
             })
         })
         .collect()
+}
+
+/// Whether a claim row was never sent to Jev: excluded in code, redaction
+/// failed, or the run had no time left. A sent call that failed is not.
+fn never_sent(row: &JevRecord) -> bool {
+    let class = row.error_class.as_deref().unwrap_or("");
+    match row.outcome {
+        JevOutcome::Excluded => true,
+        JevOutcome::Call(Outcome::InvalidInput) => class.starts_with("redaction"),
+        JevOutcome::Call(Outcome::Timeout) => class == "no_time_left",
+        JevOutcome::Call(_) => false,
+    }
 }
 
 /// Each asked source's answers from a stored row, or why there are none.
