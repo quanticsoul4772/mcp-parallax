@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jev_tune_marks row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "created_at", "site", "jev_model", "big_model", "label_pass_version", "tune_until", "tune_positives_v1", "tune_positives_v2"],
+  "properties": {
+    "id": {"type": "string"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "site": {"const": "research_claims"},
+    "jev_model": {"type": "string"},
+    "big_model": {"type": "string"},
+    "label_pass_version": {"type": "integer", "minimum": 1},
+    "tune_until": {"type": "string", "format": "date-time"},
+    "tune_positives_v1": {"type": "integer", "minimum": 0},
+    "tune_positives_v2": {"type": "integer", "minimum": 0}
+  }
+}

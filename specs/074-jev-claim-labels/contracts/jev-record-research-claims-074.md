@@ -1,0 +1,8 @@
+# Contract: research-claim rows while 074 measures
+
+Additions to 073's `jev-record-research-claims.md`; everything else is unchanged.
+
+- `label_json` gains `label_pass_version` (1), `label_votes_supported`, `label_votes_refuted` and `label_votes_completed` (data-model §1). The existing `votes_*` fields keep describing the live ensemble only.
+- `questions_json` gains `relation2_<n>` entries with `version: 2` and option order `says_nothing`, `contradicts`, `supports`; `relation_<n>` and `same_subject_<n>` keep `version: 1`.
+- Outside the measuring window the row is exactly 073's.
+- `mode` stays `shadow`, `skip_decision` stays null and `applied` stays false while measuring.
