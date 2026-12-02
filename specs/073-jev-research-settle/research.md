@@ -65,3 +65,9 @@ Each decision below gives what was chosen, why, and what else was considered. Pl
 - **Decision**: `VERIFY_PROMPT_VERSION` in `src/modes/verify.rs`, starting at 1, part of the pin key.
 - **Rationale**: FR-012. The ensemble's labels define the positives, so a verify prompt change voids the pin.
 - **Alternatives**: a hash of the prompt text (changes on wording-only edits too); leaving it out of the key.
+
+## R11. Rows without a verify prompt version
+
+- **Decision**: the measurement treats a research-claim row whose label has no `verify_prompt_version` as version 1.
+- **Rationale**: rows stored before T010 carry no field, and the verify prompt was unchanged (version 1) when they were labeled; the 55 tune runs are such rows.
+- **Alternatives**: ignore the version (version 1 rows would count toward a later version); require the field (drops every tune run).

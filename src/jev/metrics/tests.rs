@@ -240,3 +240,143 @@ fn the_bootstrap_quantile_shares_the_resamples_of_the_two_sided_bounds() {
         None
     );
 }
+
+/// `runs` clusters, each with `pos` positives (`missed` of them settled in the
+/// first `miss_runs` clusters) and `neg` negatives (`neg_settled` settled).
+fn settle_clusters(
+    runs: usize,
+    pos: usize,
+    neg: usize,
+    neg_settled: usize,
+    miss_runs: usize,
+) -> Vec<Vec<(bool, bool)>> {
+    (0..runs)
+        .map(|r| {
+            let mut items = Vec::new();
+            for i in 0..pos {
+                items.push((r < miss_runs && i == 0, true));
+            }
+            for i in 0..neg {
+                items.push((i < neg_settled, false));
+            }
+            items
+        })
+        .collect()
+}
+
+fn promote(clusters: &[Vec<(bool, bool)>]) -> SettlePromotion {
+    settle_promotion(&SettlePromotionInput {
+        clusters,
+        target_recall: 0.95,
+        wrong_settle_cap: 0.02,
+        skip_share_min: 0.20,
+    })
+}
+
+// 073 T020 (FR-010): 60 positives, none settled, 800 of 1,000 claims settled
+// over 20 runs: recall bound 0.05^(1/60) = 0.95130, wrong-settle upper bound
+// 1 - 0.05^(1/800) = 0.0037377, skip share well above 20%; it promotes.
+#[test]
+fn the_settle_promotion_passes_with_hand_computed_bounds() {
+    let clusters = settle_clusters(20, 3, 47, 40, 0);
+    let result = promote(&clusters);
+    close(result.recall_cp_lower, 0.951_30, 1e-4);
+    close(result.recall_boot_lower, 1.0, 1e-12);
+    close(result.wrong_settle_upper, 0.003_737_7, 1e-5);
+    assert!(
+        result.skip_share_lower > 0.77 && result.skip_share_lower < 0.80,
+        "{}",
+        result.skip_share_lower
+    );
+    assert_eq!(
+        (
+            result.positives,
+            result.settled,
+            result.misses,
+            result.clusters
+        ),
+        (60, 800, 0, 20)
+    );
+    assert!(result.recall_pass() && result.wrong_settle_pass() && result.skip_share_pass());
+    assert!(result.beats_baselines());
+    assert!(result.promote, "{:?}", result.reasons);
+    assert!(result.reasons.is_empty());
+}
+
+// 073 T020 (FR-010): one settled positive of 60 drops the recall bound below
+// 0.95, so nothing is promoted and the reason names recall.
+#[test]
+fn one_miss_in_60_positives_fails_the_recall_term() {
+    let clusters = settle_clusters(20, 3, 47, 40, 1);
+    let result = promote(&clusters);
+    assert_eq!(result.misses, 1);
+    assert!(result.recall_cp_lower < 0.95);
+    assert!(!result.recall_pass());
+    assert!(!result.promote);
+    assert!(
+        result.reasons.iter().any(|r| r.contains("recall")),
+        "{:?}",
+        result.reasons
+    );
+}
+
+// 073 T020 (FR-010): recall and skip share pass but 3 positives among 200
+// settled claims put the wrong-settle upper bound above 2%.
+#[test]
+fn too_many_wrong_settles_fail_the_cap() {
+    let mut clusters = settle_clusters(20, 25, 15, 10, 3);
+    for cluster in clusters.iter_mut().take(3) {
+        for item in cluster.iter_mut().filter(|(_, positive)| !positive).take(1) {
+            item.0 = false;
+        }
+    }
+    let result = promote(&clusters);
+    assert_eq!(
+        (result.positives, result.misses, result.settled),
+        (500, 3, 200)
+    );
+    assert!(
+        result.recall_pass(),
+        "{}",
+        result.recall_cp_lower.min(result.recall_boot_lower)
+    );
+    assert!(result.skip_share_pass(), "{}", result.skip_share_lower);
+    assert!(result.wrong_settle_upper > 0.02);
+    assert!(!result.wrong_settle_pass());
+    assert!(!result.promote);
+    assert!(
+        result.reasons.iter().any(|r| r.contains("wrong-settle")),
+        "{:?}",
+        result.reasons
+    );
+}
+
+// 073 T020 (FR-010): settling 100 of 1,000 claims leaves the skip-share
+// lower bound below 20%.
+#[test]
+fn too_few_settles_fail_the_skip_share() {
+    let clusters = settle_clusters(20, 3, 47, 5, 0);
+    let result = promote(&clusters);
+    assert_eq!(result.settled, 100);
+    assert!(result.skip_share_lower < 0.20);
+    assert!(!result.skip_share_pass());
+    assert!(!result.promote);
+    assert!(
+        result.reasons.iter().any(|r| r.contains("skip share")),
+        "{:?}",
+        result.reasons
+    );
+}
+
+// 073 T020 (FR-010): settling nothing does not beat the never-skip baseline,
+// and an empty set reports no clusters.
+#[test]
+fn settling_nothing_does_not_beat_the_baselines() {
+    let clusters = settle_clusters(20, 3, 47, 0, 0);
+    let result = promote(&clusters);
+    assert!(!result.beats_baselines());
+    assert!(!result.promote);
+    let empty = promote(&[]);
+    assert_eq!(empty.clusters, 0);
+    assert!(!empty.promote);
+}

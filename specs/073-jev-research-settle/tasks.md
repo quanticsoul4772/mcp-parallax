@@ -49,9 +49,9 @@ No setup tasks: no new crates (plan §2).
 
 **Independent test**: on a fixture database, the threshold command chooses by the fixed rule and the confirm command refuses below 59 positives, looks once, records it, and refuses a second look.
 
-- [ ] T020 [US4] Test: the promotion terms on hand-computed fixtures (recall bound as the lower of Clopper-Pearson and the clustered bootstrap, wrong-settle upper bound at most 2%, skip-share lower bound at least 20%, beats always-skip and never-skip, cluster count), in src/jev/metrics/tests.rs
-- [ ] T021 [US4] Test: `research-claims-threshold` picks the lowest grid value meeting the bound on tune runs only and prints "unpinned" with the reason when none does; `research-claims-confirm` refuses below 59 positives writing nothing, then records one look with every term, and refuses a second, in examples/jev_backtest/claims.rs
-- [ ] T022 [US4] Implement the promotion terms in src/jev/metrics.rs and the two commands in examples/jev_backtest/claims.rs and examples/jev_backtest/main.rs
+- [X] T020 [US4] Test: the promotion terms on hand-computed fixtures (recall bound as the lower of Clopper-Pearson and the clustered bootstrap, wrong-settle upper bound at most 2%, skip-share lower bound at least 20%, beats always-skip and never-skip, cluster count), in src/jev/metrics/tests.rs
+- [X] T021 [US4] Test: `research-claims-threshold` picks the lowest grid value meeting the bound on tune runs only and prints "unpinned" with the reason when none does; `research-claims-confirm` refuses below 59 positives writing nothing, then records one look with every term, and refuses a second, in src/jev/claims_measure/tests.rs
+- [X] T022 [US4] Implement the promotion terms in src/jev/metrics.rs, the measurement in src/jev/claims_measure.rs, and the two commands (argument parsing, loading rows, printing) in examples/jev_backtest/claims.rs and examples/jev_backtest/main.rs
 
 ## Phase 7: User Story 5, the mode is configurable and an unpinned `on` is refused (P2)
 

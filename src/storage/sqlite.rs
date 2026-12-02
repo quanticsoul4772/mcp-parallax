@@ -224,6 +224,13 @@ impl SqliteStorage {
         Ok(())
     }
 
+    /// The connection pool, read-only (073: the research-claims confirm
+    /// command records its look through it).
+    #[must_use]
+    pub const fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     /// Read back every Jev record, oldest first (064; the back-test harness
     /// reads these). Not part of the [`Storage`] seam.
     ///
