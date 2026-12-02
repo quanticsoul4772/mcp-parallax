@@ -75,6 +75,9 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
     let question_version = u64::from(crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION);
     rows.iter()
         .filter(|r| r.site == JevSite::ResearchClaims && r.model_requested == jev_model)
+        // A claim excluded in code was never sent to Jev, so it is not part of
+        // the measurement (spec basis: 220 Jev-asked positives, about 4 per run).
+        .filter(|r| r.outcome != JevOutcome::Excluded)
         // Review nit 2b: as the settle key and the drift window, only rows
         // asked at the claim question version.
         .filter(|r| {

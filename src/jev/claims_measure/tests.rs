@@ -152,6 +152,19 @@ fn rows_of_another_question_version_are_left_out() {
     assert_eq!(items[0].run, "run-a");
 }
 
+// 073 measurement fix (spec FR-009/FR-010/FR-010a basis: 220 Jev-asked
+// positives, about 4 per run): a claim excluded in code was never sent to Jev,
+// so it is left out of the measurement, not counted as a caught positive.
+#[test]
+fn claims_excluded_in_code_are_left_out() {
+    let mut excluded = claim_row("c2", "run-b", 1, 0.0, "refuted");
+    excluded.outcome = JevOutcome::Excluded;
+    let rows = vec![claim_row("c1", "run-a", 0, 0.99, "refuted"), excluded];
+    let items = claim_items(&rows, JEV, ENSEMBLE);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].run, "run-a");
+}
+
 fn item(run: &str, minutes: i64, supports: f64, positive: bool) -> ClaimItem {
     ClaimItem {
         run: run.into(),
