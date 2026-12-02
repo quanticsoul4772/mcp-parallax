@@ -73,7 +73,7 @@ pub async fn confirm(storage: &SqliteStorage, config: &Config) {
             .routing
             .model_for(CallSite::ResearchVerify)
             .to_string(),
-        question_version: 1,
+        question_version: mcp_parallax::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
         verify_prompt_version: mcp_parallax::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
     };
     let id = uuid::Uuid::new_v4().to_string();
