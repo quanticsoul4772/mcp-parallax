@@ -17,7 +17,7 @@
 ### Session 2026-12-02
 
 - Q: How are fresh runs split into tune and confirmation sets? → A: By time: the first runs after the start cutoff are tune runs until the tune set holds at least 59 positives for each question version; a second cutoff is then recorded, and every later run is a confirmation run.
-- Q: Which research runs carry the extra label passes and both question versions? → A: Every research run while the research-claims site is in shadow with the Jev key set, until the 074 confirmation look is recorded; the extra work then stops on its own, with no separate switch. (Analyze, 2026-12-02: "the look" means both question versions' looks.)
+- Q: Which research runs carry the extra label passes and both question versions? → A: Every research run while the research-claims site is in shadow with the Jev key set, until the 074 confirmation look is recorded; the extra work then stops on its own, with no separate switch. (Analyze, 2026-12-02: "the look" means both question versions' looks.) (Owner decision, 2026-12-02, after the cost note: an explicit `PARALLAX_JEV_074_MEASURE=off` stops the extra work.)
 - Q: Which research depths count toward the measurement? → A: Every depth: each claim gets four votes from its live passes plus label-only passes (quick 1+3, standard 2+2, deep 3+1), and the report breaks results down by depth.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -80,7 +80,7 @@ The owner wants a clean yes or no: fresh research runs recorded by the 074 build
 
 ### Functional Requirements
 
-- **FR-001a**: Every research run MUST be a measurement run while the research-claims site is in shadow with the Jev key set and the 074 confirmation looks for both question versions are not both recorded; once both are recorded, the extra label passes and the version 2 question MUST stop, with no separate switch.
+- **FR-001a**: Every research run MUST be a measurement run while the research-claims site is in shadow with the Jev key set and the 074 confirmation looks for both question versions are not both recorded; once both are recorded, the extra label passes and the version 2 question MUST stop, with no separate switch. An explicit `PARALLAX_JEV_074_MEASURE=off` turns measuring off (no label passes, version 1 only); unset measures; any other value is a startup error naming the variable.
 - **FR-001**: Measurement runs MUST record four refute-biased verifier label passes per claim, with the label pass's version, alongside the claim's Jev answers: the live ensemble's passes plus label-only passes making four at every depth (quick 1+3, standard 2+2, deep 3+1), so the live result is still computed from the normal ensemble passes alone.
 - **FR-002**: The measurement label of a claim MUST be computed from its four passes by a rule fixed before any fresh data is seen: three or four passes refuting make it a positive, three or four supporting make it a negative, and a 2-2 split counts as a positive (a claim Jev must not settle), in both the tune and confirmation sets.
 - **FR-003**: Claims with fewer than four completed label passes MUST be left out of the measurement and counted in the report.
