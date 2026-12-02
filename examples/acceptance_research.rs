@@ -70,6 +70,7 @@ fn deps(config: &Config) -> ResearchDeps {
         scope_client: default_model_client(config),
         extract_client: default_model_client(config),
         verify_client: default_model_client(config),
+        label_verify_client: mcp_parallax::client::default_label_verify_client(config),
         synth_client: default_model_client(config),
         search: Arc::new(ExaClient::new(config).expect("exa key present")),
         // 061: research reranks its pages exactly when VOYAGE_API_KEY is set.

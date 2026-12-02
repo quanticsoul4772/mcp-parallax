@@ -127,6 +127,20 @@ pub fn build_cli_client(config: &Config, model: &str, effort: Option<Effort>) ->
     client
 }
 
+/// [`build_cli_client`] at low priority (074 D1): its calls take a process
+/// only when one is free and no other call is queued for one.
+#[must_use]
+pub fn build_cli_client_low(
+    config: &Config,
+    model: &str,
+    effort: Option<Effort>,
+) -> ClaudeCliClient {
+    let runner: Arc<dyn CliRunner> = Arc::new(LowPriorityRunner::new(limited_runner(config)));
+    let mut client = ClaudeCliClient::with_runner(config, runner, Path::new(""), model, effort);
+    client.folder = Folder::Process;
+    client
+}
+
 #[async_trait::async_trait]
 impl ModelClient for ClaudeCliClient {
     async fn complete(&self, prompt: &str, schema: &Value) -> Result<Completion, AppError> {
@@ -190,6 +204,27 @@ impl ModelClient for ClaudeCliClient {
 pub struct LimitedRunner {
     inner: Arc<dyn CliRunner>,
     permits: Arc<tokio::sync::Semaphore>,
+    /// Woken after every run frees its process (074 D1).
+    released: tokio::sync::Notify,
+    /// Processes low-priority runs may hold at once: the cap minus one (at
+    /// least one), so one stays free for normal runs (074 review finding 2).
+    low: tokio::sync::Semaphore,
+}
+
+/// A held process: frees it, then wakes parked low-priority runs, however the
+/// run ends, a dropped call included (074 review finding 1).
+struct Held<'a> {
+    permit: Option<tokio::sync::SemaphorePermit<'a>>,
+    low: Option<tokio::sync::SemaphorePermit<'a>>,
+    released: &'a tokio::sync::Notify,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        drop(self.permit.take());
+        drop(self.low.take());
+        self.released.notify_waiters();
+    }
 }
 
 impl LimitedRunner {
@@ -199,18 +234,69 @@ impl LimitedRunner {
         Self {
             inner,
             permits: Arc::new(tokio::sync::Semaphore::new(max)),
+            released: tokio::sync::Notify::new(),
+            low: tokio::sync::Semaphore::new(max.saturating_sub(1).max(1)),
         }
+    }
+
+    /// 074 D1: run only once a process is free and no run is queued for one.
+    /// The semaphore hands a freed permit to a queued run first, so a
+    /// successful `try_acquire` means nobody was waiting.
+    async fn run_low(&self, request: &CliRequest) -> Result<CliOutput, AppError> {
+        let low =
+            self.low.acquire().await.map_err(|e| {
+                AppError::Client(format!("claude CLI low-priority limit closed: {e}"))
+            })?;
+        let permit = loop {
+            let released = self.released.notified();
+            if let Ok(permit) = self.permits.try_acquire() {
+                break permit;
+            }
+            released.await;
+        };
+        let _held = Held {
+            permit: Some(permit),
+            low: Some(low),
+            released: &self.released,
+        };
+        self.inner.run(request).await
+    }
+}
+
+/// The low-priority view of a [`LimitedRunner`] (074 D1): label passes run
+/// through it, so they never take a process a queued call is waiting for.
+pub struct LowPriorityRunner {
+    limited: Arc<LimitedRunner>,
+}
+
+impl LowPriorityRunner {
+    /// Share `limited`'s processes at low priority.
+    #[must_use]
+    pub const fn new(limited: Arc<LimitedRunner>) -> Self {
+        Self { limited }
+    }
+}
+
+#[async_trait::async_trait]
+impl CliRunner for LowPriorityRunner {
+    async fn run(&self, request: &CliRequest) -> Result<CliOutput, AppError> {
+        self.limited.run_low(request).await
     }
 }
 
 #[async_trait::async_trait]
 impl CliRunner for LimitedRunner {
     async fn run(&self, request: &CliRequest) -> Result<CliOutput, AppError> {
-        let _permit = self
+        let permit = self
             .permits
             .acquire()
             .await
             .map_err(|e| AppError::Client(format!("claude CLI process limit closed: {e}")))?;
+        let _held = Held {
+            permit: Some(permit),
+            low: None,
+            released: &self.released,
+        };
         self.inner.run(request).await
     }
 }
@@ -222,7 +308,12 @@ impl CliRunner for LimitedRunner {
 /// one.
 #[must_use]
 pub fn process_runner(config: &Config) -> Arc<dyn CliRunner> {
-    static RUNNER: std::sync::OnceLock<Arc<dyn CliRunner>> = std::sync::OnceLock::new();
+    limited_runner(config)
+}
+
+/// The process-wide [`LimitedRunner`] behind [`process_runner`].
+fn limited_runner(config: &Config) -> Arc<LimitedRunner> {
+    static RUNNER: std::sync::OnceLock<Arc<LimitedRunner>> = std::sync::OnceLock::new();
     Arc::clone(RUNNER.get_or_init(|| {
         Arc::new(LimitedRunner::new(
             Arc::new(TokioCliRunner),
@@ -522,6 +613,157 @@ mod tests {
             2,
             "the cap is reached and never exceeded"
         );
+    }
+
+    /// Records the order runs start in, by stdin; each run holds its process
+    /// until the test adds a permit to `gate` (074 review finding 7: no
+    /// timing assertions).
+    struct GateRunner {
+        started: std::sync::Mutex<Vec<String>>,
+        gate: tokio::sync::Semaphore,
+    }
+
+    impl GateRunner {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                started: std::sync::Mutex::new(Vec::new()),
+                gate: tokio::sync::Semaphore::new(0),
+            })
+        }
+
+        fn started(&self) -> Vec<String> {
+            self.started.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CliRunner for GateRunner {
+        async fn run(
+            &self,
+            request: &CliRequest,
+        ) -> Result<crate::traits::runner::CliOutput, AppError> {
+            self.started.lock().unwrap().push(request.stdin.clone());
+            self.gate.acquire().await.unwrap().forget();
+            Ok(crate::traits::runner::CliOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    fn order_request(stdin: &str) -> CliRequest {
+        CliRequest {
+            program: "claude".into(),
+            args: Vec::new(),
+            stdin: stdin.into(),
+            env_remove: Vec::new(),
+            env_set: Vec::new(),
+            cwd: std::env::temp_dir(),
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    /// Let every spawned task run until it parks (single-threaded test runtime).
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Wait, by yielding only, until `runner` has started exactly `expected`.
+    async fn until_started(runner: &GateRunner, expected: &[&str]) {
+        for _ in 0..10_000 {
+            if runner.started() == expected {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            runner.started(),
+            expected,
+            "runs never reached the expected order"
+        );
+    }
+
+    fn spawn_run(
+        runner: &Arc<dyn CliRunner>,
+        stdin: &str,
+    ) -> tokio::task::JoinHandle<Result<crate::traits::runner::CliOutput, AppError>> {
+        let runner = Arc::clone(runner);
+        let request = order_request(stdin);
+        tokio::spawn(async move { runner.run(&request).await })
+    }
+
+    /// 074 T006 (plan D1), review finding 7: a low-priority run takes a
+    /// process only when one is free and no other run is queued, so a run
+    /// queued after it goes first; with a free process and no queue it starts.
+    #[tokio::test]
+    async fn a_low_priority_run_yields_to_runs_queued_after_it() {
+        let gate = GateRunner::new();
+        let limited = Arc::new(LimitedRunner::new(gate.clone(), 1));
+        let normal: Arc<dyn CliRunner> = limited.clone();
+        let low: Arc<dyn CliRunner> = Arc::new(LowPriorityRunner::new(limited));
+        let a = spawn_run(&normal, "a");
+        until_started(&gate, &["a"]).await;
+        let label = spawn_run(&low, "label");
+        settle().await;
+        let b = spawn_run(&normal, "b");
+        settle().await;
+        assert_eq!(gate.started(), ["a"]);
+        gate.gate.add_permits(1);
+        until_started(&gate, &["a", "b"]).await;
+        gate.gate.add_permits(1);
+        until_started(&gate, &["a", "b", "label"]).await;
+        gate.gate.add_permits(1);
+        for handle in [a, b, label] {
+            assert!(handle.await.unwrap().is_ok());
+        }
+        let alone = spawn_run(&low, "alone");
+        until_started(&gate, &["a", "b", "label", "alone"]).await;
+        gate.gate.add_permits(1);
+        assert!(alone.await.unwrap().is_ok());
+    }
+
+    /// 074 review finding 1: a run dropped while holding the only process
+    /// wakes a parked low-priority run.
+    #[tokio::test]
+    async fn a_dropped_run_wakes_a_parked_low_priority_run() {
+        let gate = GateRunner::new();
+        let limited = Arc::new(LimitedRunner::new(gate.clone(), 1));
+        let normal: Arc<dyn CliRunner> = limited.clone();
+        let low: Arc<dyn CliRunner> = Arc::new(LowPriorityRunner::new(limited));
+        let a = spawn_run(&normal, "a");
+        until_started(&gate, &["a"]).await;
+        let label = spawn_run(&low, "label");
+        settle().await;
+        a.abort();
+        assert!(a.await.unwrap_err().is_cancelled());
+        until_started(&gate, &["a", "label"]).await;
+        gate.gate.add_permits(1);
+        assert!(label.await.unwrap().is_ok());
+    }
+
+    /// 074 review finding 2: low-priority runs hold at most the cap minus one
+    /// processes, so one stays free for a normal run.
+    #[tokio::test]
+    async fn low_priority_runs_leave_one_process_for_normal_runs() {
+        let gate = GateRunner::new();
+        let limited = Arc::new(LimitedRunner::new(gate.clone(), 2));
+        let normal: Arc<dyn CliRunner> = limited.clone();
+        let low: Arc<dyn CliRunner> = Arc::new(LowPriorityRunner::new(limited));
+        let first = spawn_run(&low, "l1");
+        until_started(&gate, &["l1"]).await;
+        let second = spawn_run(&low, "l2");
+        settle().await;
+        assert_eq!(gate.started(), ["l1"]);
+        let n = spawn_run(&normal, "n");
+        until_started(&gate, &["l1", "n"]).await;
+        gate.gate.add_permits(3);
+        for handle in [first, second, n] {
+            assert!(handle.await.unwrap().is_ok());
+        }
+        assert_eq!(gate.started().len(), 3);
     }
 
     /// 060 T014, review finding 8: the clients the backend builds hold the

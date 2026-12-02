@@ -605,6 +605,12 @@ impl Parallax {
                 scope_client: pool.for_site(CallSite::ResearchScope),
                 extract_client: pool.for_site(CallSite::ResearchExtract),
                 verify_client: pool.for_site(CallSite::ResearchVerify),
+                label_verify_client: crate::client::label_verify_client(
+                    config,
+                    pool.for_site(CallSite::ResearchVerify),
+                    config.routing.model_for(CallSite::ResearchVerify),
+                    config.routing.effort_for(CallSite::ResearchVerify),
+                ),
                 synth_client: pool.for_site(CallSite::ResearchSynthesize),
                 routing: config.routing.clone(),
                 backend: config.backend,

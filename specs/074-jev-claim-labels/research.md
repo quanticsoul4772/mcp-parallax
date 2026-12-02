@@ -2,7 +2,7 @@
 
 ## R1 Label passes run through a cloned research verify mode
 
-- **Decision**: clone the research verify mode with `ensemble_k = 4 - verify_k` and run it on the same claim and excerpts after the live verify.
+- **Decision**: clone the research verify mode with `ensemble_k` = 4 minus the live passes that completed and run it on the same claim and excerpts after the live verify.
 - **Rationale**: the caller-facing `passes` argument only lowers the configured count (028), so it cannot add passes; a cloned mode reuses the same refute-biased template and schema. The research verify template has no lens slot, so the extra passes are the same prompt sampled again, matching the live passes.
 - **Alternatives**: raising the live ensemble to four (changes the live result; rejected in clarify); a separate four-vote pass (twice the extra cost; rejected in clarify).
 

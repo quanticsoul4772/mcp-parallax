@@ -64,6 +64,9 @@ pub struct ResearchDeps {
     pub extract_client: Arc<dyn ModelClient>,
     /// Client for the per-claim verification calls (018: `research_verify`).
     pub verify_client: Arc<dyn ModelClient>,
+    /// 074 D1: label-only verify passes run here (low priority on
+    /// `claude_cli`; see [`crate::client::label_verify_client`]).
+    pub label_verify_client: Arc<dyn ModelClient>,
     /// Client for the synthesis call (018: `research_synthesize`).
     pub synth_client: Arc<dyn ModelClient>,
     /// The search backend.
@@ -228,12 +231,14 @@ pub async fn run_at(
     jev_rows: &crate::telemetry::JevShadow,
 ) -> Result<(ResearchResult, crate::telemetry::ModelUsage), AppError> {
     let meter = RunMeter::default();
+    let labels = crate::research::label_pass::LabelPasses::default();
     let outcome = run_metered_at(
         deps,
         params,
         ClaimSinks {
             meter: &meter,
             jev_rows,
+            labels: &labels,
         },
         concurrency,
         search_cost,
@@ -241,6 +246,8 @@ pub async fn run_at(
         non_model,
     )
     .await;
+    // 074 D1: the run's label passes finish before it returns.
+    let _label_outcomes = labels.finish().await;
     // 020: the pipeline can fail after most of its spend — synthesis is the
     // last phase and propagates. Without this the record would show only the
     // failing call's own tokens: a plausible few thousand in place of the
@@ -260,6 +267,8 @@ pub async fn run_at(
 struct ClaimSinks<'a> {
     meter: &'a RunMeter,
     jev_rows: &'a crate::telemetry::JevShadow,
+    /// 074 D1: the run's label passes.
+    labels: &'a crate::research::label_pass::LabelPasses,
 }
 
 #[allow(clippy::too_many_lines)] // the five-phase spine reads best unbroken; helpers carry the logic
@@ -1186,6 +1195,7 @@ async fn verify_claim(
         run.input_tokens,
         run.output_tokens,
     );
+    label_passes(deps, sinks, mode, &run, &verify_params, &claim).await;
 
     let mean_credibility = mean_credibility(&claim, source_meta);
     let support = verdict::support(
@@ -1216,6 +1226,33 @@ async fn verify_claim(
         findings: run.verdict.findings,
         settled_by: crate::research::SettledBy::Ensemble,
     }))
+}
+
+/// 074 D1: while the run measures, label passes bring a verified claim to
+/// four votes, after its live passes and outside its permit; sized from the
+/// live passes that completed (review finding 5).
+async fn label_passes(
+    deps: &ResearchDeps,
+    sinks: ClaimSinks<'_>,
+    mode: &CorrectiveMode,
+    live: &verify::VerifyRun,
+    verify_params: &VerifyParams,
+    claim: &Claim,
+) {
+    if !sinks.jev_rows.claims_measuring() {
+        return;
+    }
+    sinks
+        .labels
+        .start(
+            Arc::clone(&deps.label_verify_client),
+            mode,
+            u8::try_from(live.verdict.passes).unwrap_or(u8::MAX),
+            verify_params.clone(),
+            claim_key(&claim.text),
+            deps.input_max_chars,
+        )
+        .await;
 }
 
 /// The mean credibility of a claim's sources (0 when none resolve).
