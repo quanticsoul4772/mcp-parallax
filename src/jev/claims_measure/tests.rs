@@ -121,6 +121,23 @@ fn stored_rows_become_claim_items_with_injection_answers_and_labels() {
     assert!(other.is_empty(), "rows of another Jev model are left out");
 }
 
+// 073 review finding 5: as the live rule does, each claim source Jev was not
+// asked about (the label's `sources` beyond the asked ones) has no answer, so
+// the measurement cannot settle a claim live would not.
+#[test]
+fn a_claim_source_jev_was_not_asked_about_has_no_answer() {
+    use crate::jev::policy::settle::Failure;
+    let mut r = claim_row("c1", "run-a", 0, 0.99, "confirmed");
+    r.label_json.as_mut().unwrap()["sources"] = serde_json::json!(4);
+    let items = claim_items(&[r], JEV, ENSEMBLE);
+    let answers = &items[0].answers;
+    assert_eq!(answers.len(), 4);
+    assert!(matches!(answers[0], SourceAnswer::Answered { .. }));
+    assert!(answers[1..]
+        .iter()
+        .all(|a| *a == SourceAnswer::Failed(Failure::NoAnswer)));
+}
+
 fn item(run: &str, minutes: i64, supports: f64, positive: bool) -> ClaimItem {
     ClaimItem {
         run: run.into(),

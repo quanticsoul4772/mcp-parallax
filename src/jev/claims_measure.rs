@@ -86,8 +86,17 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
             }
             let support = label["support"].as_str()?;
             let run = r.invocation_id.clone()?;
+            let mut answers = row_answers(r, jev_model, &run, &injection);
+            // Review finding 5: as live, each claim source Jev was not asked
+            // about (the label's `sources` beyond the asked ones) has no answer.
+            let total = label["sources"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            let asked = r.source_ids.as_ref().map_or(0, Vec::len);
+            answers.extend((asked..total).map(|_| SourceAnswer::Failed(Failure::NoAnswer)));
             Some(ClaimItem {
-                answers: row_answers(r, jev_model, &run, &injection),
+                answers,
                 run,
                 created_at: r.created_at,
                 positive: matches!(support, "refuted" | "contested"),
