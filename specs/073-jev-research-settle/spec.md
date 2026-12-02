@@ -13,7 +13,7 @@
 ### Session 2026-12-01
 
 - Q: With the site on, how is Jev ordered relative to the verify ensemble? → A: Jev first, under a 500 ms deadline capped by the run's remaining time; the ensemble runs only when Jev does not settle the claim or the claim is audited; a Jev answer later than 500 ms sends the claim to the ensemble. Decide-scored options; chosen 2026-12-01.
-- Q: The split assigns whole research runs to the confirmation set, so its positive count can fall below 59; how is that handled? → A: A count gate: confirmation positives are counted right after the split, using only the ensemble labels; with fewer than 59, the confirmation look is refused, no look is logged, and the report states how many more positives are needed, so more runs are collected first. Decide-scored options; chosen 2026-12-01.
+- Q: The split assigns whole research runs to the confirmation set, so its positive count can fall below 59; how is that handled? → A: A count gate: confirmation positives are counted right after the split, using only the ensemble labels; with fewer than 59, the confirmation look is refused, no look is logged, and the report states how many more positives are needed, so more runs are collected first. Decide-scored options; chosen 2026-12-01. (The split itself was later changed by FR-008; the count gate stands.)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -47,13 +47,13 @@ A Jev error, timeout, rejected answer, wrong answering model or redaction failur
 
 ### User Story 3 - Jev-settled claims cannot raise trust signals (Priority: P1)
 
-A claim settled by Jev never reads as more trusted than an ensemble-verified one: it is never `Confirmed`, never `Contested`, its confidence is a fixed constant below any `Confirmed` claim's, and it does not count toward the run's refutation rate.
+A claim settled by Jev never reads as more trusted than an ensemble-verified one: it is never `Confirmed`, never `Contested`, the agreement part of its confidence is a fixed constant below any `Confirmed` claim's agreement, so its confidence is below that of a `Confirmed` claim with the same sources and credibility, and it does not count toward the run's refutation rate.
 
-**Independent Test**: across fixture runs with Jev-settled claims at Jev probabilities from the threshold up to 1.0, every Jev-settled claim reports `Unverified` with the same confidence, that confidence is below the lowest confidence a `Confirmed` claim can have, and `refutation_rate` equals the rate computed over ensemble-verified claims only.
+**Independent Test**: across fixture runs with Jev-settled claims at Jev probabilities from the threshold up to 1.0, every Jev-settled claim with the same sources and credibility reports `Unverified` with the same confidence, that confidence is below a `Confirmed` claim's with the same sources and credibility, and `refutation_rate` equals the rate computed over ensemble-verified claims only.
 
 **Acceptance Scenarios**:
 
-1. **Given** two Jev-settled claims with different Jev probabilities, **When** the run reports them, **Then** both carry the same confidence.
+1. **Given** two Jev-settled claims with different Jev probabilities and the same sources and credibility, **When** the run reports them, **Then** both carry the same confidence.
 2. **Given** a run with Jev-settled and ensemble-verified claims, **When** the run reports `refutation_rate`, **Then** its denominator counts ensemble-verified claims only.
 
 ---
@@ -106,7 +106,7 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 - A cancelled run: rows for claims already decided are still written, as 064.
 - The audit draw is independent of the claim's content and of Jev's probability.
 - A source flagged by the 063 pattern screen excludes the claim in code before any Jev request, as 064.
-- The confirmation set at the starting data holds about 66 positives on average, but whole-run assignment can leave it below 59; the count gate (FR-010a) then refuses the look. One miss fails the 0-miss rule, and the 1-miss rule needs 93 confirmation positives.
+- The confirmation set holds only runs recorded after the 2026-12-01 count, so it starts empty; at about 4 positives per run, about 15 new runs reach 59, and the count gate (FR-010a) refuses the look until then. One miss fails the 0-miss rule, and the 1-miss rule needs 93 confirmation positives.
 
 ## Requirements *(mandatory)*
 
@@ -118,16 +118,16 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 - **FR-003**: A Jev-settled claim MUST be labeled `Unverified`; `Confirmed` MUST require the ensemble, and `Contested` MUST come only from ensemble splits.
 - **FR-004**: A Jev-settled claim's confidence MUST use a documented constant `jev_settle_weight` in place of the agreement term only; the constant MUST be no higher than the confirmation set's one-sided 95% lower bound on P(ensemble supports | Jev settles), MUST be below the lowest agreement a `Confirmed` claim can have, MUST NOT vary with Jev's probability, and MUST be re-derived when the pinned key changes.
 - **FR-005**: `refutation_rate` MUST exclude Jev-settled claims from its denominator.
-- **FR-006**: A random 10% of claims that meet FR-001 MUST still go to the ensemble; for those, the reported finding MUST come from the ensemble and the ensemble's agreement MUST be recorded beside Jev's answers.
+- **FR-006**: A 10% share of claims that meet FR-001, drawn independently of the claim's content and of Jev's answers, MUST still go to the ensemble; for those, the reported finding MUST come from the ensemble and the ensemble's agreement MUST be recorded beside Jev's answers.
 - **FR-007**: Every finding MUST carry `settled_by: jev | ensemble`, and the research result contract MUST describe the field.
-- **FR-008**: The tune/confirm split MUST assign rows by research run, deterministically, with about 30% of runs in the confirmation set, before the first confirmation look.
+- **FR-008**: The tune/confirm split MUST assign rows by research run, deterministically: the 55 research runs read by the unrequested count of 2026-12-01 (Confirmation looks) MUST be in the tune set, and every research run recorded after that count MUST be in the confirmation set, fixed before the first confirmation look.
 - **FR-009**: Thresholds MUST be chosen on the tune set by this rule, stated before any confirmation look: the lowest supports threshold on a fixed grid whose tune-set recall bound meets the target, with the contradicts threshold fixed at a stated low value.
 - **FR-010**: A threshold MUST be pinned only when the confirmation set shows all of: a one-sided 95% lower bound on recall over positives (claims the ensemble labeled refuted or contested) of at least 0.95, taking the lower of the Clopper-Pearson bound and a bootstrap bound clustered by research run; an upper bound on the wrong-settle rate (Jev-settled claims the ensemble labeled refuted or contested) at or below 2%; a lower bound on the skip share at or above 20%; and better results than always-skip and never-skip. The cluster count MUST be reported.
 - **FR-010a**: Right after the split, the confirmation set's positives MUST be counted from the ensemble labels alone; with fewer than 59, the confirmation look MUST be refused without being logged, and the report MUST state the count and how many more positives are needed.
 - **FR-011**: Every confirmation look MUST be logged with the question versions, models and thresholds, and a second look at the same key MUST be refused.
 - **FR-012**: A pinned threshold MUST be keyed to the Jev model version, the ensemble's model and the prompt versions of the Jev questions and the verify prompt; a mismatch MUST be treated as unpinned.
 - **FR-013**: The site MUST accept `off`, `shadow` and `on`; unset MUST resolve to `on` with the key and a matching pinned threshold, `shadow` with the key otherwise, and `off` without the key; `on` without a matching pinned threshold, or an unknown value, MUST be a startup error naming the variable.
-- **FR-014**: After the site is on, a drift check MUST evaluate the last 60 positives with ensemble labels (caught positives from ensemble-verified claims and audited misses weighted by the inverse audit share) with a one-sided 95% Wilson bound on weighted recall against a target of 0.95; a failure MUST store a revert that keeps the site recording only until the pinned key changes.
+- **FR-014**: After the site is on, a drift check MUST evaluate the last 60 positives with ensemble labels (caught positives from claims Jev answered that did not meet the settle conditions, and audited misses weighted by the inverse audit share; claims with no settle decision are not counted) with a one-sided 95% Wilson bound on weighted recall against a target of 0.95; a failure MUST store a revert that keeps the site recording only until the pinned key changes.
 - **FR-015**: Each claim's row MUST record whether it was settled by Jev, audited, or sent to the ensemble, and a Jev-settled row MUST be marked applied.
 - **FR-016**: For claims the ensemble verifies, the research result MUST be unchanged apart from `settled_by`.
 - **FR-017**: RESEARCH_PRIMITIVE.md (summary, §1, §2(4), §4.1), NEW_SERVER_DESIGN.md (§2, §7.3, §9.4), CORRECTIVE_SELECTION.md (§3 and a signals-table row), the research tool description, CLAUDE.md and CHANGELOG MUST be amended to describe Jev settling.
@@ -136,7 +136,7 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 ### Key Entities
 
 - **Research-claim row**: one per claim per run (064), with each source's Jev answers, the ensemble's label when it ran, and now whether the claim was settled, audited or sent to the ensemble.
-- **Settle threshold entry**: the supports, contradicts and injection thresholds with `jev_settle_weight`, keyed to the Jev model version, the ensemble model and the prompt versions.
+- **Settle threshold entry**: the supports threshold and `jev_settle_weight`, keyed to the Jev model version, the ensemble model, the Jev question version and the verify prompt version; the contradicts, same_subject and injection values are fixed outside the entry.
 - **Confirmation look**: a logged evaluation of the confirmation set for one key, with every rule term and its result.
 - **Settle revert**: a stored revert for one key that keeps the site recording only.
 
@@ -157,8 +157,8 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 - A research run (one invocation) is the cluster for the split and the bootstrap.
 - The fixed grid, the contradicts threshold value and the bootstrap resample count are plan decisions.
 - Jev-settled claims save ensemble calls; the run's token and time budgets are otherwise unchanged.
-- At the starting data the confirmation set holds about 66 positives, enough for the 0-miss rule only; collecting more is a separate decision.
+- At the starting data the confirmation set is empty; about 15 research runs recorded after the 2026-12-01 count are expected to bring it to 59 positives.
 
 ## Confirmation looks
 
-- 2026-12-01: an unrequested read-only count by the agent read all 4201 Jev-asked research claim rows (55 research runs), including the rows the confirmation set (FR-008) will hold. It applied the settle conditions without the injection condition and without the tune/confirmation split. It was not a planned look under FR-011; the plan decides how these rows are treated.
+- 2026-12-01: an unrequested read-only count by the agent read all 4201 Jev-asked research claim rows (55 research runs), including the rows the confirmation set (FR-008) will hold. It applied the settle conditions without the injection condition and without the tune/confirmation split. It was not a planned look under FR-011; these 55 runs are tune only (FR-008).
