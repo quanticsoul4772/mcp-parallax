@@ -1144,9 +1144,12 @@ impl Parallax {
         let non_model = Arc::new(crate::telemetry::NonModelUsage::default());
         // 064: the run's Jev rows, written by the record guard on every exit.
         let jev_rows = Arc::new(crate::telemetry::JevShadow::default());
-        if let Some(injection) = &deps.jev_injection {
-            jev_rows.set_mode(injection.mode);
-        }
+        // 073 review nit 2a: the span's mode is `on` when either research
+        // Jev site is on; claim_settle is present exactly when claims are on.
+        jev_rows.set_mode(research_span_mode(
+            deps.jev_injection.as_ref().map(|injection| injection.mode),
+            deps.claim_settle.is_some(),
+        ));
         let jev_dims =
             (deps.jev.is_some() || deps.jev_injection.is_some()).then(|| Arc::clone(&jev_rows));
         // 073: with research claims on, a stored drift revert stops settles
@@ -1469,6 +1472,20 @@ impl ServerHandler for Parallax {
     }
 }
 
+/// 073 review nit 2a: the research invocation span's Jev mode, the higher
+/// of the injection site's (when configured) and the claims site's.
+fn research_span_mode(
+    injection: Option<crate::traits::classifier::JevMode>,
+    claims_on: bool,
+) -> crate::traits::classifier::JevMode {
+    use crate::traits::classifier::JevMode;
+    if claims_on || injection == Some(JevMode::On) {
+        JevMode::On
+    } else {
+        JevMode::Shadow
+    }
+}
+
 /// 073: the research-claims settle configuration under `on`: the entry in
 /// `thresholds` matching the configured key and 065's injection threshold for
 /// the Jev model; `None` otherwise.
@@ -1693,6 +1710,27 @@ mod tests {
             server.check_claims_drift(&key, &jev_rows).await;
             let stored = storage.claim_revert_for(&key).await.unwrap();
             assert_eq!(stored.is_some(), !reverted, "reverted: {reverted}");
+        }
+    }
+
+    // 073 review nit 2a: the research span's Jev mode is the higher of the
+    // injection site's and the claims site's: `on` when either is on.
+    #[test]
+    fn the_research_span_mode_is_on_when_either_site_is_on() {
+        use crate::traits::classifier::JevMode;
+        for (injection, claims_on, mode) in [
+            (None, false, JevMode::Shadow),
+            (None, true, JevMode::On),
+            (Some(JevMode::Shadow), false, JevMode::Shadow),
+            (Some(JevMode::Shadow), true, JevMode::On),
+            (Some(JevMode::On), false, JevMode::On),
+            (Some(JevMode::On), true, JevMode::On),
+        ] {
+            assert_eq!(
+                research_span_mode(injection, claims_on),
+                mode,
+                "{injection:?} {claims_on}"
+            );
         }
     }
 
