@@ -361,6 +361,13 @@ pub struct JevSpanSummary {
     pub turn_applied: Option<bool>,
     /// Turn review (071): the row's skip decision; `None` when it has none.
     pub skip_decision: Option<&'static str>,
+    /// Research claims (073): claims Jev settled under `on`; `None` without
+    /// on-mode claim rows.
+    pub claims_settled: Option<u32>,
+    /// Research claims (073): claims drawn for the ensemble audit.
+    pub claims_audited: Option<u32>,
+    /// Research claims (073): claims with no settle decision possible.
+    pub claims_blocked: Option<u32>,
 }
 
 impl JevSpanSummary {
@@ -393,8 +400,29 @@ impl JevSpanSummary {
                 .then(|| count(injection.iter().filter(|r| keep(band(r))).count()))
         };
         let turn = rows.iter().find(|r| r.site == JevSite::TurnReview);
+        let decided: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.site == JevSite::ResearchClaims
+                    && r.mode == crate::traits::classifier::JevMode::On
+                    && r.skip_decision.is_some()
+            })
+            .collect();
+        let decided_count = |d: crate::storage::jev::StoredSkipDecision| {
+            (!decided.is_empty()).then(|| {
+                count(
+                    decided
+                        .iter()
+                        .filter(|r| r.skip_decision == Some(d))
+                        .count(),
+                )
+            })
+        };
         Self {
             mode,
+            claims_settled: decided_count(crate::storage::jev::StoredSkipDecision::Skip),
+            claims_audited: decided_count(crate::storage::jev::StoredSkipDecision::Audit),
+            claims_blocked: decided_count(crate::storage::jev::StoredSkipDecision::Blocked),
             turn_applied: turn.map(|r| r.applied),
             skip_decision: turn
                 .and_then(|r| r.skip_decision)
@@ -452,6 +480,25 @@ impl JevSpanSummary {
             attributes.push(KeyValue::new(
                 "parallax.jev.injection.unscreened",
                 i64::from(unscreened),
+            ));
+        }
+        // 073: research claims decided under `on`.
+        if let (Some(settled), Some(audited), Some(blocked)) = (
+            self.claims_settled,
+            self.claims_audited,
+            self.claims_blocked,
+        ) {
+            attributes.push(KeyValue::new(
+                "parallax.jev.claims_settled",
+                i64::from(settled),
+            ));
+            attributes.push(KeyValue::new(
+                "parallax.jev.claims_audited",
+                i64::from(audited),
+            ));
+            attributes.push(KeyValue::new(
+                "parallax.jev.claims_blocked",
+                i64::from(blocked),
             ));
         }
         // 071: a turn-review row's skip outcome.
@@ -1858,6 +1905,63 @@ mod tests {
         assert_eq!(summary.failures, 0);
     }
 
+    // 073 T027 (telemetry contract): a research run's span counts the claims
+    // Jev settled, audited and blocked under `on`, equal to its rows; a run
+    // with no on-mode claim rows carries none of the three.
+    #[test]
+    fn the_research_span_counts_settled_audited_and_blocked_claims() {
+        use crate::storage::jev::{JevOutcome::Call, StoredSkipDecision};
+        use crate::traits::classifier::JevMode;
+        let claim = |decision: StoredSkipDecision| {
+            let mut row = jev_row(Call(Outcome::Success), None, None, Some(90));
+            row.mode = JevMode::On;
+            row.skip_decision = Some(decision);
+            row
+        };
+        let rows = vec![
+            claim(StoredSkipDecision::Skip),
+            claim(StoredSkipDecision::Skip),
+            claim(StoredSkipDecision::Audit),
+            claim(StoredSkipDecision::Blocked),
+            claim(StoredSkipDecision::Blocked),
+            claim(StoredSkipDecision::Blocked),
+            claim(StoredSkipDecision::Answers),
+            jev_row(Call(Outcome::Success), None, None, Some(90)),
+        ];
+        let summary = JevSpanSummary::from_rows(&rows, 0, JevMode::On);
+        assert_eq!(
+            (
+                summary.claims_settled,
+                summary.claims_audited,
+                summary.claims_blocked
+            ),
+            (Some(2), Some(1), Some(3))
+        );
+        let attrs = summary.attributes(false);
+        assert_eq!(
+            int(&attrs, "parallax.jev.claims_settled").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            int(&attrs, "parallax.jev.claims_audited").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            int(&attrs, "parallax.jev.claims_blocked").as_deref(),
+            Some("3")
+        );
+        let shadow = JevSpanSummary::from_rows(
+            &[jev_row(Call(Outcome::Success), None, None, Some(90))],
+            0,
+            JevMode::Shadow,
+        );
+        assert_eq!(shadow.claims_settled, None);
+        assert!(shadow
+            .attributes(false)
+            .iter()
+            .all(|kv| !kv.key.as_str().starts_with("parallax.jev.claims_")));
+    }
+
     #[test]
     fn the_jev_summary_counts_requests_exclusions_and_failures() {
         use crate::storage::jev::JevOutcome::{Call, Excluded};
@@ -1901,6 +2005,9 @@ mod tests {
             injection_unscreened: None,
             turn_applied: None,
             skip_decision: None,
+            claims_settled: None,
+            claims_audited: None,
+            claims_blocked: None,
         }
     }
 

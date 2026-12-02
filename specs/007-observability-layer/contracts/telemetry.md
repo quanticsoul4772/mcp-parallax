@@ -67,6 +67,7 @@ Outcomes that genuinely cost nothing — `timeout`, `retries_exhausted`,
 | `parallax.research.pages_fetched` / `parallax.research.pages_kept` | int | **added 061** — research only: pages whose text came back, and pages that reached extraction after the rerank; absent on other tools |
 | `parallax.jev.mode` / `.requests` / `.excluded` / `.failures` / `.cost_usd` / `.critical_path_ms` | string / int / int / int / double / int | **added 064**: research only, when its Jev site is in shadow: mode, requests sent, claims excluded in code, requests not ending in success, summed Jev cost (equal to the record's `jev_cost_usd`), time waited on Jev beyond the call's own work (0 by design). From the invocation's `jev_records` rows; absent otherwise |
 | `parallax.jev.injection.warned` / `.injection.unscreened` | int / int | **added 065**: research only, when the injection site is in shadow or on: kept pages Jev warned on (band `warned`), and kept pages it could not screen. From the invocation's `research_injection` rows; absent without them. `parallax.jev.mode` comes from configuration: it is `on` whenever the call's injection site is `on`, even if the call wrote no rows. |
+| `parallax.jev.claims_settled` / `.claims_audited` / `.claims_blocked` | int / int / int | **added 073**: research only, when the run has research-claim rows decided under `on`: claims Jev settled (`skip_decision` `skip`), claims drawn for the ensemble audit (`audit`), and claims with no settle decision possible (`blocked`). From the run's `jev_records` rows; absent otherwise |
 
 > **Amendment (2026-07-24, feature 018 — per-call-site model routing).** Call
 > sites can now run on different models, so one invocation may span several.
@@ -118,6 +119,10 @@ data).
 ### `parallax.jev.signal_revert` — one per stored turn-signal drift revert (kind INTERNAL)
 
 **Added 072.** Exported at server startup for each stored turn-signal revert for the configured key (the labels command that stores reverts runs in another process). Attributes: `parallax.jev.site` (`turn_signals`), `parallax.jev.drift.jev_model`, `parallax.jev.drift.question_id`, `parallax.jev.drift.question_version`, `parallax.jev.drift.correct`, `parallax.jev.drift.incorrect`, `parallax.jev.drift.bound`, `parallax.jev.drift.target`.
+
+### `parallax.jev.research_claims_revert` — one per stored research-claims drift revert (kind INTERNAL)
+
+**Added 073.** Exported when a failed research-claims drift check's revert is stored, after the research run's invocation record, so it is its own trace root with no caller trace. Attributes: `parallax.jev.site` (`research_claims`), `parallax.jev.drift.jev_model`, `parallax.jev.drift.review_model` (the verify ensemble's model), `parallax.jev.drift.question_version`, `parallax.jev.drift.caught`, `parallax.jev.drift.audited_misses`, `parallax.jev.drift.bound`, `parallax.jev.drift.target` (0.95).
 
 ## Metrics
 
