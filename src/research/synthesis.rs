@@ -40,6 +40,7 @@ pub fn assemble(surviving: &[VerifiedClaim]) -> Assembled {
             support: v.support,
             confidence: v.confidence,
             sources: v.claim.source_ids.clone(),
+            settled_by: v.settled_by,
         });
         if v.support == Support::Contested {
             // v1 positions reflect the verification split (the per-source

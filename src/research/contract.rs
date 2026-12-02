@@ -123,6 +123,8 @@ pub struct KeyFinding {
     pub confidence: f32,
     /// Citation ids — every id resolves in `sources` (FR-003).
     pub sources: Vec<String>,
+    /// Who settled the claim: `jev` or `ensemble` (073 FR-007).
+    pub settled_by: crate::research::SettledBy,
 }
 
 /// One contested claim with its positions.

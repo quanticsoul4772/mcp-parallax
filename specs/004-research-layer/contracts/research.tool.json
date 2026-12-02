@@ -176,13 +176,19 @@
               "items": {
                 "type": "string"
               }
+            },
+            "settled_by": {
+              "type": "string",
+              "enum": ["jev", "ensemble"],
+              "description": "Who settled the claim: Jev without the verify ensemble, or the ensemble (073)."
             }
           },
           "required": [
             "claim",
             "support",
             "confidence",
-            "sources"
+            "sources",
+            "settled_by"
           ],
           "additionalProperties": false
         }

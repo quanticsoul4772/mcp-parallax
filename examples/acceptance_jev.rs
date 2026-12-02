@@ -213,6 +213,7 @@ async fn main() {
             deadline: Duration::from_millis(JEV_CLAIM_DEADLINE_MS),
         }),
         // 064's acceptance covers the claim site only; 065 has its own example.
+        claim_settle: None,
         jev_injection: None,
     };
     let rows = JevShadow::default();

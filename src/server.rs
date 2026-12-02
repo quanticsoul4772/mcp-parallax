@@ -618,6 +618,7 @@ impl Parallax {
                 concurrency: usize::from(config.research_concurrency),
                 max_age_hours: config.exa_max_age_hours,
                 jev: claim_jev,
+                claim_settle: None,
                 jev_injection: injection_jev,
             })),
             None => None,

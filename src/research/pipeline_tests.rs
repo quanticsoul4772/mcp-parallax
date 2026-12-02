@@ -147,6 +147,7 @@ fn deps_with_client(
         ),
         reranker: None,
         jev: None,
+        claim_settle: None,
         jev_injection: None,
     }
 }
@@ -3595,3 +3596,5 @@ mod jev_shadow {
 
 #[path = "pipeline_tests/jev_injection.rs"]
 mod jev_injection;
+#[path = "pipeline_tests/jev_settle.rs"]
+mod jev_settle;

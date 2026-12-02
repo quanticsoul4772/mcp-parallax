@@ -112,6 +112,7 @@ async fn main() {
         routing: config.routing.clone(),
         backend: config.backend,
         jev: None,
+        claim_settle: None,
         jev_injection: Some(InjectionJev::new(
             classifier,
             DEFAULT_JEV_MODEL.into(),

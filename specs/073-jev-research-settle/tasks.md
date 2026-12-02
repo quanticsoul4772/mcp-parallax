@@ -25,9 +25,9 @@ No setup tasks: no new crates (plan §2).
 
 **Independent test**: with the site on and a fixture threshold, a claim whose sources all pass makes no verify call and returns `Unverified` with `settled_by: jev`.
 
-- [ ] T011 [US1] Test: under `on` with a fixture threshold and a classifier answering `supports` 1.0 on every source, the claim makes no verify call, its finding is `Unverified` with `settled_by: jev`, and its row has `skip_decision = skip` and `applied = true`, in src/research/pipeline_tests.rs
-- [ ] T012 [US1] Test: the audit draw (FNV-1a of run id and claim key, lowest 10 of 100) is repeatable, falls near 10% over 1,000 fixture keys, and an audited claim runs verify with `skip_decision = audit`, in src/jev/policy/settle/tests.rs and src/research/pipeline_tests.rs
-- [ ] T013 [US1] Implement the Jev-first path under `on` (500 ms, capped by the run's time left) in src/research/pipeline.rs, the audit draw in src/jev/policy/settle.rs, and the row outcome in src/jev/shadow/claim.rs
+- [X] T011 [US1] Test: under `on` with a fixture threshold and a classifier answering `supports` 1.0 on every source, the claim makes no verify call, its finding is `Unverified` with `settled_by: jev`, and its row has `skip_decision = skip` and `applied = true`, in src/research/pipeline_tests.rs
+- [X] T012 [US1] Test: the audit draw (FNV-1a of run id and claim key, lowest 10 of 100) is repeatable, falls near 10% over 1,000 fixture keys, and an audited claim runs verify with `skip_decision = audit`, in src/jev/policy/settle/tests.rs and src/research/pipeline_tests.rs
+- [X] T013 [US1] Implement the Jev-first path under `on` (500 ms, capped by the run's time left) in src/research/pipeline.rs, the audit draw in src/jev/policy/settle.rs, and the row outcome in src/jev/shadow/claim.rs
 
 ## Phase 4: User Story 2, failures fall back to the ensemble (P1)
 
@@ -43,7 +43,7 @@ No setup tasks: no new crates (plan §2).
 
 - [ ] T017 [US3] Test: `jev_settle_weight` is below 2/3; a settled claim's confidence does not change with Jev's probability and is below a `Confirmed` claim's with the same sources and credibility; `refutation_rate` excludes settled claims; a settled claim is never `Confirmed` or `Contested`, in src/research/verdict.rs
 - [ ] T018 [US3] Test: every finding carries `settled_by` and its values match the contract enum, in src/research/pipeline_tests.rs
-- [ ] T019 [US3] Implement the settled confidence (`jev_settle_weight` read from the threshold entry) and the `refutation_rate` exclusion in src/research/verdict.rs, `settled_by` on the finding type in src/research/mod.rs, and the field in specs/004-research-layer/contracts/research.tool.json
+- [ ] T019 [US3] Implement the settled confidence (`jev_settle_weight` read from the threshold entry) and the `refutation_rate` exclusion in src/research/verdict.rs, `settled_by` on the finding type in src/research/mod.rs (done in T013), and the field in specs/004-research-layer/contracts/research.tool.json (done in T013 to keep the contract test passing)
 
 ## Phase 6: User Story 4, the threshold is pinned only by measurement (P1)
 

@@ -41,6 +41,19 @@ pub use crate::research::prompts::{
     register, research_verify_mode, EXTRACT_MODE_ID, SCOPE_MODE_ID, SYNTH_MODE_ID,
 };
 
+/// The research-claims settle configuration (073), resolved at startup.
+#[derive(Debug, Clone, Copy)]
+pub struct ClaimSettle {
+    /// The pinned entry for the configured key.
+    pub entry: crate::jev::policy::settle::ClaimThresholdEntry,
+    /// 065's pinned injection threshold for the configured Jev model.
+    pub injection_threshold: f64,
+}
+
+/// Jev's deadline on the settle path, capped by the run's time left (073
+/// FR-002a).
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Everything one research run needs, composed from the server's seams.
 pub struct ResearchDeps {
     /// Client for the scope call (018: `research_scope`).
@@ -86,6 +99,9 @@ pub struct ResearchDeps {
     pub jev: Option<crate::jev::shadow::ClaimJev>,
     /// The Jev injection screen (065); `None` when the site is off.
     pub jev_injection: Option<crate::jev::shadow::InjectionJev>,
+    /// 073: the settle configuration when research claims are `on`; `None`
+    /// in shadow or off, where Jev runs beside verify as 064.
+    pub claim_settle: Option<ClaimSettle>,
 }
 
 /// The run's enforced ceilings: the budget meter and the wall clock, with a
@@ -492,6 +508,7 @@ async fn run_metered_at(
             .zip(task_relevance)
             .zip(task_patterns)
         {
+            let probability = screened.as_ref().and_then(|(_, s)| s.probability);
             let shown = screened.map(|(page, screening)| {
                 if screening.warned {
                     warned_list.push(crate::research::contract::WarnedPage {
@@ -513,6 +530,7 @@ async fn run_metered_at(
                     record.relevance = score;
                     record.injection_patterns = patterns;
                     record.jev_injection = shown.filter(|_| injection_on);
+                    record.jev_injection_probability = probability;
                     sources.push(*record);
                 }
                 SourceOutcome::Empty => {}
@@ -1071,6 +1089,7 @@ async fn extract_source(
         relevance: None,
         injection_patterns: Vec::new(),
         jev_injection: None,
+        jev_injection_probability: None,
     }))
 }
 
@@ -1129,15 +1148,12 @@ async fn verify_claim(
             "Source excerpts the claim was extracted from:\n\n{context}"
         )),
     };
-
-    let verify = verify::run(
-        deps.verify_client.as_ref(),
-        mode,
-        &verify_params,
-        deps.input_max_chars,
-    );
-    let (verified, jev_row) =
-        verify_beside_jev(deps, ceiling, source_meta, &claim, sinks.jev_rows, verify).await;
+    let ctx = ClaimCtx::new(deps, ceiling, source_meta, sinks.jev_rows);
+    let ran = verify_or_settle(&ctx, mode, &verify_params, &claim);
+    let (verified, jev_row) = match ran.await {
+        Ok(pair) => pair,
+        Err(settled) => return *settled,
+    };
     let run = match verified {
         Ok(run) => run,
         Err(e) => {
@@ -1193,6 +1209,7 @@ async fn verify_claim(
         support,
         confidence,
         findings: run.verdict.findings,
+        settled_by: crate::research::SettledBy::Ensemble,
     }))
 }
 
@@ -1269,26 +1286,12 @@ async fn verify_beside_jev<F>(
 where
     F: std::future::Future,
 {
-    use crate::jev::shadow::{ask_claim, prepare_claim, ClaimSource, PreparedClaim};
+    use crate::jev::shadow::{ask_claim, prepare_claim, PreparedClaim};
     use futures::FutureExt as _;
     let Some(jev) = &deps.jev else {
         return (verify.await, None);
     };
-    let sources: Vec<ClaimSource> = claim
-        .source_ids
-        .iter()
-        .filter_map(|id| source_meta.get(id))
-        .take(evidence::EVIDENCE_SOURCES_MAX)
-        .map(|s| ClaimSource {
-            id: s.id.clone(),
-            excerpt: evidence::evidence_excerpt(
-                &s.text,
-                &claim.text,
-                evidence::EVIDENCE_EXCERPT_MAX_CHARS,
-            ),
-            flagged: !s.injection_patterns.is_empty(),
-        })
-        .collect();
+    let sources = jev_sources(source_meta, claim);
     // 064 review E: preparation runs before verify starts, so it is timed.
     let started = std::time::Instant::now();
     let prepared = prepare_claim(
@@ -1319,6 +1322,253 @@ where
             }
         }
     }
+}
+
+/// 073: what the settle helper reads for one claim.
+#[derive(Clone, Copy)]
+struct ClaimCtx<'a, 'c> {
+    deps: &'a ResearchDeps,
+    ceiling: &'a Ceiling<'c>,
+    source_meta: &'a BTreeMap<String, &'a SourceRecord>,
+    jev_rows: &'a crate::telemetry::JevShadow,
+}
+
+impl<'a, 'c> ClaimCtx<'a, 'c> {
+    const fn new(
+        deps: &'a ResearchDeps,
+        ceiling: &'a Ceiling<'c>,
+        source_meta: &'a BTreeMap<String, &'a SourceRecord>,
+        jev_rows: &'a crate::telemetry::JevShadow,
+    ) -> Self {
+        Self {
+            deps,
+            ceiling,
+            source_meta,
+            jev_rows,
+        }
+    }
+}
+
+/// 073: settle the claim when research claims are on, else run verify as
+/// 064 (Jev beside it). `Err` carries a settled claim's finished outcome;
+/// `Ok` is verify's result with the claim's Jev row.
+async fn verify_or_settle(
+    ctx: &ClaimCtx<'_, '_>,
+    mode: &CorrectiveMode,
+    verify_params: &VerifyParams,
+    claim: &Claim,
+) -> Result<
+    (
+        Result<verify::VerifyRun, AppError>,
+        Option<crate::storage::jev::JevRecord>,
+    ),
+    Box<ClaimOutcome>,
+> {
+    let ClaimCtx {
+        deps,
+        ceiling,
+        source_meta,
+        jev_rows,
+    } = *ctx;
+    let verify = verify::run(
+        deps.verify_client.as_ref(),
+        mode,
+        verify_params,
+        deps.input_max_chars,
+    );
+    let (Some(settle), Some(jev)) = (&deps.claim_settle, &deps.jev) else {
+        return Ok(verify_beside_jev(deps, ceiling, source_meta, claim, jev_rows, verify).await);
+    };
+    match settle_first(
+        deps,
+        settle,
+        jev,
+        ceiling,
+        source_meta,
+        claim,
+        jev_rows.run_id(),
+    )
+    .await
+    {
+        First::Settled(row) => {
+            jev_rows.push(*row);
+            let confidence = verdict::claim_confidence(
+                settle.entry.jev_settle_weight,
+                claim.source_ids.len(),
+                mean_credibility(claim, source_meta),
+            );
+            Err(Box::new(ClaimOutcome::Verified(Box::new(VerifiedClaim {
+                claim: claim.clone(),
+                support: Support::Unverified,
+                confidence,
+                findings: Vec::new(),
+                settled_by: crate::research::SettledBy::Jev,
+            }))))
+        }
+        First::Ensemble(row) => Ok((verify.await, Some(*row))),
+    }
+}
+
+/// The sources Jev is asked about for one claim, in claim order (064).
+fn jev_sources(
+    source_meta: &BTreeMap<String, &SourceRecord>,
+    claim: &Claim,
+) -> Vec<crate::jev::shadow::ClaimSource> {
+    claim
+        .source_ids
+        .iter()
+        .filter_map(|id| source_meta.get(id))
+        .take(evidence::EVIDENCE_SOURCES_MAX)
+        .map(|s| crate::jev::shadow::ClaimSource {
+            id: s.id.clone(),
+            excerpt: evidence::evidence_excerpt(
+                &s.text,
+                &claim.text,
+                evidence::EVIDENCE_EXCERPT_MAX_CHARS,
+            ),
+            flagged: !s.injection_patterns.is_empty(),
+        })
+        .collect()
+}
+
+/// What the settle path decided for one claim (073).
+enum First {
+    /// Settled by Jev: no verify call; the row is ready.
+    Settled(Box<crate::storage::jev::JevRecord>),
+    /// The ensemble verifies it (not settled, or audited); the row is
+    /// labeled after verify.
+    Ensemble(Box<crate::storage::jev::JevRecord>),
+}
+
+/// 073: ask Jev first, under [`SETTLE_DEADLINE`] capped by the run's time
+/// left, and decide whether the claim settles (spec FR-001, FR-002a, FR-006).
+async fn settle_first(
+    deps: &ResearchDeps,
+    settle: &ClaimSettle,
+    jev: &crate::jev::shadow::ClaimJev,
+    ceiling: &Ceiling<'_>,
+    source_meta: &BTreeMap<String, &SourceRecord>,
+    claim: &Claim,
+    run_id: Option<&str>,
+) -> First {
+    use crate::jev::policy::settle::{settle_decision, SettleDecision, SettleInput};
+    use crate::jev::shadow::{ask_claim, prepare_claim, PreparedClaim};
+    use crate::storage::jev::{JevOutcome, StoredSkipDecision};
+    let sources = jev_sources(source_meta, claim);
+    let asked: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
+    let key = claim_key(&claim.text);
+    let prepared = prepare_claim(jev, &claim.text, &key, &sources, deps.clock.now());
+    let (mut row, excluded) = match prepared {
+        PreparedClaim::Done(row) => {
+            let excluded = row.outcome == JevOutcome::Excluded;
+            (*row, excluded)
+        }
+        PreparedClaim::Ask(row, request) => {
+            let time_left = ceiling.time_left().min(SETTLE_DEADLINE);
+            (ask_claim(jev, *row, *request, time_left).await, false)
+        }
+    };
+    row.mode = crate::traits::classifier::JevMode::On;
+    let answers = source_answers(&row, &jev.model, claim, &asked, source_meta);
+    let decision = settle_decision(&SettleInput {
+        excluded,
+        reverted: false,
+        entry: Some(&settle.entry),
+        injection_threshold: Some(settle.injection_threshold),
+        sources: &answers,
+    });
+    match decision {
+        SettleDecision::Settle => {
+            if run_id.is_some_and(|r| crate::jev::policy::settle::in_claim_audit_share(r, &key)) {
+                row.skip_decision = Some(StoredSkipDecision::Audit);
+                First::Ensemble(Box::new(row))
+            } else {
+                row.skip_decision = Some(StoredSkipDecision::Skip);
+                row.applied = true;
+                First::Settled(Box::new(row))
+            }
+        }
+        SettleDecision::Ensemble(reason) => {
+            row.skip_decision = Some(if reason.is_threshold() {
+                StoredSkipDecision::Answers
+            } else {
+                StoredSkipDecision::Blocked
+            });
+            First::Ensemble(Box::new(row))
+        }
+    }
+}
+
+/// Each of the claim's sources' answers from the Jev row, or why there are
+/// none (073). A source Jev was not asked about has no answer.
+fn source_answers(
+    row: &crate::storage::jev::JevRecord,
+    model: &str,
+    claim: &Claim,
+    asked: &[String],
+    source_meta: &BTreeMap<String, &SourceRecord>,
+) -> Vec<crate::jev::policy::settle::SourceAnswer> {
+    use crate::error::Outcome;
+    use crate::jev::policy::settle::{Failure, SourceAnswer};
+    use crate::storage::jev::JevOutcome;
+    let failure = match row.outcome {
+        JevOutcome::Call(Outcome::Success) => None,
+        JevOutcome::Call(Outcome::Timeout) => Some(Failure::Late),
+        JevOutcome::Call(Outcome::ValidationFailure) => Some(
+            if row.model_answered.as_deref().is_some_and(|m| m != model) {
+                Failure::ModelMismatch
+            } else {
+                Failure::Rejected
+            },
+        ),
+        JevOutcome::Call(Outcome::InvalidInput)
+            if row
+                .error_class
+                .as_deref()
+                .is_some_and(|e| e.starts_with("redaction")) =>
+        {
+            Some(Failure::Redaction)
+        }
+        _ => Some(Failure::NoAnswer),
+    };
+    let question = |id: &str| {
+        row.questions_json
+            .as_array()
+            .and_then(|qs| qs.iter().find(|q| q["id"] == id))
+    };
+    claim
+        .source_ids
+        .iter()
+        .map(|id| {
+            if let Some(failure) = failure {
+                return SourceAnswer::Failed(failure);
+            }
+            let Some(index) = asked.iter().position(|a| a == id) else {
+                return SourceAnswer::Failed(Failure::NoAnswer);
+            };
+            let n = index + 1;
+            let relation = question(&format!("relation_{n}"));
+            let probability =
+                |option: &str| relation.and_then(|q| q["probabilities"][option].as_f64());
+            let same_subject =
+                question(&format!("same_subject_{n}")).and_then(|q| q["answer"].as_f64());
+            match (
+                probability("supports"),
+                probability("contradicts"),
+                same_subject,
+            ) {
+                (Some(supports), Some(contradicts), Some(same_subject)) => SourceAnswer::Answered {
+                    supports,
+                    contradicts,
+                    same_subject,
+                    injection: source_meta
+                        .get(id)
+                        .and_then(|s| s.jev_injection_probability),
+                },
+                _ => SourceAnswer::Failed(Failure::NoAnswer),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

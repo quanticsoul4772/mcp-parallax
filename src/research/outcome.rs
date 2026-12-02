@@ -149,6 +149,7 @@ mod tests {
             support: Support::Unverified,
             confidence: 0.8,
             findings: vec![],
+            settled_by: crate::research::SettledBy::Ensemble,
         }
     }
 

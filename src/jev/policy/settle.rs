@@ -213,5 +213,32 @@ fn source_reason(
     }
 }
 
+/// Share of would-be-settled claims the ensemble audits (spec FR-006).
+pub const CLAIM_AUDIT_PERCENT: u64 = 10;
+
+/// Whether a claim that would settle is audited instead (research R7).
+///
+/// An FNV-1a hash of the run id and the claim key falls in the lowest
+/// [`CLAIM_AUDIT_PERCENT`] of 100 buckets: repeatable, and independent of the
+/// claim's content and Jev's answers.
+#[must_use]
+pub fn in_claim_audit_share(run_id: &str, claim_key: &str) -> bool {
+    let key = format!("{run_id}\u{1f}{claim_key}");
+    crate::checkpoint::fnv1a64(key.as_bytes()) % 100 < CLAIM_AUDIT_PERCENT
+}
+
+impl EnsembleReason {
+    /// Jev answered and a threshold condition failed (stored as `answers`).
+    ///
+    /// Every other reason means no settle decision was possible (`blocked`).
+    #[must_use]
+    pub const fn is_threshold(self) -> bool {
+        matches!(
+            self,
+            Self::Supports | Self::Contradicts | Self::SameSubject | Self::Injection
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests;

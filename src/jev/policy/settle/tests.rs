@@ -167,3 +167,26 @@ fn claim_level_reasons_come_first() {
     assert!(RESEARCH_CLAIM_THRESHOLDS.is_empty());
     assert!(RESEARCH_CLAIM_ORDER_CHECKED.is_empty());
 }
+
+// 073 T012 (FR-006, research R7): the audit draw is repeatable, keyed by run
+// and claim, and lands near 10%.
+#[test]
+fn the_claim_audit_draw_is_repeatable_and_near_ten_percent() {
+    let keys: Vec<String> = (0..1000).map(|i| format!("claim-{i}")).collect();
+    let first: Vec<bool> = keys
+        .iter()
+        .map(|k| in_claim_audit_share("run-1", k))
+        .collect();
+    let again: Vec<bool> = keys
+        .iter()
+        .map(|k| in_claim_audit_share("run-1", k))
+        .collect();
+    assert_eq!(first, again);
+    let audited = first.iter().filter(|a| **a).count();
+    assert!((70..=130).contains(&audited), "{audited}");
+    let other: Vec<bool> = keys
+        .iter()
+        .map(|k| in_claim_audit_share("run-2", k))
+        .collect();
+    assert_ne!(first, other);
+}
