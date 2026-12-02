@@ -896,7 +896,9 @@ impl Parallax {
         a source whose text was cut at the length cap is marked truncated. With the Jev \
         injection screen on, a source whose page text addresses an AI carries an advisory \
         warning (measured recall 0.86; 10 of 413 clean pages warned, 9 of them about prompt \
-        injection); no warning does not mean the page is clean."
+        injection); no warning does not mean the page is clean. With Jev claim settling on, a \
+        claim every source supports may skip the verifier passes; its finding then says \
+        settled_by jev and stays unverified, never confirmed."
     )]
     pub async fn research(
         &self,

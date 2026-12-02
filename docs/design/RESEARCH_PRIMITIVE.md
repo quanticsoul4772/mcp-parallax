@@ -10,6 +10,12 @@ ranking, and v1 deferrals (caches §7, the Recall hook, progress notifications
 **One line:** *offload a question to a separate budget; get back a short, cited,
 adversarially-verified answer — not 15 articles.*
 
+> **Amendment 2026-12-02 (feature 073): Jev may settle a claim.** With
+> `PARALLAX_JEV_MODE_RESEARCH_CLAIMS=on` and a pinned threshold, a claim every
+> source supports in Jev's typed answers skips the verify ensemble and is
+> reported `unverified` with `settled_by: jev` (§2(4), §4.1); none is pinned
+> yet, so every claim is still verified.
+
 Research is the highest-leverage capability the current server lacks, and it
 exercises every value in the parent note's model at once: **parallelism** (fan out
 many searches/fetches), **offloaded budget** (the work burns a separate context),
@@ -95,6 +101,9 @@ citations, ever — that is the one unforgivable failure for a research tool.
 
 ---
 
+> **Amendment 2026-12-02 (feature 073).** Each `key_findings` entry carries
+> `settled_by`: `jev` or `ensemble`, naming who settled it.
+
 ## 2. The pipeline
 
 Five phases. The middle three are where the offload pays off — they fan out.
@@ -161,6 +170,14 @@ B is still fetching — the parent note's "pipeline by default"):
    can't.
 3. **Verdict + confidence** (§4.1).
 
+> **Amendment 2026-12-02 (feature 073): Jev first.** With research claims `on`
+> and a pinned threshold, each claim not excluded in code asks Jev first
+> (500 ms, capped by the run's time left). When every source answers
+> `supports` at or above the threshold, `contradicts` at most 0.10 and
+> `same_subject` at least 0.90, and every page's injection probability is below
+> 0.35, the claim skips the verifiers, except a 10% audit share; any failure or
+> missing answer sends it to the verifiers as before.
+
 ### (5) Synthesize — *1–2 calls*
 
 Rank surviving claims by confidence, group by sub-question, and write the compact
@@ -215,6 +232,12 @@ mean source credibility `c̄`:
 `confidence ≈ w1·(1 − r/v) + w2·agreement(sources) + w3·c̄ + w4·min(n, 3)/3`,
 clamped 0–1. Weights are config, tuned **offline** (parent §"improvement is
 offline"), never at runtime.
+
+> **Amendment 2026-12-02 (feature 073): Jev-settled claims.** A claim Jev
+> settles is `unverified`, never `confirmed` or `contested`; its confidence uses
+> the pinned `jev_settle_weight` (below 2/3) in place of the verifier agreement
+> term, so it stays below a confirmed claim with the same sources and
+> credibility, and it is left out of `refutation_rate`.
 
 ### 4.2 Overall confidence, coverage, and refutation rate
 

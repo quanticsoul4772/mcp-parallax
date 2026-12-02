@@ -71,7 +71,7 @@ No setup tasks: no new crates (plan §2).
 
 - [X] T027 Test: `parallax.jev.claims_settled`, `claims_audited` and `claims_blocked` equal the run's row counts, and are absent without on-mode claim rows, in src/observability.rs
 - [X] T028 Implement the telemetry attributes in src/observability.rs and the delta in specs/007-observability-layer/contracts/telemetry.md
-- [ ] T029 Amendments with exact text shown first: docs/design/RESEARCH_PRIMITIVE.md, docs/design/NEW_SERVER_DESIGN.md, docs/design/CORRECTIVE_SELECTION.md, the research tool description in src/server.rs, CLAUDE.md, CHANGELOG.md
+- [X] T029 Amendments with exact text shown first: docs/design/RESEARCH_PRIMITIVE.md, docs/design/NEW_SERVER_DESIGN.md, docs/design/CORRECTIVE_SELECTION.md, the research tool description in src/server.rs, CLAUDE.md, CHANGELOG.md
 - [ ] T030 Live example in shadow: the research rows keep `skip_decision` null and results are unchanged; the `on` path is covered by tests until a threshold is pinned
 - [ ] T031 Full gate: `cargo fmt --all -- --check && cargo clippy -j 2 --all-features --all-targets -- -D warnings && cargo test -j 2 --all-features --tests`
 - [ ] T032 Independent review of the diff by a fresh general-purpose subagent told to trace every caller; each finding asked before any fix
