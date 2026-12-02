@@ -1376,7 +1376,11 @@ async fn verify_or_settle(
         verify_params,
         deps.input_max_chars,
     );
-    let (Some(settle), Some(jev)) = (&deps.claim_settle, &deps.jev) else {
+    // 073 review finding 4: under a held revert the site records only, so
+    // the claim takes the shadow path (Jev beside verify).
+    let (Some(settle), Some(jev), false) =
+        (&deps.claim_settle, &deps.jev, jev_rows.settle_reverted())
+    else {
         return Ok(verify_beside_jev(deps, ceiling, source_meta, claim, jev_rows, verify).await);
     };
     match settle_first(ctx, settle, jev, claim).await {

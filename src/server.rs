@@ -1222,7 +1222,7 @@ impl Parallax {
         // 073: the run's rows are recorded; check the claims drift window
         // and, on a failure, store the revert and export its span.
         if let Some(key) = &claims_key {
-            self.check_claims_drift(key).await;
+            self.check_claims_drift(key, &jev_rows).await;
         }
         result
     }
@@ -1245,8 +1245,17 @@ impl Parallax {
     }
 
     /// 073: after a run's rows are recorded, the claims drift check; a
-    /// failure stores the revert and exports its span.
-    async fn check_claims_drift(&self, key: &crate::storage::jev_claim_revert::ClaimRevertKey) {
+    /// failure stores the revert and exports its span. A run that started
+    /// under a held revert skips it: its claims took the shadow path, so the
+    /// window is unchanged (review finding 4).
+    async fn check_claims_drift(
+        &self,
+        key: &crate::storage::jev_claim_revert::ClaimRevertKey,
+        jev_rows: &crate::telemetry::JevShadow,
+    ) {
+        if jev_rows.settle_reverted() {
+            return;
+        }
         let id = uuid::Uuid::new_v4().to_string();
         match crate::jev::startup::evaluate_claims_drift(
             self.storage.as_ref(),
@@ -1607,6 +1616,83 @@ mod tests {
                 .as_ref()
                 .expect("research deps with an Exa key");
             assert_eq!(research.jev.is_some(), built, "{mode:?}");
+        }
+    }
+
+    // 073 review finding 4: a run that started under a held revert skips the
+    // post-run drift check, so a failing window stores no second revert; a run
+    // without one stores the revert.
+    #[tokio::test]
+    async fn a_run_under_a_held_revert_stores_no_new_revert() {
+        use crate::error::Outcome;
+        use crate::storage::jev::{JevOutcome, JevRecord, StoredSkipDecision};
+        use crate::storage::jev_claim_revert::ClaimRevertKey;
+        use crate::telemetry::JevShadow;
+        use crate::traits::classifier::{JevMode, JevSite};
+        let at = chrono::Utc::now() - chrono::Duration::hours(1);
+        let row = |i: i64, decision: StoredSkipDecision| JevRecord {
+            id: format!("claim-{i:03}"),
+            created_at: at + chrono::Duration::seconds(i),
+            server_session_id: "server-1".into(),
+            harness_session_id: None,
+            site: JevSite::ResearchClaims,
+            mode: JevMode::On,
+            // The window counts rows asked at the key's question version.
+            questions_json: serde_json::json!([{ "id": "relation_1", "version": 1 }]),
+            model_requested: "jev-1.14.0".into(),
+            model_answered: Some("jev-1.14.0".into()),
+            outcome: JevOutcome::Call(Outcome::Success),
+            error_class: None,
+            request_id: None,
+            latency_ms: Some(90),
+            input_tokens: Some(300),
+            cost_usd: None,
+            eval_id: None,
+            invocation_id: Some("run-1".into()),
+            claim_key: Some(format!("claim {i}")),
+            source_ids: Some(vec!["s1".into()]),
+            label_json: Some(
+                serde_json::json!({ "support": "refuted", "verify_prompt_version": 1 }),
+            ),
+            label_source: Some("claude-opus-4-8/research-verify".into()),
+            label_cost_usd: None,
+            cooldown_suppressed: None,
+            skip_decision: Some(decision),
+            state_json: None,
+            state_hash: None,
+            transcript_ref: None,
+            redaction_count: 0,
+            truncated: false,
+            applied: false,
+        };
+        let key = ClaimRevertKey {
+            jev_model: "jev-1.14.0".into(),
+            big_model: "claude-opus-4-8".into(),
+            question_version: 1,
+            verify_prompt_version: 1,
+        };
+        for reverted in [true, false] {
+            let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+            let mut rows: Vec<JevRecord> = (0..59)
+                .map(|i| row(i, StoredSkipDecision::Answers))
+                .collect();
+            rows.push(row(59, StoredSkipDecision::Audit));
+            storage.record_jev(&rows).await.unwrap();
+            let server = Parallax::new(
+                Arc::new(MockModelClient::new()),
+                storage.clone(),
+                Arc::new(SystemClock),
+                &test_config(),
+                false,
+            )
+            .unwrap();
+            let jev_rows = JevShadow::default();
+            if reverted {
+                jev_rows.set_settle_reverted();
+            }
+            server.check_claims_drift(&key, &jev_rows).await;
+            let stored = storage.claim_revert_for(&key).await.unwrap();
+            assert_eq!(stored.is_some(), !reverted, "reverted: {reverted}");
         }
     }
 

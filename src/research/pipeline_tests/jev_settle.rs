@@ -568,13 +568,34 @@ async fn a_settled_claims_confidence_ignores_jev_and_stays_below_confirmed() {
     );
 }
 
-// 073 T025 (FR-014, US6 scenario 1): while a revert holds, no claim settles:
-// a claim every source supports goes to the ensemble as blocked.
+// 073 T025 (FR-014, US6 scenario 1), review finding 4: while a revert holds,
+// no claim settles: a claim every source supports goes to the ensemble on the
+// shadow path, its Jev answers recorded with no skip decision.
 #[tokio::test]
 async fn while_a_revert_holds_no_claim_settles() {
     let mut fault = Fault::new(Arc::new(all_pass()));
     fault.run = unaudited_run("the shared claim holds");
     fault.reverted = true;
-    let run = fault_run(fault).await;
-    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "reverted");
+    let (result, verified, rows) = fault_run(fault).await;
+    let findings = result["key_findings"].as_array().unwrap();
+    assert!(!findings.is_empty(), "no findings");
+    for finding in findings {
+        let text = finding["claim"].as_str().unwrap();
+        assert_eq!(finding["settled_by"], "ensemble", "{text}");
+        assert!(
+            verified.iter().any(|p| p.contains(text)),
+            "{text} skipped the ensemble"
+        );
+        let row = rows
+            .iter()
+            .find(|r| {
+                r.site == JevSite::ResearchClaims
+                    && r.claim_key.as_deref() == Some(claim_key(text).as_str())
+            })
+            .unwrap_or_else(|| panic!("no row for {text}"));
+        assert_eq!(row.mode, JevMode::Shadow, "{text}");
+        assert_eq!(row.skip_decision, None, "{text}");
+        assert!(row.model_answered.is_some(), "{text}: no Jev answer");
+        assert!(!row.applied, "{text}");
+    }
 }
