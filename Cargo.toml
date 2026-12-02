@@ -59,7 +59,7 @@ uuid = { version = "1.23.3", features = ["v4"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls", "http2", "query"] }
 futures = "0.3.32"
 tokio-util = "0.7.18"
-z3 = { version = "0.24", features = ["bundled"] }
+z3 = { version = "0.25", features = ["bundled"] }
 evalexpr = "14"
 # Exact arithmetic for `check` (deterministic/exact.rs). All three were already
 # in the lockfile as transitive dependencies.
