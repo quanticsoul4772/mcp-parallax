@@ -78,8 +78,8 @@ No setup tasks: no new crates (plan §2).
 
 ## After merge (spec FR-018)
 
-- [ ] T033 Rebuild; about 15 research runs fill the confirmation set; run `research-claims-threshold` and `research-claims-confirm` (quickstart.md); a pin PR only if every term passes; then the owner's setup with the exact keys shown first
-- [ ] T034 After the pin PR merges and the owner's setup is changed, a live research run with the site on checks SC-001 (every settled claim `Unverified` with `settled_by: jev`), SC-004 (the ensemble share of non-excluded claims falls by at least 20%; the audited share lies within the 95% binomial range of 10%) and SC-005 (one row per claim, each joining its invocation; `refutation_rate` equals the ensemble-only rate)
+- [X] T033 Rebuild; about 15 research runs fill the confirmation set; run `research-claims-threshold` and `research-claims-confirm` (quickstart.md); a pin PR only if every term passes; then the owner's setup with the exact keys shown first — done 2026-12-02: 15 confirmation runs (129 positives, never-sent claims left out after #210); research-claims-threshold reported the tune rule unpinned (best recall lower bound 0.7996 at supports 1.00 over 220 positives), so no confirm look was taken and nothing is pinned; the site stays shadow
+- [X] T034 After the pin PR merges and the owner's setup is changed, a live research run with the site on checks SC-001 (every settled claim `Unverified` with `settled_by: jev`), SC-004 (the ensemble share of non-excluded claims falls by at least 20%; the audited share lies within the 95% binomial range of 10%) and SC-005 (one row per claim, each joining its invocation; `refutation_rate` equals the ensemble-only rate) — not applicable: no threshold was pinned (T033)
 
 ## Dependencies
 
