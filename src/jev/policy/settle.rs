@@ -21,6 +21,9 @@ pub struct ClaimThresholdEntry {
     pub question_version: u32,
     /// The verify prompt version.
     pub verify_prompt_version: u32,
+    /// The label construction the pin was measured against (074 D8): 0 for
+    /// 073's two-pass labels, 1 for 074's four-vote labels.
+    pub label_pass_version: u32,
     /// `supports` at or above this passes.
     pub supports_threshold: f64,
     /// The agreement term of a settled claim's confidence (FR-004).
@@ -44,12 +47,16 @@ pub struct ClaimOrderCheckEntry {
 /// same_subject questions), part of the pin key.
 pub const RESEARCH_CLAIM_QUESTION_VERSION: u32 = 1;
 
+/// The label-pass version config and the server look pins up under (074
+/// D8); a pin from a 074 look changes it with the entry.
+pub const RESEARCH_CLAIM_LABEL_PASS_VERSION: u32 = 0;
+
 /// Pinned thresholds: none until a confirmation look passes (FR-010).
 pub const RESEARCH_CLAIM_THRESHOLDS: &[ClaimThresholdEntry] = &[];
 /// Recorded order checks: none yet.
 pub const RESEARCH_CLAIM_ORDER_CHECKED: &[ClaimOrderCheckEntry] = &[];
 
-/// The entry for exactly this four-part key (spec FR-012).
+/// The entry for exactly this five-part key (spec FR-012, 074 D8).
 #[must_use]
 pub fn claim_threshold_for(
     table: &[ClaimThresholdEntry],
@@ -57,6 +64,7 @@ pub fn claim_threshold_for(
     ensemble_model: &str,
     question_version: u32,
     verify_prompt_version: u32,
+    label_pass_version: u32,
 ) -> Option<ClaimThresholdEntry> {
     table
         .iter()
@@ -65,6 +73,7 @@ pub fn claim_threshold_for(
                 && e.ensemble_model == ensemble_model
                 && e.question_version == question_version
                 && e.verify_prompt_version == verify_prompt_version
+                && e.label_pass_version == label_pass_version
         })
         .copied()
 }

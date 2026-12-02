@@ -1511,6 +1511,7 @@ fn claim_settle_for(
         config.routing.model_for(CallSite::ResearchVerify),
         crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
         crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+        crate::jev::policy::settle::RESEARCH_CLAIM_LABEL_PASS_VERSION,
     )
     .zip(crate::jev::policy::injection_threshold(&config.jev.model))
     .map(
@@ -1797,6 +1798,7 @@ mod tests {
             ensemble_model: ensemble,
             question_version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
             verify_prompt_version: crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+            label_pass_version: crate::jev::policy::settle::RESEARCH_CLAIM_LABEL_PASS_VERSION,
             supports_threshold: 0.9,
             jev_settle_weight: 0.5,
         };
@@ -1804,6 +1806,13 @@ mod tests {
         assert_eq!(settle.entry, entry);
         assert!((settle.injection_threshold - 0.35).abs() < f64::EPSILON);
         assert!(claim_settle_for(&config, &[]).is_none());
+        // 074 T003 (D8): an entry pinned under another label-pass version is
+        // not this configuration's entry.
+        let other_labels = ClaimThresholdEntry {
+            label_pass_version: 1,
+            ..entry
+        };
+        assert!(claim_settle_for(&config, &[other_labels]).is_none());
         config.jev.research_claims = JevMode::Shadow;
         assert!(claim_settle_for(&config, &[entry]).is_none());
     }

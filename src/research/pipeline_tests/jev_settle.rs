@@ -22,6 +22,7 @@ fn entry() -> ClaimThresholdEntry {
         ensemble_model: "claude-opus-4-8",
         question_version: 1,
         verify_prompt_version: 1,
+        label_pass_version: 0,
         supports_threshold: 0.9,
         jev_settle_weight: 0.5,
     }

@@ -206,6 +206,7 @@ fn settles(item: &ClaimItem, threshold: f64, injection_threshold: f64) -> bool {
         ensemble_model: "",
         question_version: 0,
         verify_prompt_version: 0,
+        label_pass_version: 0,
         supports_threshold: threshold,
         jev_settle_weight: 0.0,
     };

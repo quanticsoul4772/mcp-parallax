@@ -10,6 +10,7 @@ fn entry(supports: f64) -> ClaimThresholdEntry {
         ensemble_model: "claude-opus-4-8",
         question_version: 1,
         verify_prompt_version: 1,
+        label_pass_version: 0,
         supports_threshold: supports,
         jev_settle_weight: 0.5,
     }
@@ -166,6 +167,25 @@ fn claim_level_reasons_come_first() {
     );
     assert!(RESEARCH_CLAIM_THRESHOLDS.is_empty());
     assert!(RESEARCH_CLAIM_ORDER_CHECKED.is_empty());
+}
+
+// 074 T003 (D8): the label-pass version is part of the pin key, and config
+// and the server look up 073's labels (0) until a 074 pin.
+#[test]
+fn the_label_pass_version_is_part_of_the_pin_key() {
+    let v1 = ClaimThresholdEntry {
+        label_pass_version: 1,
+        ..entry(0.9)
+    };
+    let v0 = entry(0.9);
+    let lookup = |table: &[ClaimThresholdEntry], labels| {
+        claim_threshold_for(table, "jev-1.14.0", "claude-opus-4-8", 1, 1, labels)
+    };
+    assert_eq!(lookup(&[v1], 1), Some(v1));
+    assert_eq!(lookup(&[v1], 0), None);
+    assert_eq!(lookup(&[v0], 1), None);
+    assert_eq!(lookup(&[v0, v1], 0), Some(v0));
+    assert_eq!(RESEARCH_CLAIM_LABEL_PASS_VERSION, 0);
 }
 
 // 073 T012 (FR-006, research R7): the audit draw is repeatable, keyed by run

@@ -349,7 +349,8 @@ pub fn resolve_research_claims(
     order_checks: &[crate::jev::policy::settle::ClaimOrderCheckEntry],
 ) -> Result<crate::traits::classifier::JevMode, ConfigError> {
     use crate::jev::policy::settle::{
-        claim_order_checked, claim_threshold_for, RESEARCH_CLAIM_QUESTION_VERSION as VERSION,
+        claim_order_checked, claim_threshold_for, RESEARCH_CLAIM_LABEL_PASS_VERSION,
+        RESEARCH_CLAIM_QUESTION_VERSION as VERSION,
     };
     use crate::traits::classifier::JevMode;
     let threshold = claim_threshold_for(
@@ -358,6 +359,7 @@ pub fn resolve_research_claims(
         ensemble_model,
         VERSION,
         verify_prompt_version,
+        RESEARCH_CLAIM_LABEL_PASS_VERSION,
     )
     .is_some();
     let order = claim_order_checked(
@@ -2046,6 +2048,7 @@ mod tests {
                     ensemble_model: ENSEMBLE,
                     question_version: 1,
                     verify_prompt_version: 1,
+                    label_pass_version: 0,
                     supports_threshold: 0.9,
                     jev_settle_weight: 0.5,
                 }
@@ -2111,6 +2114,11 @@ mod tests {
                     },
                     ClaimThresholdEntry {
                         verify_prompt_version: 2,
+                        ..entry()
+                    },
+                    // 074 T003 (D8): a 074 pin is not read under 073's labels.
+                    ClaimThresholdEntry {
+                        label_pass_version: 1,
                         ..entry()
                     },
                 ] {
