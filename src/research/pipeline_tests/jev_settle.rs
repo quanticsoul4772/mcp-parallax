@@ -298,6 +298,12 @@ impl Fault {
 /// Run one fault with the site on; returns the result, the verify requests
 /// and the Jev rows.
 async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
+    let (result, verified, rows, _) = fault_run_timed(fault).await;
+    (result, verified, rows)
+}
+
+/// [`fault_run`], plus the run's Jev critical-path milliseconds.
+async fn fault_run_timed(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>, u64) {
     let verify_log: VerifyLog = Arc::default();
     let log = Arc::clone(&verify_log);
     let refute = fault.refute;
@@ -369,10 +375,12 @@ async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
     .await
     .unwrap();
     let verified = verify_log.lock().unwrap().clone();
+    let prep_ms = rows.prep_ms();
     (
         serde_json::to_value(&result).unwrap(),
         verified,
         rows.take(),
+        prep_ms,
     )
 }
 
@@ -425,6 +433,14 @@ async fn a_jev_that_never_answers_sends_the_claim_to_the_ensemble_within_the_dea
         "waited on Jev"
     );
     assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "never answers");
+}
+
+// 073 review finding 6: under `on` the wait for Jev comes before verify, so
+// it counts toward the run's Jev critical-path time.
+#[tokio::test]
+async fn the_wait_for_jev_counts_toward_the_critical_path() {
+    let (_, _, _, prep_ms) = fault_run_timed(Fault::new(Arc::new(Never))).await;
+    assert!(prep_ms >= 500, "critical path {prep_ms} ms");
 }
 
 // 073 T014 (FR-002): a provider error sends the claim to the ensemble.

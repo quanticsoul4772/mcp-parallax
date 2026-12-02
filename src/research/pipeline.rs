@@ -1455,6 +1455,9 @@ async fn settle_first(
     let sources = jev_sources(source_meta, claim);
     let asked: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
     let key = claim_key(&claim.text);
+    // Review finding 6: under `on` Jev runs before verify, so preparation and
+    // the wait for its answer are both on the claim's critical path.
+    let started = std::time::Instant::now();
     let prepared = prepare_claim(jev, &claim.text, &key, &sources, deps.clock.now());
     let (mut row, excluded) = match prepared {
         PreparedClaim::Done(row) => {
@@ -1466,6 +1469,7 @@ async fn settle_first(
             (ask_claim(jev, *row, *request, time_left).await, false)
         }
     };
+    jev_rows.add_prep(started.elapsed());
     row.mode = crate::traits::classifier::JevMode::On;
     let answers = source_answers(&row, &jev.model, claim, &asked, source_meta);
     let decision = settle_decision(&SettleInput {
