@@ -414,4 +414,35 @@ mod tests {
             Value::String("unverified".into())
         );
     }
+
+    // 073 T018 (FR-007): the contract's settled_by enum and SettledBy::ALL
+    // name the same values, both ways.
+    #[test]
+    fn settled_by_matches_the_contract_enum_both_ways() {
+        use crate::research::SettledBy;
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../specs/004-research-layer/contracts/research.tool.json"
+        ))
+        .unwrap();
+        let mut published: Vec<String> = contract["outputSchema"]["properties"]["key_findings"]
+            ["items"]["properties"]["settled_by"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        published.sort();
+        let mut code: Vec<String> = SettledBy::ALL
+            .iter()
+            .map(|v| {
+                serde_json::to_value(v)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        code.sort();
+        assert_eq!(code, published);
+    }
 }

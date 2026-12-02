@@ -41,9 +41,9 @@ No setup tasks: no new crates (plan §2).
 
 **Independent test**: a settled claim's confidence ignores Jev's probability and stays under a `Confirmed` claim with the same sources and credibility; `refutation_rate` ignores it.
 
-- [ ] T017 [US3] Test: `jev_settle_weight` is below 2/3; a settled claim's confidence does not change with Jev's probability and is below a `Confirmed` claim's with the same sources and credibility; `refutation_rate` excludes settled claims; a settled claim is never `Confirmed` or `Contested`, in src/research/verdict.rs
-- [ ] T018 [US3] Test: every finding carries `settled_by` and its values match the contract enum, in src/research/pipeline_tests.rs
-- [ ] T019 [US3] Implement the settled confidence (`jev_settle_weight` read from the threshold entry) and the `refutation_rate` exclusion in src/research/verdict.rs, `settled_by` on the finding type in src/research/mod.rs (done in T013), and the field in specs/004-research-layer/contracts/research.tool.json (done in T013 to keep the contract test passing)
+- [X] T017 [US3] Test: `jev_settle_weight` is below 2/3; a settled claim's confidence does not change with Jev's probability and is below a `Confirmed` claim's with the same sources and credibility; `refutation_rate` excludes settled claims; a settled claim is never `Confirmed` or `Contested`, in src/research/verdict.rs
+- [X] T018 [US3] Test: every finding carries `settled_by` and its values match the contract enum, in src/research/pipeline_tests.rs
+- [X] T019 [US3] Implement the settled confidence (`jev_settle_weight` read from the threshold entry) and the `refutation_rate` exclusion in src/research/verdict.rs, `settled_by` on the finding type in src/research/mod.rs (done in T013), and the field in specs/004-research-layer/contracts/research.tool.json (done in T013 to keep the contract test passing)
 
 ## Phase 6: User Story 4, the threshold is pinned only by measurement (P1)
 

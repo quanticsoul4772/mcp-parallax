@@ -274,6 +274,8 @@ struct Fault {
     input_max_chars: Option<usize>,
     long_claim: Option<String>,
     settle: bool,
+    run: String,
+    refute: Option<&'static str>,
 }
 
 impl Fault {
@@ -285,6 +287,8 @@ impl Fault {
             input_max_chars: None,
             long_claim: None,
             settle: true,
+            run: RUN.into(),
+            refute: None,
         }
     }
 }
@@ -294,6 +298,7 @@ impl Fault {
 async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
     let verify_log: VerifyLog = Arc::default();
     let log = Arc::clone(&verify_log);
+    let refute = fault.refute;
     let claims: Vec<String> = fault.long_claim.clone().map_or_else(
         || fault.claims.iter().map(|c| (*c).to_string()).collect(),
         |c| vec![c],
@@ -303,7 +308,11 @@ async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
         move |_| json!({ "claims": claims }),
         move |prompt, _| {
             log.lock().unwrap().push(prompt.to_string());
-            supported()
+            if refute.is_some_and(|r| prompt.contains(r)) {
+                json!({ "verdict": "refuted", "findings": ["the sources say otherwise"] })
+            } else {
+                supported()
+            }
         },
         |_| json!({ "answer": "It holds [s1].", "gaps": [], "gap_targets": [] }),
     );
@@ -342,7 +351,7 @@ async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
             injection_threshold: 0.35,
         });
     }
-    let rows = JevShadow::with_run_id(RUN);
+    let rows = JevShadow::with_run_id(&fault.run);
     let (result, _) = run_at(
         &deps,
         &params("does it hold?", Some(Depth::Quick)),
@@ -360,6 +369,15 @@ async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
         verified,
         rows.take(),
     )
+}
+
+/// A run id whose audit draw leaves `claim` unaudited.
+fn unaudited_run(claim: &str) -> String {
+    let key = claim_key(claim);
+    (0..10_000)
+        .map(|i| format!("run-{i}"))
+        .find(|r| !in_claim_audit_share(r, &key))
+        .expect("an unaudited run")
 }
 
 /// Every claim reached the ensemble, reports `settled_by: ensemble`, and its
@@ -497,4 +515,50 @@ async fn without_a_settle_configuration_jev_stays_in_shadow_beside_verify() {
         assert_eq!(row.mode, JevMode::Shadow);
         assert!(!row.applied);
     }
+}
+
+// 073 T017 (FR-005): refutation_rate counts only ensemble-verified claims:
+// with one settled claim and one refuted ensemble claim it is 1.0, not 0.5.
+#[tokio::test]
+async fn refutation_rate_counts_only_ensemble_verified_claims() {
+    let mut fault = Fault::new(Arc::new(all_pass()));
+    fault.claims = &["the shared claim holds", "the claim held 3 times"];
+    fault.refute = Some("3 times");
+    fault.run = unaudited_run("the shared claim holds");
+    let (result, _, _) = fault_run(fault).await;
+    let shared = result["key_findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["claim"] == "the shared claim holds")
+        .unwrap()
+        .clone();
+    assert_eq!(shared["settled_by"], "jev");
+    assert_eq!(result["refutation_rate"].as_f64(), Some(1.0));
+}
+
+// 073 T017 (FR-003, FR-004, US3): a settled claim is Unverified, its
+// confidence does not move with Jev's probability, and it is below a
+// Confirmed claim's with the same sources and credibility.
+#[tokio::test]
+async fn a_settled_claims_confidence_ignores_jev_and_stays_below_confirmed() {
+    let settled = |supports: f64| {
+        let mut fault = Fault::new(Arc::new(answering(PINNED, supports, 1.0)));
+        fault.run = unaudited_run("the shared claim holds");
+        fault_run(fault)
+    };
+    let (low, _, _) = settled(0.95).await;
+    let (high, _, _) = settled(1.0).await;
+    let finding = |r: &Value| r["key_findings"][0].clone();
+    assert_eq!(finding(&low)["settled_by"], "jev");
+    assert_eq!(finding(&low)["support"], "unverified");
+    assert_eq!(finding(&low)["confidence"], finding(&high)["confidence"]);
+    let mut confirmed = Fault::new(Arc::new(all_pass()));
+    confirmed.settle = false;
+    let (ensemble, _, _) = fault_run(confirmed).await;
+    assert_eq!(finding(&ensemble)["support"], "confirmed");
+    assert!(
+        finding(&low)["confidence"].as_f64().unwrap()
+            < finding(&ensemble)["confidence"].as_f64().unwrap()
+    );
 }

@@ -76,7 +76,13 @@ pub fn assemble_result(outcome: Outcome<'_>, stats: Stats) -> ResearchResult {
         .collect();
 
     // FR-009a: refuted claims are excluded from confidence and surfaced here.
-    let refutation_rate = verdict::refutation_rate(refuted.len(), refuted.len() + surviving.len());
+    // 073 FR-005: claims Jev settled are not counted as verified.
+    let ensemble_surviving = surviving
+        .iter()
+        .filter(|v| v.settled_by == crate::research::SettledBy::Ensemble)
+        .count();
+    let refutation_rate =
+        verdict::refutation_rate(refuted.len(), refuted.len() + ensemble_surviving);
 
     // Sources: only what the grounding kept (uncited pruned).
     let sources: Vec<SourceRef> = grounded_ids

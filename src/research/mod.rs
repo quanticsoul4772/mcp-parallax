@@ -257,6 +257,11 @@ pub enum SettledBy {
     Ensemble,
 }
 
+impl SettledBy {
+    /// Every value, in declaration order (bound to the contract by a test).
+    pub const ALL: [Self; 2] = [Self::Jev, Self::Ensemble];
+}
+
 /// Support standing of a verified claim (FR-004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]

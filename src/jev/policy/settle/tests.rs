@@ -190,3 +190,12 @@ fn the_claim_audit_draw_is_repeatable_and_near_ten_percent() {
         .collect();
     assert_ne!(first, other);
 }
+
+// 073 T017 (FR-004): every pinned settle weight is below 2/3, the share every
+// Confirmed agreement exceeds; guards each future pin.
+#[test]
+fn every_pinned_settle_weight_is_below_two_thirds() {
+    for entry in RESEARCH_CLAIM_THRESHOLDS {
+        assert!(entry.jev_settle_weight < 2.0 / 3.0, "{entry:?}");
+    }
+}
