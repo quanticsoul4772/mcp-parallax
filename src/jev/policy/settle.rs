@@ -40,10 +40,51 @@ pub struct ClaimOrderCheckEntry {
     pub verify_prompt_version: u32,
 }
 
+/// The research-claim Jev question version (064's relation and
+/// same_subject questions), part of the pin key.
+pub const RESEARCH_CLAIM_QUESTION_VERSION: u32 = 1;
+
 /// Pinned thresholds: none until a confirmation look passes (FR-010).
 pub const RESEARCH_CLAIM_THRESHOLDS: &[ClaimThresholdEntry] = &[];
 /// Recorded order checks: none yet.
 pub const RESEARCH_CLAIM_ORDER_CHECKED: &[ClaimOrderCheckEntry] = &[];
+
+/// The entry for exactly this four-part key (spec FR-012).
+#[must_use]
+pub fn claim_threshold_for(
+    table: &[ClaimThresholdEntry],
+    jev_model: &str,
+    ensemble_model: &str,
+    question_version: u32,
+    verify_prompt_version: u32,
+) -> Option<ClaimThresholdEntry> {
+    table
+        .iter()
+        .find(|e| {
+            e.jev_model == jev_model
+                && e.ensemble_model == ensemble_model
+                && e.question_version == question_version
+                && e.verify_prompt_version == verify_prompt_version
+        })
+        .copied()
+}
+
+/// Whether an order check is recorded for exactly this four-part key.
+#[must_use]
+pub fn claim_order_checked(
+    table: &[ClaimOrderCheckEntry],
+    jev_model: &str,
+    ensemble_model: &str,
+    question_version: u32,
+    verify_prompt_version: u32,
+) -> bool {
+    table.iter().any(|e| {
+        e.jev_model == jev_model
+            && e.ensemble_model == ensemble_model
+            && e.question_version == question_version
+            && e.verify_prompt_version == verify_prompt_version
+    })
+}
 
 /// Why a source has no usable answer (spec FR-002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

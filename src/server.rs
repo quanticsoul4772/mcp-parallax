@@ -618,7 +618,28 @@ impl Parallax {
                 concurrency: usize::from(config.research_concurrency),
                 max_age_hours: config.exa_max_age_hours,
                 jev: claim_jev,
-                claim_settle: None,
+                // 073: with research claims on, the pinned entry and 065's
+                // injection threshold; config allows `on` only when the entry exists.
+                claim_settle: if config.jev.research_claims
+                    == crate::traits::classifier::JevMode::On
+                {
+                    crate::jev::policy::settle::claim_threshold_for(
+                        crate::jev::policy::settle::RESEARCH_CLAIM_THRESHOLDS,
+                        &config.jev.model,
+                        config.routing.model_for(CallSite::ResearchVerify),
+                        crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
+                        crate::modes::verify::VERIFY_PROMPT_VERSION,
+                    )
+                    .zip(crate::jev::policy::injection_threshold(&config.jev.model))
+                    .map(|(entry, injection_threshold)| {
+                        crate::research::pipeline::ClaimSettle {
+                            entry,
+                            injection_threshold,
+                        }
+                    })
+                } else {
+                    None
+                },
                 jev_injection: injection_jev,
             })),
             None => None,

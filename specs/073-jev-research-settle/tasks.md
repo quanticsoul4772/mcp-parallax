@@ -57,8 +57,8 @@ No setup tasks: no new crates (plan §2).
 
 **Independent test**: config resolves each mode as the spec states and refuses `on` without a pinned entry.
 
-- [ ] T023 [US5] Test: `on` is accepted with a matching entry and is a startup error naming the variable without one; an entry differing from the configuration in any one of the four key parts counts as unpinned (unset resolves to `shadow`, `on` is a startup error); unset resolves to `on` with the key and an entry, `shadow` with the key otherwise, `off` without the key; an unknown value is an error; `--help` and the README state the unset rule, in src/config.rs and src/main.rs (the README test change is stated in this task)
-- [ ] T024 [US5] Implement the research-claims mode resolution in src/config.rs, `--help` in src/main.rs, and the README row
+- [X] T023 [US5] Test: `on` is accepted with a matching entry and is a startup error naming the variable without one; an entry differing from the configuration in any one of the four key parts counts as unpinned (unset resolves to `shadow`, `on` is a startup error); unset resolves to `on` with the key and an entry, `shadow` with the key otherwise, `off` without the key; an unknown value is an error; `--help` and the README state the unset rule, in src/config.rs and src/main.rs (the README test change is stated in this task)
+- [X] T024 [US5] Implement the research-claims mode resolution in src/config.rs, `--help` in src/main.rs, the README row, and the server wiring that builds `ClaimSettle` from the matching entry when the mode is `on` (src/server.rs)
 
 ## Phase 8: User Story 6, drift reverts the site to recording only (P2)
 

@@ -136,7 +136,9 @@ pub struct JevSettings {
     /// and `off` without; `Config::from_env` then makes it `on` when a threshold
     /// entry and an order-check entry match the Jev and review models (071).
     pub turn_review: crate::traits::classifier::JevMode,
-    /// `PARALLAX_JEV_MODE_RESEARCH_CLAIMS`, default `shadow` with the key, `off` without.
+    /// `PARALLAX_JEV_MODE_RESEARCH_CLAIMS`: `resolve` gives `shadow` with the key
+    /// and `off` without; `Config::from_env` then makes it `on` when a threshold
+    /// entry and an order-check entry match the four-part key (073).
     pub research_claims: crate::traits::classifier::JevMode,
     /// `PARALLAX_JEV_MODE_RESEARCH_INJECTION`, default `on` with the key and a pinned threshold (else `shadow`), `off` without; the only site
     /// that accepts `on`, and only with a pinned threshold (065).
@@ -246,21 +248,8 @@ impl JevSettings {
             })?;
             // 071: turn review accepts `on`; its threshold and order-check
             // entries are checked in `Config::from_env` (resolve_turn_review).
-            // 072: so does turn signals (resolve_turn_signals).
-            if mode == JevMode::On
-                && !matches!(
-                    site,
-                    JevSite::ResearchInjection
-                        | JevSite::ToolRisk
-                        | JevSite::TurnReview
-                        | JevSite::TurnSignals
-                )
-            {
-                return Err(ConfigError::Jev(format!(
-                    "`{name}` is `on`, but only RESEARCH_INJECTION, TOOL_RISK, TURN_REVIEW and \
-                     TURN_SIGNALS accept `on`; use `off` or `shadow`"
-                )));
-            }
+            // 072: so does turn signals (resolve_turn_signals); 073: and
+            // research claims (resolve_research_claims). Every site accepts it.
             if mode != JevMode::Off && settings.api_key.is_none() {
                 return Err(ConfigError::Jev(format!(
                     "`{name}` is `{}` but TYPESAFE_API_KEY is not set",
@@ -299,6 +288,67 @@ impl JevSettings {
             )));
         }
         Ok(settings)
+    }
+}
+
+/// 073: research claims' final mode (spec FR-013).
+///
+/// `on` needs a threshold entry and an order check for exactly the Jev model,
+/// the ensemble model, [`RESEARCH_CLAIM_QUESTION_VERSION`] and the verify
+/// prompt version; unset is `on` with the key and both, `shadow` with the key
+/// otherwise, `off` without.
+///
+/// [`RESEARCH_CLAIM_QUESTION_VERSION`]: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION
+///
+/// # Errors
+///
+/// [`ConfigError::Jev`] naming the variable and the key when `on` is set
+/// without both entries.
+pub fn resolve_research_claims(
+    set: Option<crate::traits::classifier::JevMode>,
+    has_key: bool,
+    jev_model: &str,
+    ensemble_model: &str,
+    verify_prompt_version: u32,
+    thresholds: &[crate::jev::policy::settle::ClaimThresholdEntry],
+    order_checks: &[crate::jev::policy::settle::ClaimOrderCheckEntry],
+) -> Result<crate::traits::classifier::JevMode, ConfigError> {
+    use crate::jev::policy::settle::{
+        claim_order_checked, claim_threshold_for, RESEARCH_CLAIM_QUESTION_VERSION as VERSION,
+    };
+    use crate::traits::classifier::JevMode;
+    let threshold = claim_threshold_for(
+        thresholds,
+        jev_model,
+        ensemble_model,
+        VERSION,
+        verify_prompt_version,
+    )
+    .is_some();
+    let order = claim_order_checked(
+        order_checks,
+        jev_model,
+        ensemble_model,
+        VERSION,
+        verify_prompt_version,
+    );
+    match set {
+        Some(JevMode::On) => {
+            let missing = match (threshold, order) {
+                (true, true) => return Ok(JevMode::On),
+                (false, _) => "threshold entry",
+                (true, false) => "recorded order check",
+            };
+            Err(ConfigError::Jev(format!(
+                "`PARALLAX_JEV_MODE_RESEARCH_CLAIMS` is `on`, but no {missing} exists for Jev \
+                 model `{jev_model}`, ensemble model `{ensemble_model}`, question version \
+                 {VERSION}, verify prompt version {verify_prompt_version}; use `shadow` or `off`"
+            )))
+        }
+        Some(mode) => Ok(mode),
+        None if !has_key => Ok(JevMode::Off),
+        None if threshold && order => Ok(JevMode::On),
+        None => Ok(JevMode::Shadow),
     }
 }
 
@@ -749,6 +799,23 @@ impl Config {
             &jev.model,
             crate::jev::policy::signals::TURN_SIGNAL_THRESHOLDS,
             crate::jev::policy::signals::TURN_SIGNAL_ORDER_CHECKED,
+        )?;
+        // 073: research claims' final mode needs the routed verify model and
+        // whether its variable was set.
+        let research_claims_set = std::env::var_os(format!(
+            "{JEV_MODE_PREFIX}{}",
+            crate::traits::classifier::JevSite::ResearchClaims.suffix()
+        ))
+        .is_some()
+        .then_some(jev.research_claims);
+        jev.research_claims = resolve_research_claims(
+            research_claims_set,
+            jev.api_key.is_some(),
+            &jev.model,
+            routing.model_for(crate::routing::CallSite::ResearchVerify),
+            crate::modes::verify::VERIFY_PROMPT_VERSION,
+            crate::jev::policy::settle::RESEARCH_CLAIM_THRESHOLDS,
+            crate::jev::policy::settle::RESEARCH_CLAIM_ORDER_CHECKED,
         )?;
 
         Ok(Self {
@@ -1913,16 +1980,127 @@ mod tests {
             }
         }
 
+        // 073 T023 (FR-013): `on` passes the first stage for research claims;
+        // the pinned-entry check is resolve_research_claims's.
         #[test]
-        fn on_is_not_accepted_in_064() {
-            let err =
+        fn research_claims_on_passes_the_first_stage() {
+            let settings =
                 JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_MODE_RESEARCH_CLAIMS", "on")]))
-                    .unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("PARALLAX_JEV_MODE_RESEARCH_CLAIMS"),
-                "{err}"
-            );
+                    .unwrap();
+            assert_eq!(settings.research_claims, JevMode::On);
+        }
+
+        mod research_claims_resolution {
+            use super::*;
+            use crate::config::resolve_research_claims;
+            use crate::error::ConfigError;
+            use crate::jev::policy::settle::{ClaimOrderCheckEntry, ClaimThresholdEntry};
+
+            const JEV: &str = "jev-1.14.0";
+            const ENSEMBLE: &str = "claude-opus-4-8";
+
+            fn entry() -> ClaimThresholdEntry {
+                ClaimThresholdEntry {
+                    jev_model: JEV,
+                    ensemble_model: ENSEMBLE,
+                    question_version: 1,
+                    verify_prompt_version: 1,
+                    supports_threshold: 0.9,
+                    jev_settle_weight: 0.5,
+                }
+            }
+
+            fn order() -> ClaimOrderCheckEntry {
+                ClaimOrderCheckEntry {
+                    jev_model: JEV,
+                    ensemble_model: ENSEMBLE,
+                    question_version: 1,
+                    verify_prompt_version: 1,
+                }
+            }
+
+            fn resolve(
+                set: Option<JevMode>,
+                has_key: bool,
+                entries: &[ClaimThresholdEntry],
+                orders: &[ClaimOrderCheckEntry],
+            ) -> Result<JevMode, ConfigError> {
+                resolve_research_claims(set, has_key, JEV, ENSEMBLE, 1, entries, orders)
+            }
+
+            // 073 T023 (FR-013): `on` with a matching entry and order check is `on`.
+            #[test]
+            fn on_with_a_matching_entry_and_order_check_is_on() {
+                assert_eq!(
+                    resolve(Some(JevMode::On), true, &[entry()], &[order()]).unwrap(),
+                    JevMode::On
+                );
+            }
+
+            // 073 T023 (FR-013, US5 scenario 1): `on` without an entry or an
+            // order check is an error naming the variable, on one line.
+            #[test]
+            fn on_without_an_entry_or_order_check_names_the_variable() {
+                for (entries, orders) in [(vec![], vec![order()]), (vec![entry()], vec![])] {
+                    let err = resolve(Some(JevMode::On), true, &entries, &orders)
+                        .unwrap_err()
+                        .to_string();
+                    assert!(err.contains("PARALLAX_JEV_MODE_RESEARCH_CLAIMS"), "{err}");
+                    assert!(err.contains(JEV) && err.contains(ENSEMBLE), "{err}");
+                    assert!(!err.contains('\n'), "{err:?}");
+                }
+            }
+
+            // 073 T023 (FR-012, US2 scenario 3): an entry differing from the
+            // configuration in any one key part counts as unpinned.
+            #[test]
+            fn an_entry_differing_in_any_key_part_counts_as_unpinned() {
+                for other in [
+                    ClaimThresholdEntry {
+                        jev_model: "jev-1.15.0",
+                        ..entry()
+                    },
+                    ClaimThresholdEntry {
+                        ensemble_model: "claude-sonnet-5-5",
+                        ..entry()
+                    },
+                    ClaimThresholdEntry {
+                        question_version: 2,
+                        ..entry()
+                    },
+                    ClaimThresholdEntry {
+                        verify_prompt_version: 2,
+                        ..entry()
+                    },
+                ] {
+                    assert_eq!(
+                        resolve(None, true, &[other], &[order()]).unwrap(),
+                        JevMode::Shadow
+                    );
+                    assert!(resolve(Some(JevMode::On), true, &[other], &[order()]).is_err());
+                }
+            }
+
+            // 073 T023 (FR-013): unset is `on` with the key and an entry,
+            // `shadow` with the key, `off` without; explicit modes are kept.
+            #[test]
+            fn unset_resolves_by_key_and_entry_and_explicit_modes_are_kept() {
+                assert_eq!(
+                    resolve(None, true, &[entry()], &[order()]).unwrap(),
+                    JevMode::On
+                );
+                assert_eq!(resolve(None, true, &[], &[]).unwrap(), JevMode::Shadow);
+                assert_eq!(
+                    resolve(None, false, &[entry()], &[order()]).unwrap(),
+                    JevMode::Off
+                );
+                for mode in [JevMode::Off, JevMode::Shadow] {
+                    assert_eq!(
+                        resolve(Some(mode), true, &[entry()], &[order()]).unwrap(),
+                        mode
+                    );
+                }
+            }
         }
 
         #[test]
