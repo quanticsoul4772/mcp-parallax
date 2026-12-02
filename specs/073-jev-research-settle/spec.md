@@ -106,7 +106,7 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 - A cancelled run: rows for claims already decided are still written, as 064.
 - The audit draw is independent of the claim's content and of Jev's probability.
 - A source flagged by the 063 pattern screen excludes the claim in code before any Jev request, as 064.
-- The confirmation set at the starting data holds about 66 positives on average, but whole-run assignment can leave it below 59; the count gate (FR-010a) then refuses the look. One miss fails the 0-miss rule, and the 1-miss rule needs 93 confirmation positives.
+- The confirmation set holds only runs recorded after the 2026-12-01 count, so it starts empty; at about 4 positives per run, about 15 new runs reach 59, and the count gate (FR-010a) refuses the look until then. One miss fails the 0-miss rule, and the 1-miss rule needs 93 confirmation positives.
 
 ## Requirements *(mandatory)*
 
@@ -120,7 +120,7 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 - **FR-005**: `refutation_rate` MUST exclude Jev-settled claims from its denominator.
 - **FR-006**: A random 10% of claims that meet FR-001 MUST still go to the ensemble; for those, the reported finding MUST come from the ensemble and the ensemble's agreement MUST be recorded beside Jev's answers.
 - **FR-007**: Every finding MUST carry `settled_by: jev | ensemble`, and the research result contract MUST describe the field.
-- **FR-008**: The tune/confirm split MUST assign rows by research run, deterministically, with about 30% of runs in the confirmation set, before the first confirmation look.
+- **FR-008**: The tune/confirm split MUST assign rows by research run, deterministically: the 55 research runs read by the unrequested count of 2026-12-01 (Confirmation looks) MUST be in the tune set, and every research run recorded after that count MUST be in the confirmation set, fixed before the first confirmation look.
 - **FR-009**: Thresholds MUST be chosen on the tune set by this rule, stated before any confirmation look: the lowest supports threshold on a fixed grid whose tune-set recall bound meets the target, with the contradicts threshold fixed at a stated low value.
 - **FR-010**: A threshold MUST be pinned only when the confirmation set shows all of: a one-sided 95% lower bound on recall over positives (claims the ensemble labeled refuted or contested) of at least 0.95, taking the lower of the Clopper-Pearson bound and a bootstrap bound clustered by research run; an upper bound on the wrong-settle rate (Jev-settled claims the ensemble labeled refuted or contested) at or below 2%; a lower bound on the skip share at or above 20%; and better results than always-skip and never-skip. The cluster count MUST be reported.
 - **FR-010a**: Right after the split, the confirmation set's positives MUST be counted from the ensemble labels alone; with fewer than 59, the confirmation look MUST be refused without being logged, and the report MUST state the count and how many more positives are needed.
@@ -157,8 +157,8 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 - A research run (one invocation) is the cluster for the split and the bootstrap.
 - The fixed grid, the contradicts threshold value and the bootstrap resample count are plan decisions.
 - Jev-settled claims save ensemble calls; the run's token and time budgets are otherwise unchanged.
-- At the starting data the confirmation set holds about 66 positives, enough for the 0-miss rule only; collecting more is a separate decision.
+- At the starting data the confirmation set is empty; about 15 research runs recorded after the 2026-12-01 count are expected to bring it to 59 positives.
 
 ## Confirmation looks
 
-- 2026-12-01: an unrequested read-only count by the agent read all 4201 Jev-asked research claim rows (55 research runs), including the rows the confirmation set (FR-008) will hold. It applied the settle conditions without the injection condition and without the tune/confirmation split. It was not a planned look under FR-011; the plan decides how these rows are treated.
+- 2026-12-01: an unrequested read-only count by the agent read all 4201 Jev-asked research claim rows (55 research runs), including the rows the confirmation set (FR-008) will hold. It applied the settle conditions without the injection condition and without the tune/confirmation split. It was not a planned look under FR-011; these 55 runs are tune only (FR-008).
