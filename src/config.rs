@@ -291,6 +291,41 @@ impl JevSettings {
     }
 }
 
+/// 073 review finding 3: research claims' mode after the injection check.
+///
+/// A claim settles only on a page's injection answer below 065's threshold
+/// (FR-001), so `on` needs the injection site not `off` and a pinned injection
+/// threshold for the Jev model. Without both, an explicit `on` is an error and
+/// an unset value resolved to `on` becomes `shadow`; other modes pass through.
+///
+/// # Errors
+///
+/// [`ConfigError::Jev`] naming the variables when `on` is set explicitly
+/// without a usable injection check.
+pub fn require_claims_injection(
+    resolved: crate::traits::classifier::JevMode,
+    set: Option<crate::traits::classifier::JevMode>,
+    injection: crate::traits::classifier::JevMode,
+    injection_pinned: bool,
+) -> Result<crate::traits::classifier::JevMode, ConfigError> {
+    use crate::traits::classifier::JevMode;
+    if resolved != JevMode::On || (injection != JevMode::Off && injection_pinned) {
+        return Ok(resolved);
+    }
+    if set != Some(JevMode::On) {
+        return Ok(JevMode::Shadow);
+    }
+    let reason = if injection == JevMode::Off {
+        "`PARALLAX_JEV_MODE_RESEARCH_INJECTION` is `off`, so no page has an injection answer"
+    } else {
+        "`PARALLAX_JEV_MODEL` has no pinned injection threshold"
+    };
+    Err(ConfigError::Jev(format!(
+        "`PARALLAX_JEV_MODE_RESEARCH_CLAIMS` is `on`, but {reason}; a claim settles only \
+         on a page's injection answer, so use `shadow` or `off` for research claims"
+    )))
+}
+
 /// 073: research claims' final mode (spec FR-013).
 ///
 /// `on` needs a threshold entry and an order check for exactly the Jev model,
@@ -816,6 +851,12 @@ impl Config {
             crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
             crate::jev::policy::settle::RESEARCH_CLAIM_THRESHOLDS,
             crate::jev::policy::settle::RESEARCH_CLAIM_ORDER_CHECKED,
+        )?;
+        jev.research_claims = require_claims_injection(
+            jev.research_claims,
+            research_claims_set,
+            jev.research_injection,
+            crate::jev::policy::injection_threshold(&jev.model).is_some(),
         )?;
 
         Ok(Self {
@@ -2097,6 +2138,60 @@ mod tests {
                 for mode in [JevMode::Off, JevMode::Shadow] {
                     assert_eq!(
                         resolve(Some(mode), true, &[entry()], &[order()]).unwrap(),
+                        mode
+                    );
+                }
+            }
+
+            // 073 review finding 3 (FR-001, FR-013): explicit `on` fails startup
+            // when no page can carry an injection answer, naming the variables.
+            #[test]
+            fn explicit_on_without_a_usable_injection_check_is_an_error() {
+                use crate::config::require_claims_injection;
+                let on = Some(JevMode::On);
+                let off = require_claims_injection(JevMode::On, on, JevMode::Off, true)
+                    .unwrap_err()
+                    .to_string();
+                assert!(off.contains("PARALLAX_JEV_MODE_RESEARCH_CLAIMS"), "{off}");
+                assert!(
+                    off.contains("PARALLAX_JEV_MODE_RESEARCH_INJECTION"),
+                    "{off}"
+                );
+                assert!(!off.contains('\n'), "{off:?}");
+                let unpinned = require_claims_injection(JevMode::On, on, JevMode::Shadow, false)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    unpinned.contains("PARALLAX_JEV_MODE_RESEARCH_CLAIMS"),
+                    "{unpinned}"
+                );
+                assert!(unpinned.contains("PARALLAX_JEV_MODEL"), "{unpinned}");
+                assert!(!unpinned.contains('\n'), "{unpinned:?}");
+            }
+
+            // 073 review finding 3: an unset value resolved to `on` falls back to
+            // `shadow` without a usable injection check; with one it stays `on`;
+            // other modes pass through.
+            #[test]
+            fn unset_on_without_a_usable_injection_check_is_shadow() {
+                use crate::config::require_claims_injection;
+                for (injection, pinned) in [(JevMode::Off, true), (JevMode::On, false)] {
+                    assert_eq!(
+                        require_claims_injection(JevMode::On, None, injection, pinned).unwrap(),
+                        JevMode::Shadow
+                    );
+                }
+                for injection in [JevMode::Shadow, JevMode::On] {
+                    for set in [None, Some(JevMode::On)] {
+                        assert_eq!(
+                            require_claims_injection(JevMode::On, set, injection, true).unwrap(),
+                            JevMode::On
+                        );
+                    }
+                }
+                for mode in [JevMode::Off, JevMode::Shadow] {
+                    assert_eq!(
+                        require_claims_injection(mode, Some(mode), JevMode::Off, false).unwrap(),
                         mode
                     );
                 }
