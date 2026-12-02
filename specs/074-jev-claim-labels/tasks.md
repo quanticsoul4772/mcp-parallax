@@ -18,7 +18,7 @@
 - [ ] T005 [US1] Write failing tests in src/research/pipeline_tests/label_pass.rs: each depth gets `4 - verify_k` label passes (quick 3, standard 2, deep 1); the live verdict, support, confidence and refutation rate are unchanged; outside the measuring window no label pass runs
 - [ ] T006 [US1] Add src/research/label_pass.rs: run a clone of the research verify mode with `ensemble_k = 4 - verify_k` on the same claim and excerpts, on its own concurrency pool, outside the run's deadline and token ceiling, metered separately
 - [ ] T007 [US1] Add the four-vote fields (`label_pass_version`, `label_votes_supported`, `label_votes_refuted`, `label_votes_completed`) to the claim label and fold the label-pass votes into it in src/jev/shadow/claim.rs and src/research/pipeline.rs
-- [ ] T008 [US1] Make the research call wait for outstanding label passes, under their own time limit, before recording rows and returning; a timed-out or failed label pass leaves `label_votes_completed` below 4, in src/research/pipeline.rs
+- [ ] T008 [US1] Make the research call wait for outstanding label passes, for at most 120 seconds from when the live result is ready, before recording rows and returning; a timed-out or failed label pass leaves `label_votes_completed` below 4, in src/research/pipeline.rs
 - [ ] T009 [US1] Test that a research result's JSON is identical with and without label passes (SC-003), including a run whose label passes fail or time out, in src/research/pipeline_tests/label_pass.rs
 
 ## Phase 3: User Story 2 - A verifier-style Jev question (P1)
