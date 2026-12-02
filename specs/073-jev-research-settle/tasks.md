@@ -74,7 +74,7 @@ No setup tasks: no new crates (plan §2).
 - [X] T029 Amendments with exact text shown first: docs/design/RESEARCH_PRIMITIVE.md, docs/design/NEW_SERVER_DESIGN.md, docs/design/CORRECTIVE_SELECTION.md, the research tool description in src/server.rs, CLAUDE.md, CHANGELOG.md
 - [X] T030 Live example in shadow: the research rows keep `skip_decision` null and results are unchanged; the `on` path is covered by tests until a threshold is pinned
 - [X] T031 Full gate: `cargo fmt --all -- --check && cargo clippy -j 2 --all-features --all-targets -- -D warnings && cargo test -j 2 --all-features --tests`
-- [ ] T032 Independent review of the diff by a fresh general-purpose subagent told to trace every caller; each finding asked before any fix
+- [X] T032 Independent review of the diff by a fresh general-purpose subagent told to trace every caller; each finding asked before any fix
 
 ## After merge (spec FR-018)
 
