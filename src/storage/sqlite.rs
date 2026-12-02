@@ -870,6 +870,14 @@ impl Storage for SqliteStorage {
         super::jev_revert::drift_window(&self.pool, key, limit).await
     }
 
+    async fn claim_drift_window(
+        &self,
+        key: &super::jev_confirm_look::ConfirmKey,
+        limit: u32,
+    ) -> Result<Vec<super::jev::StoredSkipDecision>, AppError> {
+        super::jev_revert::claims_drift_window(&self.pool, key, limit).await
+    }
+
     async fn record_signal_revert(
         &self,
         revert: &super::jev_signal_revert::SignalRevert,

@@ -188,6 +188,55 @@ pub async fn drift_window(
         .collect()
 }
 
+/// The skip decisions of the last `limit` positive `on` research-claim rows
+/// for `key`, newest first.
+///
+/// 073 data model section 7: `answers` or `audit` rows the ensemble refuted
+/// or contested, with the key's Jev model answering, its ensemble model
+/// labeling, its question version asked and its verify prompt version on the
+/// label. [`drift_window`] is unchanged.
+///
+/// # Errors
+///
+/// [`AppError::Storage`] when the read fails or a value is unreadable.
+pub async fn claims_drift_window(
+    pool: &SqlitePool,
+    key: &crate::storage::jev_confirm_look::ConfirmKey,
+    limit: u32,
+) -> Result<Vec<StoredSkipDecision>, AppError> {
+    let prefix = format!("{}/", key.big_model);
+    let rows = sqlx::query(
+        "SELECT skip_decision FROM jev_records
+         WHERE site = ? AND mode = ? AND skip_decision IN (?, ?)
+           AND model_answered = ?
+           AND substr(label_source, 1, ?) = ?
+           AND EXISTS (SELECT 1 FROM json_each(questions_json) q
+                       WHERE json_extract(q.value, '$.version') = ?)
+           AND json_extract(label_json, '$.verify_prompt_version') = ?
+           AND json_extract(label_json, '$.support') IN ('refuted', 'contested')
+         ORDER BY created_at DESC, id DESC LIMIT ?",
+    )
+    .bind(key.site.as_str())
+    .bind(JevMode::On.as_str())
+    .bind(StoredSkipDecision::Answers.as_str())
+    .bind(StoredSkipDecision::Audit.as_str())
+    .bind(&key.jev_model)
+    .bind(i64::try_from(prefix.chars().count()).map_err(|_| bad("big_model", &key.big_model))?)
+    .bind(&prefix)
+    .bind(i64::from(key.question_version))
+    .bind(i64::from(key.verify_prompt_version))
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+    .map_err(storage_err("claims drift window"))?;
+    rows.iter()
+        .map(|row| {
+            let s: String = row.get("skip_decision");
+            StoredSkipDecision::parse(&s).ok_or_else(|| bad("skip_decision", &s))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -416,5 +465,141 @@ mod tests {
         let window = storage.turn_drift_window(&key(), 60).await.unwrap();
         let expected: Vec<StoredSkipDecision> = (5..65).rev().map(eligible).collect();
         assert_eq!(window, expected);
+    }
+
+    /// A research-claim `on` row for the claims drift window.
+    fn claim(
+        id: &str,
+        minutes: i64,
+        decision: StoredSkipDecision,
+        support: &str,
+        verify_prompt_version: Option<u32>,
+    ) -> JevRecord {
+        let mut label = serde_json::json!({
+            "support": support, "votes_supported": 0, "votes_refuted": 3,
+            "votes_completed": 3, "sources": 1
+        });
+        if let Some(v) = verify_prompt_version {
+            label["verify_prompt_version"] = serde_json::json!(v);
+        }
+        JevRecord {
+            site: JevSite::ResearchClaims,
+            harness_session_id: None,
+            questions_json: serde_json::json!([
+                { "id": "relation_1", "version": 1,
+                  "option_order": ["says_nothing", "contradicts", "supports"],
+                  "answer": "supports", "probabilities": null, "band": null },
+                { "id": "same_subject_1", "version": 1, "option_order": [],
+                  "answer": 0.97, "probabilities": null, "band": null }
+            ]),
+            eval_id: None,
+            invocation_id: Some("run-1".into()),
+            claim_key: Some(id.into()),
+            source_ids: Some(vec!["s1".into()]),
+            label_json: Some(label),
+            label_source: Some("claude-opus-4-8/research-verify".into()),
+            state_hash: None,
+            skip_decision: Some(decision),
+            applied: false,
+            ..turn(id, minutes, Some(decision), false)
+        }
+    }
+
+    // 073 T007 (data-model section 7): the last 60 `answers` or `audit` `on`
+    // research-claim rows the ensemble refuted or contested, for the exact
+    // four-part key, newest first; 071's turn window is unaffected.
+    #[tokio::test]
+    async fn the_claims_drift_window_is_the_last_60_positive_on_rows_for_the_four_part_key() {
+        use crate::storage::jev_confirm_look::ConfirmKey;
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        let positive = |m: i64| if m % 2 == 0 { "refuted" } else { "contested" };
+        let mut rows: Vec<JevRecord> = (0..65)
+            .map(|m| {
+                claim(
+                    &format!("eligible-{m:03}"),
+                    m,
+                    eligible(m),
+                    positive(m),
+                    Some(1),
+                )
+            })
+            .collect();
+        let mut shadow = claim(
+            "shadow",
+            102,
+            StoredSkipDecision::Answers,
+            "refuted",
+            Some(1),
+        );
+        shadow.mode = JevMode::Shadow;
+        let mut other_ensemble = claim(
+            "other-ensemble",
+            104,
+            StoredSkipDecision::Answers,
+            "refuted",
+            Some(1),
+        );
+        other_ensemble.label_source = Some("claude-sonnet-5-5/research-verify".into());
+        let mut other_jev = claim(
+            "other-jev",
+            105,
+            StoredSkipDecision::Audit,
+            "refuted",
+            Some(1),
+        );
+        other_jev.model_answered = Some("jev-1.15.0".into());
+        let mut version_2 = claim(
+            "version-2",
+            106,
+            StoredSkipDecision::Answers,
+            "refuted",
+            Some(1),
+        );
+        version_2.questions_json = serde_json::json!([
+            { "id": "relation_1", "version": 2,
+              "option_order": ["says_nothing", "contradicts", "supports"],
+              "answer": "supports", "probabilities": null, "band": null }
+        ]);
+        rows.extend([
+            claim(
+                "blocked",
+                100,
+                StoredSkipDecision::Blocked,
+                "refuted",
+                Some(1),
+            ),
+            claim("skipped", 101, StoredSkipDecision::Skip, "refuted", Some(1)),
+            shadow,
+            claim(
+                "negative",
+                103,
+                StoredSkipDecision::Answers,
+                "confirmed",
+                Some(1),
+            ),
+            other_ensemble,
+            other_jev,
+            version_2,
+            claim(
+                "prompt-2",
+                107,
+                StoredSkipDecision::Answers,
+                "refuted",
+                Some(2),
+            ),
+            claim("no-prompt", 108, StoredSkipDecision::Audit, "refuted", None),
+        ]);
+        storage.record_jev(&rows).await.unwrap();
+        let claims_key = ConfirmKey {
+            site: JevSite::ResearchClaims,
+            jev_model: "jev-1.14.0".into(),
+            big_model: "claude-opus-4-8".into(),
+            question_version: 1,
+            verify_prompt_version: 1,
+        };
+        let window = storage.claim_drift_window(&claims_key, 60).await.unwrap();
+        let expected: Vec<StoredSkipDecision> = (5..65).rev().map(eligible).collect();
+        assert_eq!(window, expected);
+        assert_eq!(storage.turn_drift_window(&key(), 60).await.unwrap(), vec![]);
     }
 }
