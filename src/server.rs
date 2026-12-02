@@ -1259,6 +1259,15 @@ impl Parallax {
         if jev_rows.settle_reverted() {
             return;
         }
+        // Re-review finding 2: another run may have stored a revert since this
+        // run started; checking the same window again would store a second.
+        match crate::jev::startup::claims_revert_holds(self.storage.as_ref(), key).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "research-claims revert lookup failed before the drift check");
+            }
+        }
         let id = uuid::Uuid::new_v4().to_string();
         match crate::jev::startup::evaluate_claims_drift(
             self.storage.as_ref(),
@@ -1711,6 +1720,38 @@ mod tests {
             let stored = storage.claim_revert_for(&key).await.unwrap();
             assert_eq!(stored.is_some(), !reverted, "reverted: {reverted}");
         }
+        // Re-review finding 2: a revert another run stored after this run
+        // started is found before the drift check, so no second row is stored.
+        let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+        let mut rows: Vec<JevRecord> = (0..59)
+            .map(|i| row(i, StoredSkipDecision::Answers))
+            .collect();
+        rows.push(row(59, StoredSkipDecision::Audit));
+        storage.record_jev(&rows).await.unwrap();
+        let server = Parallax::new(
+            Arc::new(MockModelClient::new()),
+            storage.clone(),
+            Arc::new(SystemClock),
+            &test_config(),
+            false,
+        )
+        .unwrap();
+        storage
+            .record_claim_revert(&crate::storage::jev_claim_revert::ClaimRevert {
+                id: "revert-by-another-run".into(),
+                created_at: at,
+                key: key.clone(),
+                caught: 59,
+                audited_misses: 1,
+                estimate: 0.86,
+                bound: 0.78,
+                target: 0.95,
+            })
+            .await
+            .unwrap();
+        server.check_claims_drift(&key, &JevShadow::default()).await;
+        let stored = storage.claim_revert_for(&key).await.unwrap().unwrap();
+        assert_eq!(stored.id, "revert-by-another-run");
     }
 
     // 073 review nit 2a: the research span's Jev mode is the higher of the
