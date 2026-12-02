@@ -39,7 +39,7 @@ Each decision below gives what was chosen, why, and what else was considered. Pl
 
 ## R6. Bootstrap quantile
 
-- **Decision**: the run-clustered bootstrap's 5th percentile is the one-sided 95% lower bound; `cluster_bootstrap` gains a quantile argument, and existing callers keep 2.5 and 97.5.
+- **Decision**: the run-clustered bootstrap's 5th percentile is the one-sided 95% lower bound; a sibling `cluster_bootstrap_at` returns any quantile of the same resamples, and `cluster_bootstrap` keeps 2.5 and 97.5.
 - **Rationale**: FR-010 names a one-sided 95% bound; the 2.5th percentile is a one-sided 97.5% bound.
 - **Alternatives**: keep the 2.5th percentile (stricter than the spec states).
 
@@ -62,6 +62,12 @@ Each decision below gives what was chosen, why, and what else was considered. Pl
 
 ## R10. Verify prompt version
 
-- **Decision**: `VERIFY_PROMPT_VERSION` in `src/modes/verify.rs`, starting at 1, part of the pin key.
+- **Decision**: `RESEARCH_VERIFY_PROMPT_VERSION` in `src/research/prompts.rs` beside `RESEARCH_VERIFY_TEMPLATE`, starting at 1, part of the pin key.
 - **Rationale**: FR-012. The ensemble's labels define the positives, so a verify prompt change voids the pin.
 - **Alternatives**: a hash of the prompt text (changes on wording-only edits too); leaving it out of the key.
+
+## R11. Rows without a verify prompt version
+
+- **Decision**: the measurement treats a research-claim row whose label has no `verify_prompt_version` as version 1.
+- **Rationale**: rows stored before T010 carry no field, and the verify prompt was unchanged (version 1) when they were labeled; the 55 tune runs are such rows.
+- **Alternatives**: ignore the version (version 1 rows would count toward a later version); require the field (drops every tune run).

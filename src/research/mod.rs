@@ -247,6 +247,21 @@ impl Depth {
     }
 }
 
+/// Who settled a claim (073 FR-007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SettledBy {
+    /// Jev settled it without the verify ensemble.
+    Jev,
+    /// The verify ensemble verified it.
+    Ensemble,
+}
+
+impl SettledBy {
+    /// Every value, in declaration order (bound to the contract by a test).
+    pub const ALL: [Self; 2] = [Self::Jev, Self::Ensemble];
+}
+
 /// Support standing of a verified claim (FR-004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -346,6 +361,9 @@ pub(crate) struct SourceRecord {
     pub(crate) injection_patterns: Vec<&'static str>,
     /// Jev's injection screen of the page (065), kept only with the site on.
     pub(crate) jev_injection: Option<crate::research::contract::JevInjection>,
+    /// 073: the screened injection probability, kept whatever the injection
+    /// site's mode, for the settle path; never published.
+    pub(crate) jev_injection_probability: Option<f64>,
 }
 
 /// A claim after verification.
@@ -359,6 +377,8 @@ pub struct VerifiedClaim {
     pub confidence: f32,
     /// Refutation/support findings from the winning side.
     pub findings: Vec<String>,
+    /// Who settled it (073).
+    pub settled_by: SettledBy,
 }
 
 /// Normalized dedup key for claims: lowercase, alphanumeric words joined by

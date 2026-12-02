@@ -213,6 +213,7 @@ async fn main() {
             deadline: Duration::from_millis(JEV_CLAIM_DEADLINE_MS),
         }),
         // 064's acceptance covers the claim site only; 065 has its own example.
+        claim_settle: None,
         jev_injection: None,
     };
     let rows = JevShadow::default();
@@ -370,6 +371,21 @@ async fn main() {
             );
         }
     }
+    // 073 T030: in shadow no claim is settled: research-claim rows carry no
+    // skip decision and are not applied, and every finding says ensemble.
+    assert!(
+        claims
+            .iter()
+            .all(|r| r.skip_decision.is_none() && !r.applied),
+        "a shadow research-claim row has a skip decision or is applied"
+    );
+    assert!(
+        result
+            .key_findings
+            .iter()
+            .all(|f| f.settled_by == mcp_parallax::research::SettledBy::Ensemble),
+        "a shadow research finding was not settled by the ensemble"
+    );
     let sent: Vec<String> = recorder.sent.lock().unwrap().clone();
     assert!(
         sent.iter().all(|state| !state.contains(&secret)),

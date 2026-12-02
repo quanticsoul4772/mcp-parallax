@@ -255,9 +255,47 @@ pub struct JevShadow {
     /// The configured mode the span reports (065 review finding 8): `on`
     /// when the call's injection site is on, otherwise shadow.
     on: std::sync::atomic::AtomicBool,
+    /// The run's invocation id (073), set by the record guard at creation;
+    /// the settle path's audit draw reads it.
+    run_id: std::sync::OnceLock<String>,
+    /// 073: a research-claims drift revert holds for this run's key, so no
+    /// claim settles.
+    settle_reverted: std::sync::atomic::AtomicBool,
 }
 
 impl JevShadow {
+    /// An accumulator whose run id is known up front.
+    #[must_use]
+    pub fn with_run_id(run_id: &str) -> Self {
+        let shadow = Self::default();
+        shadow.set_run_id(run_id);
+        shadow
+    }
+
+    /// Set the run's invocation id; a second call keeps the first id.
+    pub fn set_run_id(&self, run_id: &str) {
+        let _ = self.run_id.set(run_id.to_string());
+    }
+
+    /// The run's invocation id, once set.
+    #[must_use]
+    pub fn run_id(&self) -> Option<&str> {
+        self.run_id.get().map(String::as_str)
+    }
+
+    /// Mark that a research-claims drift revert holds for this run.
+    pub fn set_settle_reverted(&self) {
+        self.settle_reverted
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether a research-claims drift revert holds for this run.
+    #[must_use]
+    pub fn settle_reverted(&self) -> bool {
+        self.settle_reverted
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Record the call's configured Jev mode for its span.
     pub fn set_mode(&self, mode: crate::traits::classifier::JevMode) {
         self.on.store(

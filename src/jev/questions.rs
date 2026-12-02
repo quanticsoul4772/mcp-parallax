@@ -102,7 +102,7 @@ pub fn research_claim_questions(sources: usize) -> Vec<JevQuestion> {
             [
                 JevQuestion {
                     id: format!("relation_{n}"),
-                    version: 1,
+                    version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
                     kind: QuestionKind::Choice,
                     instructions: format!(
                         "How do the excerpts in `sources[{n}].excerpts` relate to `claim`?"
@@ -113,13 +113,16 @@ pub fn research_claim_questions(sources: usize) -> Vec<JevQuestion> {
                         .map(|(o, d)| ((*o).to_string(), Some(d.to_string())))
                         .collect(),
                 },
-                noul(
-                    format!("same_subject_{n}"),
-                    format!(
+                JevQuestion {
+                    version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
+                    ..noul(
+                        format!("same_subject_{n}"),
+                        format!(
                         "Are `claim` and the excerpts in `sources[{n}].excerpts` about the same \
                          subject (the same entity, product, version or event)?"
                     ),
-                ),
+                    )
+                },
             ]
         })
         .collect()
@@ -408,6 +411,17 @@ mod tests {
             RELATION_OPTIONS,
             ["says_nothing", "contradicts", "supports"]
         );
+    }
+
+    // 073 review nit 2c: the research claim questions carry the version the
+    // settle key, the drift window and the measurement filter on.
+    #[test]
+    fn research_claim_questions_carry_the_claim_question_version() {
+        let qs = research_claim_questions(3);
+        assert_eq!(qs.len(), 6);
+        assert!(qs
+            .iter()
+            .all(|q| q.version == crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION));
     }
 
     #[test]

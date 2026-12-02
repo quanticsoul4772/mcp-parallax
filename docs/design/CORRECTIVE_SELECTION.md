@@ -69,6 +69,13 @@ caveat:** self-reported/verbal confidence is **poorly calibrated**
 ([confidence tokens](https://arxiv.org/pdf/2410.13284)) — so escalate on
 **ensemble-agreement / consistency**, not the model saying "I'm unsure."
 
+> **2026-12-02 amendment (073).** Research claims cascade on a classifier: Jev
+> answers first and the adversarial ensemble runs only for claims Jev does not
+> settle. The escalation signal is Jev's typed probability at a threshold chosen
+> by a fixed rule on earlier runs and confirmed once on later runs, which the
+> signals table below rates reliable only on that measured distribution; an
+> audit share and a drift check keep measuring it.
+
 ### 4. Composition — pipelines. An orchestration-boundary question
 
 A hard problem may need *diverge → verify → decide* in sequence. Does the server own
@@ -86,7 +93,7 @@ Every routing decision needs a signal, and the signals are unreliable in known w
 | **Checkable-ness** (can it become code?) | → symbolic vs LLM (mechanism) | **deterministic — prefer it** |
 | **Action risk / type** | → watchdog gate (§K) | rule-based, reliable |
 | **Ensemble agreement / consistency** | → escalation, confidence | decent (but consistency ≠ correctness) |
-| **Single-pass classifier probability** (Jev, 064) | → cheap-tier screening and skip gates (shadow in 064; advisory warning `on` in 065, research injection; end-of-turn review skip built in 066, `on` in 071 by owner decision without the §7 measurement; advisory tool-risk note `on` in 070, by owner decision without the §7 measurement) | reliable only on the measured distribution and error direction, at a version-pinned, back-tested threshold |
+| **Single-pass classifier probability** (Jev, 064) | → cheap-tier screening and skip gates (shadow in 064; advisory warning `on` in 065, research injection; end-of-turn review skip built in 066, `on` in 071 by owner decision without the §7 measurement; advisory tool-risk note `on` in 070, by owner decision without the §7 measurement; research claim settling built in 073, `on` only once a single confirmation look passes the §7 rule and pins a threshold) | reliable only on the measured distribution and error direction, at a version-pinned, back-tested threshold |
 | **Query difficulty heuristics** (length, rarity, complexity) | → model-tier routing | rough |
 | **Self-reported confidence** | — | **poorly calibrated — do not route on it** |
 

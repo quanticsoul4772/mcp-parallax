@@ -13,6 +13,17 @@ arc.
 
 ### Added
 
+* **Jev settles research claims** (073) — `PARALLAX_JEV_MODE_RESEARCH_CLAIMS` accepts `on` once a threshold entry and
+  an order check are pinned for the Jev model, the research verify model, the claim question version and the new
+  `RESEARCH_VERIFY_PROMPT_VERSION`: each research claim asks Jev first (500 ms), and a claim whose every source answers
+  `supports` at or above the threshold, `contradicts` at most 0.10 and `same_subject` at least 0.90, with every page's
+  injection probability below 0.35, skips the verify ensemble and is reported `unverified` with `settled_by: jev`
+  (every finding now carries `settled_by`), except a 10% audit share; `refutation_rate` leaves settled claims out.
+  `jev_backtest research-claims-threshold` and `research-claims-confirm` choose the threshold on the 55 runs recorded
+  through 2026-12-01 and confirm it once on later runs (new `jev_confirm_looks` table); a failed drift check (target
+  0.95) stores a `jev_claim_reverts` row and exports `parallax.jev.research_claims_revert`; the research span gains
+  `parallax.jev.claims_settled`, `claims_audited` and `claims_blocked`. No threshold is pinned yet, so the unset
+  default stays `shadow`.
 * **Turn signals `on`** (072) — `PARALLAX_JEV_MODE_TURN_SIGNALS` accepts `on`: at a turn end, an answer at or above
   its question's pinned threshold, not suppressed by the 30-minute cooldown (delivered signals only), reaches the
   model as a Stop hook `additionalContext` note naming the signal and its corrective (`verify`; `grounded_verify`,

@@ -140,6 +140,14 @@ impl SqliteStorage {
             .execute(&pool)
             .await
             .map_err(|e| AppError::Storage(format!("jev_signal_reverts migration failed: {e}")))?;
+        sqlx::raw_sql(super::jev_confirm_look::JEV_CONFIRM_LOOK_MIGRATION)
+            .execute(&pool)
+            .await
+            .map_err(|e| AppError::Storage(format!("jev_confirm_looks migration failed: {e}")))?;
+        sqlx::raw_sql(super::jev_claim_revert::JEV_CLAIM_REVERT_MIGRATION)
+            .execute(&pool)
+            .await
+            .map_err(|e| AppError::Storage(format!("jev_claim_reverts migration failed: {e}")))?;
 
         Ok(Self { pool })
     }
@@ -214,6 +222,13 @@ impl SqliteStorage {
                 })?;
         }
         Ok(())
+    }
+
+    /// The connection pool, read-only (073: the research-claims confirm
+    /// command records its look through it).
+    #[must_use]
+    pub const fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     /// Read back every Jev record, oldest first (064; the back-test harness
@@ -864,6 +879,28 @@ impl Storage for SqliteStorage {
         limit: u32,
     ) -> Result<Vec<super::jev::StoredSkipDecision>, AppError> {
         super::jev_revert::drift_window(&self.pool, key, limit).await
+    }
+
+    async fn claim_drift_window(
+        &self,
+        key: &super::jev_confirm_look::ConfirmKey,
+        limit: u32,
+    ) -> Result<Vec<super::jev::StoredSkipDecision>, AppError> {
+        super::jev_revert::claims_drift_window(&self.pool, key, limit).await
+    }
+
+    async fn record_claim_revert(
+        &self,
+        revert: &super::jev_claim_revert::ClaimRevert,
+    ) -> Result<(), AppError> {
+        super::jev_claim_revert::insert(&self.pool, revert).await
+    }
+
+    async fn claim_revert_for(
+        &self,
+        key: &super::jev_claim_revert::ClaimRevertKey,
+    ) -> Result<Option<super::jev_claim_revert::ClaimRevert>, AppError> {
+        super::jev_claim_revert::find(&self.pool, key).await
     }
 
     async fn record_signal_revert(

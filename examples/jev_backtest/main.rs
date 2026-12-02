@@ -15,6 +15,8 @@
 //! cargo run --release --example jev_backtest -- reproduce [file]
 //! cargo run --release --example jev_backtest -- turn-signals-autolabel [per-band] [--delivered-only]
 //! cargo run --release --example jev_backtest -- turn-signals-threshold
+//! cargo run --release --example jev_backtest -- research-claims-threshold
+//! cargo run --release --example jev_backtest -- research-claims-confirm
 //! cargo run --release --example jev_backtest -- turn-signals-compare <model> (live, model calls)
 //! cargo run --release --example jev_backtest -- turn-signals-report <from> <to>
 //! cargo run --release --example jev_backtest -- turn-signals-order [rows] [cutoff] (live, Jev)
@@ -45,6 +47,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod candidates;
+mod claims;
 mod labels;
 mod live;
 mod offline;
@@ -63,7 +66,8 @@ fn usage() {
          turn-signals-autolabel [per-band] [--delivered-only] | \
          turn-signals-threshold | turn-signals-compare <model> | \
          turn-signals-report <from> <to> | \
-         turn-signals-order [rows] [cutoff]>"
+         turn-signals-order [rows] [cutoff] | \
+         research-claims-threshold | research-claims-confirm>"
     );
 }
 
@@ -88,7 +92,9 @@ async fn main() {
         | "turn-signals-threshold"
         | "turn-signals-compare"
         | "turn-signals-report"
-        | "turn-signals-order" => {
+        | "turn-signals-order"
+        | "research-claims-threshold"
+        | "research-claims-confirm" => {
             let storage = SqliteStorage::connect(&config.database_path)
                 .await
                 .expect("database");
@@ -105,6 +111,9 @@ async fn main() {
                     labels::autolabel(&storage, &config, per_band, delivered_only).await;
                 }
                 "turn-signals-threshold" => labels::threshold(&storage, &config).await,
+                // 073: the research-claims settle measurement.
+                "research-claims-threshold" => claims::threshold(&storage, &config).await,
+                "research-claims-confirm" => claims::confirm(&storage, &config).await,
                 "turn-signals-compare" => {
                     let model = args.get(1).expect("a model to compare");
                     labels::compare(&storage, &config, model).await;

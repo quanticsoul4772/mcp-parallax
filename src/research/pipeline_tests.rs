@@ -147,6 +147,7 @@ fn deps_with_client(
         ),
         reranker: None,
         jev: None,
+        claim_settle: None,
         jev_injection: None,
     }
 }
@@ -3402,7 +3403,8 @@ mod jev_shadow {
                 "votes_supported": 1,
                 "votes_refuted": 0,
                 "votes_completed": 1,
-                "sources": 2
+                "sources": 2,
+                "verify_prompt_version": 1
             }))
         );
         assert!(shared.state_json.is_some());
@@ -3594,3 +3596,5 @@ mod jev_shadow {
 
 #[path = "pipeline_tests/jev_injection.rs"]
 mod jev_injection;
+#[path = "pipeline_tests/jev_settle.rs"]
+mod jev_settle;

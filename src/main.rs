@@ -623,6 +623,7 @@ mod tests {
                     | JevSite::ToolRisk
                     | JevSite::TurnReview
                     | JevSite::TurnSignals
+                    | JevSite::ResearchClaims
             ) {
                 "unset is `on` when"
             } else {

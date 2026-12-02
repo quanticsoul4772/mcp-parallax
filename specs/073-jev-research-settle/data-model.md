@@ -12,7 +12,7 @@ Existing table; no new column (owner choice: reuse 071's `skip_decision`).
 | `mode` | `shadow` or `on` |
 | `applied` | `true` only for settled claims |
 | `skip_decision` | under `on`: `skip` = settled; `audit` = would settle, sent to the ensemble by the audit draw; `answers` = Jev answered and the claim did not meet the settle conditions; `blocked` = no settle decision possible (excluded, failed, late, rejected, mismatched model, or a source without an injection answer). `null` under `shadow` |
-| `label_json` | 064's `claim_label` (support and votes); present on `audit`, `answers` and `blocked` rows, absent on `skip` rows (no ensemble ran) |
+| `label_json` | 064's `claim_label` (support and votes) plus `verify_prompt_version`; present on `audit`, `answers` and `blocked` rows, absent on `skip` rows (no ensemble ran) |
 | `label_source` | `<ensemble model>/research-verify` (unchanged) |
 
 Validation: a `skip` row has `applied = true` and no `label_json`; every other `on` row has `applied = false`.
@@ -54,4 +54,4 @@ The last 60 `on` rows for the key whose `skip_decision` is `answers` or `audit` 
 
 ## 8. Settle decision (in memory)
 
-`Settle` or `Ensemble(reason)`, reasons: `excluded`, `no_answer`, `late`, `rejected`, `model_mismatch`, `supports`, `contradicts`, `same_subject`, `injection`, `no_injection_answer`, `not_pinned`, `reverted`. `Settle` drawn for audit becomes `audit`.
+`Settle` or `Ensemble(reason)`, reasons: `excluded`, `no_answer`, `late`, `rejected`, `model_mismatch`, `redaction`, `supports`, `contradicts`, `same_subject`, `injection`, `no_injection_answer`, `not_pinned`, `reverted`. `Settle` drawn for audit becomes `audit`.

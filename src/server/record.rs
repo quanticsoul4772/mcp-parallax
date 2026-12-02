@@ -76,6 +76,11 @@ impl RecordGuard {
         caller: Option<CallerTrace>,
     ) -> Self {
         let started_at = clock.now();
+        let id = uuid::Uuid::new_v4().to_string();
+        // 073: the research settle path's audit draw reads the run id here.
+        if let Some(jev) = &dims.jev {
+            jev.set_run_id(&id);
+        }
         Self {
             storage,
             clock,
@@ -88,7 +93,7 @@ impl RecordGuard {
             search_cost: dims.search_cost,
             pages: dims.pages,
             non_model: dims.non_model,
-            id: uuid::Uuid::new_v4().to_string(),
+            id,
             jev: dims.jev,
             cli_cost: Arc::new(crate::telemetry::CliCost::default()),
             caller,

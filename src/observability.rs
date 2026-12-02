@@ -361,6 +361,13 @@ pub struct JevSpanSummary {
     pub turn_applied: Option<bool>,
     /// Turn review (071): the row's skip decision; `None` when it has none.
     pub skip_decision: Option<&'static str>,
+    /// Research claims (073): claims Jev settled under `on`; `None` without
+    /// on-mode claim rows.
+    pub claims_settled: Option<u32>,
+    /// Research claims (073): claims drawn for the ensemble audit.
+    pub claims_audited: Option<u32>,
+    /// Research claims (073): claims with no settle decision possible.
+    pub claims_blocked: Option<u32>,
 }
 
 impl JevSpanSummary {
@@ -393,8 +400,29 @@ impl JevSpanSummary {
                 .then(|| count(injection.iter().filter(|r| keep(band(r))).count()))
         };
         let turn = rows.iter().find(|r| r.site == JevSite::TurnReview);
+        let decided: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.site == JevSite::ResearchClaims
+                    && r.mode == crate::traits::classifier::JevMode::On
+                    && r.skip_decision.is_some()
+            })
+            .collect();
+        let decided_count = |d: crate::storage::jev::StoredSkipDecision| {
+            (!decided.is_empty()).then(|| {
+                count(
+                    decided
+                        .iter()
+                        .filter(|r| r.skip_decision == Some(d))
+                        .count(),
+                )
+            })
+        };
         Self {
             mode,
+            claims_settled: decided_count(crate::storage::jev::StoredSkipDecision::Skip),
+            claims_audited: decided_count(crate::storage::jev::StoredSkipDecision::Audit),
+            claims_blocked: decided_count(crate::storage::jev::StoredSkipDecision::Blocked),
             turn_applied: turn.map(|r| r.applied),
             skip_decision: turn
                 .and_then(|r| r.skip_decision)
@@ -452,6 +480,25 @@ impl JevSpanSummary {
             attributes.push(KeyValue::new(
                 "parallax.jev.injection.unscreened",
                 i64::from(unscreened),
+            ));
+        }
+        // 073: research claims decided under `on`.
+        if let (Some(settled), Some(audited), Some(blocked)) = (
+            self.claims_settled,
+            self.claims_audited,
+            self.claims_blocked,
+        ) {
+            attributes.push(KeyValue::new(
+                "parallax.jev.claims_settled",
+                i64::from(settled),
+            ));
+            attributes.push(KeyValue::new(
+                "parallax.jev.claims_audited",
+                i64::from(audited),
+            ));
+            attributes.push(KeyValue::new(
+                "parallax.jev.claims_blocked",
+                i64::from(blocked),
             ));
         }
         // 071: a turn-review row's skip outcome.
@@ -827,6 +874,46 @@ pub fn emit_turn_review_revert(revert: &crate::storage::jev_revert::JevRevert) {
     let mut span = handles
         .tracer
         .span_builder("parallax.jev.turn_review_revert")
+        .with_kind(SpanKind::Internal)
+        .with_start_time(start)
+        .with_attributes(attributes)
+        .start_with_context(&handles.tracer, &parent_context(None));
+    span.set_status(Status::Ok);
+    span.end_with_timestamp(end);
+}
+
+/// Mirror one stored research-claims drift revert (073) as its own span; the
+/// research invocation's span is already written, so it has no parent.
+pub fn emit_research_claims_revert(revert: &crate::storage::jev_claim_revert::ClaimRevert) {
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(handles) = HANDLES.get() else {
+        return;
+    };
+    let attributes = vec![
+        KeyValue::new("parallax.jev.site", "research_claims"),
+        KeyValue::new("parallax.jev.drift.jev_model", revert.key.jev_model.clone()),
+        KeyValue::new(
+            "parallax.jev.drift.review_model",
+            revert.key.big_model.clone(),
+        ),
+        KeyValue::new(
+            "parallax.jev.drift.question_version",
+            i64::from(revert.key.question_version),
+        ),
+        KeyValue::new("parallax.jev.drift.caught", i64::from(revert.caught)),
+        KeyValue::new(
+            "parallax.jev.drift.audited_misses",
+            i64::from(revert.audited_misses),
+        ),
+        KeyValue::new("parallax.jev.drift.bound", revert.bound),
+        KeyValue::new("parallax.jev.drift.target", revert.target),
+    ];
+    let (start, end) = record_window(revert.created_at, 0);
+    let mut span = handles
+        .tracer
+        .span_builder("parallax.jev.research_claims_revert")
         .with_kind(SpanKind::Internal)
         .with_start_time(start)
         .with_attributes(attributes)
@@ -1818,6 +1905,63 @@ mod tests {
         assert_eq!(summary.failures, 0);
     }
 
+    // 073 T027 (telemetry contract): a research run's span counts the claims
+    // Jev settled, audited and blocked under `on`, equal to its rows; a run
+    // with no on-mode claim rows carries none of the three.
+    #[test]
+    fn the_research_span_counts_settled_audited_and_blocked_claims() {
+        use crate::storage::jev::{JevOutcome::Call, StoredSkipDecision};
+        use crate::traits::classifier::JevMode;
+        let claim = |decision: StoredSkipDecision| {
+            let mut row = jev_row(Call(Outcome::Success), None, None, Some(90));
+            row.mode = JevMode::On;
+            row.skip_decision = Some(decision);
+            row
+        };
+        let rows = vec![
+            claim(StoredSkipDecision::Skip),
+            claim(StoredSkipDecision::Skip),
+            claim(StoredSkipDecision::Audit),
+            claim(StoredSkipDecision::Blocked),
+            claim(StoredSkipDecision::Blocked),
+            claim(StoredSkipDecision::Blocked),
+            claim(StoredSkipDecision::Answers),
+            jev_row(Call(Outcome::Success), None, None, Some(90)),
+        ];
+        let summary = JevSpanSummary::from_rows(&rows, 0, JevMode::On);
+        assert_eq!(
+            (
+                summary.claims_settled,
+                summary.claims_audited,
+                summary.claims_blocked
+            ),
+            (Some(2), Some(1), Some(3))
+        );
+        let attrs = summary.attributes(false);
+        assert_eq!(
+            int(&attrs, "parallax.jev.claims_settled").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            int(&attrs, "parallax.jev.claims_audited").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            int(&attrs, "parallax.jev.claims_blocked").as_deref(),
+            Some("3")
+        );
+        let shadow = JevSpanSummary::from_rows(
+            &[jev_row(Call(Outcome::Success), None, None, Some(90))],
+            0,
+            JevMode::Shadow,
+        );
+        assert_eq!(shadow.claims_settled, None);
+        assert!(shadow
+            .attributes(false)
+            .iter()
+            .all(|kv| !kv.key.as_str().starts_with("parallax.jev.claims_")));
+    }
+
     #[test]
     fn the_jev_summary_counts_requests_exclusions_and_failures() {
         use crate::storage::jev::JevOutcome::{Call, Excluded};
@@ -1861,6 +2005,9 @@ mod tests {
             injection_unscreened: None,
             turn_applied: None,
             skip_decision: None,
+            claims_settled: None,
+            claims_audited: None,
+            claims_blocked: None,
         }
     }
 
@@ -2047,6 +2194,63 @@ mod tests {
             Some("false")
         );
         assert_eq!(int(&attrs, "parallax.jev.skip_decision"), None);
+    }
+
+    // 073 T026 (FR-014, telemetry contract): a stored research-claims revert
+    // is exported as its own span.
+    #[test]
+    fn a_research_claims_revert_is_exported_as_its_own_span() {
+        use crate::storage::jev_claim_revert::{ClaimRevert, ClaimRevertKey};
+        let (spans, _, guard) = test_handles();
+        let revert = ClaimRevert {
+            id: "claims-revert-probe".into(),
+            created_at: Utc::now(),
+            key: ClaimRevertKey {
+                jev_model: "jev-1.14.0".into(),
+                big_model: "claims-revert-probe-model".into(),
+                question_version: 1,
+                verify_prompt_version: 1,
+            },
+            caught: 59,
+            audited_misses: 1,
+            estimate: 59.0 / 69.0,
+            bound: 0.772,
+            target: 0.95,
+        };
+        emit_research_claims_revert(&revert);
+        guard.tracer_provider.force_flush().unwrap();
+        let exported = spans.get_finished_spans().unwrap();
+        let span = exported
+            .iter()
+            .find(|s| {
+                s.name == "parallax.jev.research_claims_revert"
+                    && int(&s.attributes, "parallax.jev.drift.review_model").as_deref()
+                        == Some("claims-revert-probe-model")
+            })
+            .expect("claims revert span exported");
+        let attrs = &span.attributes;
+        assert_eq!(
+            int(attrs, "parallax.jev.site").as_deref(),
+            Some("research_claims")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.jev_model").as_deref(),
+            Some("jev-1.14.0")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.question_version").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.caught").as_deref(),
+            Some("59")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.audited_misses").as_deref(),
+            Some("1")
+        );
+        assert!(int(attrs, "parallax.jev.drift.bound").is_some());
+        assert!(int(attrs, "parallax.jev.drift.target").is_some());
     }
 
     // 071 T009 (owner decision: a separate span): a stored drift revert is

@@ -254,6 +254,20 @@ pub fn split(id: &str, confirm_percent: u64) -> Split {
     }
 }
 
+/// A deterministic split of one research run by time (073 FR-008).
+///
+/// Tune only when every row of the run is at or before `cutoff`, so a run
+/// never straddles the two sets. An empty run is tune ("every row" holds
+/// vacuously).
+#[must_use]
+pub fn split_by_cutoff<T: PartialOrd>(run_times: &[T], cutoff: &T) -> Split {
+    if run_times.iter().all(|t| t <= cutoff) {
+        Split::Tune
+    } else {
+        Split::Confirm
+    }
+}
+
 /// One look at the confirm set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmLook {
@@ -319,6 +333,43 @@ pub fn cluster_bootstrap(
     iterations: usize,
     seed: u64,
 ) -> Option<(f64, f64)> {
+    let values = bootstrap_values(clusters, stat, iterations, seed)?;
+    Some((quantile_of(&values, 0.025), quantile_of(&values, 0.975)))
+}
+
+/// One quantile of the same resamples [`cluster_bootstrap`] draws (073
+/// research R6: the 5th percentile is a one-sided 95% lower bound). `None`
+/// without clusters or without any defined value.
+pub fn cluster_bootstrap_at(
+    clusters: &[Vec<(Decision, bool)>],
+    stat: impl Fn(&Confusion) -> Option<f64>,
+    iterations: usize,
+    seed: u64,
+    quantile: f64,
+) -> Option<f64> {
+    let values = bootstrap_values(clusters, stat, iterations, seed)?;
+    Some(quantile_of(&values, quantile))
+}
+
+/// The value at `q` (clamped to 0..=1) of sorted, non-empty `values`.
+fn quantile_of(values: &[f64], q: f64) -> f64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )] // index within values.len()
+    let index = ((values.len() - 1) as f64 * q.clamp(0.0, 1.0)).round() as usize;
+    values[index]
+}
+
+/// The sorted bootstrap values of `stat`, resampling whole clusters with a
+/// fixed seed; `None` without clusters or without any defined value.
+fn bootstrap_values(
+    clusters: &[Vec<(Decision, bool)>],
+    stat: impl Fn(&Confusion) -> Option<f64>,
+    iterations: usize,
+    seed: u64,
+) -> Option<Vec<f64>> {
     if clusters.is_empty() {
         return None;
     }
@@ -343,13 +394,7 @@ pub fn cluster_bootstrap(
         return None;
     }
     values.sort_by(f64::total_cmp);
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )] // indices within values.len()
-    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
-    Some((at(0.025), at(0.975)))
+    Some(values)
 }
 
 /// The confirm-set evidence for one skip-gate question.
@@ -409,6 +454,168 @@ pub fn promotion_decision(input: &PromotionInput) -> Promotion {
         promote: reasons.is_empty(),
         reasons,
     }
+}
+
+/// Bootstrap resamples for the settle promotion (073 plan choice 3).
+pub const SETTLE_BOOTSTRAP_RESAMPLES: usize = 2000;
+/// The settle promotion's fixed bootstrap seed, so a look repeats exactly.
+const SETTLE_BOOTSTRAP_SEED: u64 = 73;
+
+/// The research-claims promotion evidence (073 FR-010).
+#[derive(Debug, Clone, Copy)]
+pub struct SettlePromotionInput<'a> {
+    /// `(settled, positive)` per claim, grouped by research run.
+    pub clusters: &'a [Vec<(bool, bool)>],
+    /// The recall target (0.95).
+    pub target_recall: f64,
+    /// The wrong-settle cap (0.02).
+    pub wrong_settle_cap: f64,
+    /// The skip-share minimum (0.20).
+    pub skip_share_min: f64,
+}
+
+/// Each promotion term with its pass flag, and every failure reason.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettlePromotion {
+    /// Claims the ensemble refuted or contested.
+    pub positives: u32,
+    /// Claims the rule would settle.
+    pub settled: u32,
+    /// Positives the rule would settle.
+    pub misses: u32,
+    /// Every claim.
+    pub total: u32,
+    /// Research runs (clusters).
+    pub clusters: usize,
+    /// One-sided 95% Clopper-Pearson lower bound on recall.
+    pub recall_cp_lower: f64,
+    /// 5th percentile of the run-clustered bootstrap of recall.
+    pub recall_boot_lower: f64,
+    /// One-sided 95% upper bound on positives among settled claims.
+    pub wrong_settle_upper: f64,
+    /// One-sided 95% lower bound on the settled share.
+    pub skip_share_lower: f64,
+    /// The recall target the look used.
+    pub target_recall: f64,
+    /// The wrong-settle cap the look used.
+    pub wrong_settle_cap: f64,
+    /// The skip-share minimum the look used.
+    pub skip_share_min: f64,
+    /// Every term passed.
+    pub promote: bool,
+    /// One line per failed term.
+    pub reasons: Vec<String>,
+}
+
+impl SettlePromotion {
+    /// The lower of the two recall bounds meets the target.
+    #[must_use]
+    pub fn recall_pass(&self) -> bool {
+        self.positives > 0 && self.recall_cp_lower.min(self.recall_boot_lower) >= self.target_recall
+    }
+
+    /// The wrong-settle bound is within the cap.
+    #[must_use]
+    pub fn wrong_settle_pass(&self) -> bool {
+        self.settled > 0 && self.wrong_settle_upper <= self.wrong_settle_cap
+    }
+
+    /// The skip-share bound meets the minimum.
+    #[must_use]
+    pub fn skip_share_pass(&self) -> bool {
+        self.skip_share_lower >= self.skip_share_min
+    }
+
+    /// Better than always-skip (recall above 0) and never-skip (settles some).
+    #[must_use]
+    pub fn beats_baselines(&self) -> bool {
+        self.settled > 0
+            && self.positives > 0
+            && self.recall_cp_lower.min(self.recall_boot_lower) > 0.0
+    }
+}
+
+fn count_where(pairs: &[(bool, bool)], keep: impl Fn(&(bool, bool)) -> bool) -> u32 {
+    u32::try_from(pairs.iter().filter(|p| keep(p)).count()).unwrap_or(u32::MAX)
+}
+
+/// The research-claims promotion rule (073 FR-010): recall, wrong-settle,
+/// skip share and baselines, each with its bound and pass flag.
+#[must_use]
+pub fn settle_promotion(input: &SettlePromotionInput<'_>) -> SettlePromotion {
+    const ALPHA: f64 = 0.05;
+    let pairs: Vec<(bool, bool)> = input.clusters.iter().flatten().copied().collect();
+    let positives = count_where(&pairs, |p| p.1);
+    let settled = count_where(&pairs, |p| p.0);
+    let misses = count_where(&pairs, |p| p.0 && p.1);
+    let total = u32::try_from(pairs.len()).unwrap_or(u32::MAX);
+    let recall_cp_lower =
+        clopper_pearson_lower(positives.saturating_sub(misses), positives, ALPHA).unwrap_or(0.0);
+    let decisions: Vec<Vec<(Decision, bool)>> = input
+        .clusters
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|&(s, p)| (if s { Decision::No } else { Decision::Undecided }, p))
+                .collect()
+        })
+        .collect();
+    let recall_boot_lower = cluster_bootstrap_at(
+        &decisions,
+        skip_recall,
+        SETTLE_BOOTSTRAP_RESAMPLES,
+        SETTLE_BOOTSTRAP_SEED,
+        ALPHA,
+    )
+    .unwrap_or(0.0);
+    let wrong_settle_upper =
+        clopper_pearson(misses, settled, 2.0 * ALPHA).map_or(1.0, |(_, hi)| hi);
+    let skip_share_lower = clopper_pearson_lower(settled, total, ALPHA).unwrap_or(0.0);
+    let recall_bound = recall_cp_lower.min(recall_boot_lower);
+    let mut result = SettlePromotion {
+        positives,
+        settled,
+        misses,
+        total,
+        clusters: input.clusters.len(),
+        recall_cp_lower,
+        recall_boot_lower,
+        wrong_settle_upper,
+        skip_share_lower,
+        target_recall: input.target_recall,
+        wrong_settle_cap: input.wrong_settle_cap,
+        skip_share_min: input.skip_share_min,
+        promote: false,
+        reasons: Vec::new(),
+    };
+    let mut reasons = Vec::new();
+    if input.clusters.is_empty() {
+        reasons.push("no research runs".into());
+    }
+    if !result.recall_pass() {
+        reasons.push(format!(
+            "recall lower bound {recall_bound:.4} is below the target {}",
+            input.target_recall
+        ));
+    }
+    if !result.wrong_settle_pass() {
+        reasons.push(format!(
+            "wrong-settle upper bound {wrong_settle_upper:.4} is above the cap {}",
+            input.wrong_settle_cap
+        ));
+    }
+    if !result.skip_share_pass() {
+        reasons.push(format!(
+            "skip share lower bound {skip_share_lower:.4} is below the minimum {}",
+            input.skip_share_min
+        ));
+    }
+    if !result.beats_baselines() {
+        reasons.push("does not beat the always-skip and never-skip baselines".into());
+    }
+    result.promote = reasons.is_empty();
+    result.reasons = reasons;
+    result
 }
 
 #[cfg(test)]

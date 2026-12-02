@@ -398,7 +398,6 @@ impl Parallax {
         let session_id = uuid::Uuid::new_v4().to_string();
         // 064: one TypeSafe client for every Jev site, so its 4-request cap
         // holds per process; built only when some site is in shadow.
-        let shadow = crate::traits::classifier::JevMode::Shadow;
         // 071 re-review nit 1: a stored revert is a safety event, so its
         // turn-review line is a warning; the other lines stay info.
         let revert_review =
@@ -431,7 +430,10 @@ impl Parallax {
                 )
             })
         };
-        let claim_jev = if config.jev.research_claims == shadow {
+        // 073: the claim Jev is needed beside verify (shadow) and before it (on).
+        let claim_jev = if config.jev.research_claims == crate::traits::classifier::JevMode::Off {
+            None
+        } else {
             typesafe.clone().map(|client| {
                 crate::jev::shadow::ClaimJev::new(
                     client,
@@ -439,8 +441,6 @@ impl Parallax {
                     session_id.clone(),
                 )
             })
-        } else {
-            None
         };
         let injection_jev =
             if config.jev.research_injection == crate::traits::classifier::JevMode::Off {
@@ -618,6 +618,11 @@ impl Parallax {
                 concurrency: usize::from(config.research_concurrency),
                 max_age_hours: config.exa_max_age_hours,
                 jev: claim_jev,
+                // 073: the pinned entry and 065's injection threshold under `on`.
+                claim_settle: claim_settle_for(
+                    config,
+                    crate::jev::policy::settle::RESEARCH_CLAIM_THRESHOLDS,
+                ),
                 jev_injection: injection_jev,
             })),
             None => None,
@@ -874,7 +879,9 @@ impl Parallax {
         a source whose text was cut at the length cap is marked truncated. With the Jev \
         injection screen on, a source whose page text addresses an AI carries an advisory \
         warning (measured recall 0.86; 10 of 413 clean pages warned, 9 of them about prompt \
-        injection); no warning does not mean the page is clean."
+        injection); no warning does not mean the page is clean. With Jev claim settling on, a \
+        claim every source supports may skip the verifier passes; its finding then says \
+        settled_by jev and stays unverified, never confirmed."
     )]
     pub async fn research(
         &self,
@@ -1137,11 +1144,28 @@ impl Parallax {
         let non_model = Arc::new(crate::telemetry::NonModelUsage::default());
         // 064: the run's Jev rows, written by the record guard on every exit.
         let jev_rows = Arc::new(crate::telemetry::JevShadow::default());
-        if let Some(injection) = &deps.jev_injection {
-            jev_rows.set_mode(injection.mode);
-        }
+        // 073 review nit 2a: the span's mode is `on` when either research
+        // Jev site is on; claim_settle is present exactly when claims are on.
+        jev_rows.set_mode(research_span_mode(
+            deps.jev_injection.as_ref().map(|injection| injection.mode),
+            deps.claim_settle.is_some(),
+        ));
         let jev_dims =
             (deps.jev.is_some() || deps.jev_injection.is_some()).then(|| Arc::clone(&jev_rows));
+        // 073: with research claims on, a stored drift revert stops settles
+        // for this run (spec FR-014); read once per run, so a revert written
+        // after the last run applies without a restart.
+        let claims_key =
+            deps.claim_settle
+                .map(|settle| crate::storage::jev_claim_revert::ClaimRevertKey {
+                    jev_model: settle.entry.jev_model.to_string(),
+                    big_model: settle.entry.ensemble_model.to_string(),
+                    question_version: settle.entry.question_version,
+                    verify_prompt_version: settle.entry.verify_prompt_version,
+                });
+        if let Some(key) = &claims_key {
+            self.mark_claims_revert(key, &jev_rows).await;
+        }
         // 028 FR-015: a caller may reduce concurrency, never raise it. Clamped
         // rather than rejected — see 028 research D3: the caller asked for the
         // research, and the concurrency was advice about running it, so a
@@ -1166,37 +1190,103 @@ impl Parallax {
                 );
             }
         }
-        self.run_recorded_usage(
-            "research",
-            self.attributed(CallSite::ResearchScope),
-            // `research` exposes no effort argument (028 FR-011): its four
-            // call sites are independently configured, so there is no single
-            // override to record. Nor a pass count — its verification fan-out
-            // is per claim, not a caller-set ensemble.
-            RecordDims {
-                depth: Some(depth),
-                search_cost: Some(Arc::clone(&search_cost)),
-                pages: Some(Arc::clone(&pages)),
-                non_model: Some(Arc::clone(&non_model)),
-                jev: jev_dims,
-                ..RecordDims::default()
-            },
-            ct,
-            caller,
-            async {
-                pipeline::run_at(
-                    &deps,
-                    &params,
-                    concurrency,
-                    &search_cost,
-                    &pages,
-                    &non_model,
-                    &jev_rows,
-                )
-                .await
-            },
+        let result = self
+            .run_recorded_usage(
+                "research",
+                self.attributed(CallSite::ResearchScope),
+                // `research` exposes no effort argument (028 FR-011): its four
+                // call sites are independently configured, so there is no single
+                // override to record. Nor a pass count — its verification fan-out
+                // is per claim, not a caller-set ensemble.
+                RecordDims {
+                    depth: Some(depth),
+                    search_cost: Some(Arc::clone(&search_cost)),
+                    pages: Some(Arc::clone(&pages)),
+                    non_model: Some(Arc::clone(&non_model)),
+                    jev: jev_dims,
+                    ..RecordDims::default()
+                },
+                ct,
+                caller,
+                async {
+                    pipeline::run_at(
+                        &deps,
+                        &params,
+                        concurrency,
+                        &search_cost,
+                        &pages,
+                        &non_model,
+                        &jev_rows,
+                    )
+                    .await
+                },
+            )
+            .await;
+        // 073: the run's rows are recorded; check the claims drift window
+        // and, on a failure, store the revert and export its span.
+        if let Some(key) = &claims_key {
+            self.check_claims_drift(key, &jev_rows).await;
+        }
+        result
+    }
+
+    /// 073: with research claims on, a stored drift revert for `key` stops
+    /// settles for this run (spec FR-014); a failed lookup does too.
+    async fn mark_claims_revert(
+        &self,
+        key: &crate::storage::jev_claim_revert::ClaimRevertKey,
+        jev_rows: &crate::telemetry::JevShadow,
+    ) {
+        match crate::jev::startup::claims_revert_holds(self.storage.as_ref(), key).await {
+            Ok(true) => jev_rows.set_settle_reverted(),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "research-claims revert lookup failed; no claim settles this run");
+                jev_rows.set_settle_reverted();
+            }
+        }
+    }
+
+    /// 073: after a run's rows are recorded, the claims drift check; a
+    /// failure stores the revert and exports its span. A run that started
+    /// under a held revert skips it: its claims took the shadow path, so the
+    /// window is unchanged (review finding 4).
+    async fn check_claims_drift(
+        &self,
+        key: &crate::storage::jev_claim_revert::ClaimRevertKey,
+        jev_rows: &crate::telemetry::JevShadow,
+    ) {
+        if jev_rows.settle_reverted() {
+            return;
+        }
+        // Re-review finding 2: another run may have stored a revert since this
+        // run started; checking the same window again would store a second.
+        match crate::jev::startup::claims_revert_holds(self.storage.as_ref(), key).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "research-claims revert lookup failed before the drift check");
+            }
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        match crate::jev::startup::evaluate_claims_drift(
+            self.storage.as_ref(),
+            key,
+            &id,
+            self.clock.now(),
         )
         .await
+        {
+            Ok(Some(revert)) => {
+                tracing::warn!(
+                    bound = revert.bound,
+                    "research-claims drift check failed; settles stop until the key changes"
+                );
+                crate::observability::emit_research_claims_revert(&revert);
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "research-claims drift check failed to run"),
+        }
     }
 
     async fn grounded_verify_with_ct(
@@ -1391,6 +1481,46 @@ impl ServerHandler for Parallax {
     }
 }
 
+/// 073 review nit 2a: the research invocation span's Jev mode, the higher
+/// of the injection site's (when configured) and the claims site's.
+fn research_span_mode(
+    injection: Option<crate::traits::classifier::JevMode>,
+    claims_on: bool,
+) -> crate::traits::classifier::JevMode {
+    use crate::traits::classifier::JevMode;
+    if claims_on || injection == Some(JevMode::On) {
+        JevMode::On
+    } else {
+        JevMode::Shadow
+    }
+}
+
+/// 073: the research-claims settle configuration under `on`: the entry in
+/// `thresholds` matching the configured key and 065's injection threshold for
+/// the Jev model; `None` otherwise.
+fn claim_settle_for(
+    config: &Config,
+    thresholds: &[crate::jev::policy::settle::ClaimThresholdEntry],
+) -> Option<crate::research::pipeline::ClaimSettle> {
+    if config.jev.research_claims != crate::traits::classifier::JevMode::On {
+        return None;
+    }
+    crate::jev::policy::settle::claim_threshold_for(
+        thresholds,
+        &config.jev.model,
+        config.routing.model_for(CallSite::ResearchVerify),
+        crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
+        crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+    )
+    .zip(crate::jev::policy::injection_threshold(&config.jev.model))
+    .map(
+        |(entry, injection_threshold)| crate::research::pipeline::ClaimSettle {
+            entry,
+            injection_threshold,
+        },
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -1482,6 +1612,200 @@ mod tests {
             .unwrap();
             assert_eq!(server.checkpoint.jev.is_some(), built, "{mode:?}");
         }
+    }
+
+    // 073 review finding 1: with the key and Exa, the research claim Jev is
+    // built when research claims are shadow or on, and not when off.
+    #[tokio::test]
+    async fn the_claim_jev_is_built_for_shadow_and_on_but_not_off() {
+        use crate::traits::classifier::JevMode;
+        for (mode, built) in [
+            (JevMode::Shadow, true),
+            (JevMode::On, true),
+            (JevMode::Off, false),
+        ] {
+            let mut config = test_config();
+            config.jev.api_key = Some("ts-test-key".into());
+            config.exa_api_key = Some("exa-test-key".into());
+            config.jev.research_claims = mode;
+            let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+            let server = Parallax::new(
+                Arc::new(MockModelClient::new()),
+                storage,
+                Arc::new(SystemClock),
+                &config,
+                false,
+            )
+            .unwrap();
+            let research = server
+                .research
+                .as_ref()
+                .expect("research deps with an Exa key");
+            assert_eq!(research.jev.is_some(), built, "{mode:?}");
+        }
+    }
+
+    // 073 review finding 4: a run that started under a held revert skips the
+    // post-run drift check, so a failing window stores no second revert; a run
+    // without one stores the revert.
+    #[tokio::test]
+    async fn a_run_under_a_held_revert_stores_no_new_revert() {
+        use crate::error::Outcome;
+        use crate::storage::jev::{JevOutcome, JevRecord, StoredSkipDecision};
+        use crate::storage::jev_claim_revert::ClaimRevertKey;
+        use crate::telemetry::JevShadow;
+        use crate::traits::classifier::{JevMode, JevSite};
+        let at = chrono::Utc::now() - chrono::Duration::hours(1);
+        let row = |i: i64, decision: StoredSkipDecision| JevRecord {
+            id: format!("claim-{i:03}"),
+            created_at: at + chrono::Duration::seconds(i),
+            server_session_id: "server-1".into(),
+            harness_session_id: None,
+            site: JevSite::ResearchClaims,
+            mode: JevMode::On,
+            // The window counts rows asked at the key's question version.
+            questions_json: serde_json::json!([{ "id": "relation_1", "version": 1 }]),
+            model_requested: "jev-1.14.0".into(),
+            model_answered: Some("jev-1.14.0".into()),
+            outcome: JevOutcome::Call(Outcome::Success),
+            error_class: None,
+            request_id: None,
+            latency_ms: Some(90),
+            input_tokens: Some(300),
+            cost_usd: None,
+            eval_id: None,
+            invocation_id: Some("run-1".into()),
+            claim_key: Some(format!("claim {i}")),
+            source_ids: Some(vec!["s1".into()]),
+            label_json: Some(
+                serde_json::json!({ "support": "refuted", "verify_prompt_version": 1 }),
+            ),
+            label_source: Some("claude-opus-4-8/research-verify".into()),
+            label_cost_usd: None,
+            cooldown_suppressed: None,
+            skip_decision: Some(decision),
+            state_json: None,
+            state_hash: None,
+            transcript_ref: None,
+            redaction_count: 0,
+            truncated: false,
+            applied: false,
+        };
+        let key = ClaimRevertKey {
+            jev_model: "jev-1.14.0".into(),
+            big_model: "claude-opus-4-8".into(),
+            question_version: 1,
+            verify_prompt_version: 1,
+        };
+        for reverted in [true, false] {
+            let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+            let mut rows: Vec<JevRecord> = (0..59)
+                .map(|i| row(i, StoredSkipDecision::Answers))
+                .collect();
+            rows.push(row(59, StoredSkipDecision::Audit));
+            storage.record_jev(&rows).await.unwrap();
+            let server = Parallax::new(
+                Arc::new(MockModelClient::new()),
+                storage.clone(),
+                Arc::new(SystemClock),
+                &test_config(),
+                false,
+            )
+            .unwrap();
+            let jev_rows = JevShadow::default();
+            if reverted {
+                jev_rows.set_settle_reverted();
+            }
+            server.check_claims_drift(&key, &jev_rows).await;
+            let stored = storage.claim_revert_for(&key).await.unwrap();
+            assert_eq!(stored.is_some(), !reverted, "reverted: {reverted}");
+        }
+        // Re-review finding 2: a revert another run stored after this run
+        // started is found before the drift check, so no second row is stored.
+        let storage = Arc::new(SqliteStorage::connect(":memory:").await.unwrap());
+        let mut rows: Vec<JevRecord> = (0..59)
+            .map(|i| row(i, StoredSkipDecision::Answers))
+            .collect();
+        rows.push(row(59, StoredSkipDecision::Audit));
+        storage.record_jev(&rows).await.unwrap();
+        let server = Parallax::new(
+            Arc::new(MockModelClient::new()),
+            storage.clone(),
+            Arc::new(SystemClock),
+            &test_config(),
+            false,
+        )
+        .unwrap();
+        storage
+            .record_claim_revert(&crate::storage::jev_claim_revert::ClaimRevert {
+                id: "revert-by-another-run".into(),
+                created_at: at,
+                key: key.clone(),
+                caught: 59,
+                audited_misses: 1,
+                estimate: 0.86,
+                bound: 0.78,
+                target: 0.95,
+            })
+            .await
+            .unwrap();
+        server.check_claims_drift(&key, &JevShadow::default()).await;
+        let stored = storage.claim_revert_for(&key).await.unwrap().unwrap();
+        assert_eq!(stored.id, "revert-by-another-run");
+    }
+
+    // 073 review nit 2a: the research span's Jev mode is the higher of the
+    // injection site's and the claims site's: `on` when either is on.
+    #[test]
+    fn the_research_span_mode_is_on_when_either_site_is_on() {
+        use crate::traits::classifier::JevMode;
+        for (injection, claims_on, mode) in [
+            (None, false, JevMode::Shadow),
+            (None, true, JevMode::On),
+            (Some(JevMode::Shadow), false, JevMode::Shadow),
+            (Some(JevMode::Shadow), true, JevMode::On),
+            (Some(JevMode::On), false, JevMode::On),
+            (Some(JevMode::On), true, JevMode::On),
+        ] {
+            assert_eq!(
+                research_span_mode(injection, claims_on),
+                mode,
+                "{injection:?} {claims_on}"
+            );
+        }
+    }
+
+    // 073 review finding 1: the settle configuration comes from the matching
+    // entry and 065's injection threshold when research claims are on, and is
+    // absent in shadow or without a matching entry.
+    #[test]
+    fn the_settle_configuration_comes_from_the_matching_entry_when_on() {
+        use crate::jev::policy::settle::ClaimThresholdEntry;
+        use crate::traits::classifier::JevMode;
+        let mut config = test_config();
+        config.jev.model = "jev-1.14.0".into();
+        config.jev.research_claims = JevMode::On;
+        let ensemble: &'static str = Box::leak(
+            config
+                .routing
+                .model_for(CallSite::ResearchVerify)
+                .to_string()
+                .into_boxed_str(),
+        );
+        let entry = ClaimThresholdEntry {
+            jev_model: "jev-1.14.0",
+            ensemble_model: ensemble,
+            question_version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
+            verify_prompt_version: crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+            supports_threshold: 0.9,
+            jev_settle_weight: 0.5,
+        };
+        let settle = claim_settle_for(&config, &[entry]).expect("a settle configuration");
+        assert_eq!(settle.entry, entry);
+        assert!((settle.injection_threshold - 0.35).abs() < f64::EPSILON);
+        assert!(claim_settle_for(&config, &[]).is_none());
+        config.jev.research_claims = JevMode::Shadow;
+        assert!(claim_settle_for(&config, &[entry]).is_none());
     }
 
     fn catalog(server: &Parallax) -> Vec<String> {

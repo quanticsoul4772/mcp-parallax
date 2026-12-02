@@ -125,6 +125,15 @@ is the final list — the citations turn this from priors into something grounde
 > not a boundary: it does not catch a secret in an ordinarily named file, a
 > renamed copy, a hard link, or a swap in the instant between check and read.
 > Trace: [`specs/055-grounded-verify-secret-refusal/`](../../specs/055-grounded-verify-secret-refusal/).
+>
+> **2026-12-02 amendment (073, Jev settles research claims).** With
+> `PARALLAX_JEV_MODE_RESEARCH_CLAIMS=on` and a pinned threshold, research's
+> verify phase asks Jev first and lets a claim every source supports skip the
+> adversarial ensemble. This is the cheap-first cascade of §7 item 3, not a new
+> corrective: a settled claim is capped at `unverified`, a 10% audit share and a
+> drift check (target 0.95) guard it, and the threshold is pinned only by a
+> single recorded look on research runs the measurement had not seen.
+> Trace: [`specs/073-jev-research-settle/`](../../specs/073-jev-research-settle/).
 
 ---
 
@@ -419,6 +428,14 @@ Prefer **deterministic routing signals** (checkable-ness, action-type) and ensem
 signals over the model's self-report. Full treatment:
 [`CORRECTIVE_SELECTION.md`](CORRECTIVE_SELECTION.md).
 
+> **2026-12-02 amendment (073).** Research claims are the first cascade of item
+> 3 to run on a classifier: Jev answers first and the ensemble runs only when
+> Jev does not settle the claim. The escalation signal is Jev's typed
+> probability against a threshold chosen on earlier research runs by a rule
+> fixed in advance and confirmed once on later runs (recall lower bound at least
+> 0.95), not the model's self-report; an audit share and a drift check keep
+> measuring it once it is on.
+
 ---
 
 ## 8. What the usage data says
@@ -549,6 +566,12 @@ depth) → **Synthesize** (compact cited answer + completeness critic). One knob
 (`budget_tokens`, `deadline_ms`) trigger graceful early synthesis; **no silent
 truncation**. A **grounding gate** rejects any output citing an unfetched source —
 no fabricated citations, ever. Results feed the memory store (the Recall tie-in).
+
+> **2026-12-02 amendment (073).** With research claims `on` and a pinned
+> threshold, **Verify** asks Jev first (500 ms); a claim every source supports,
+> with no contradiction, the same subject and no injection flag, skips the K
+> votes, is reported `unverified` with `settled_by: jev`, and stays out of
+> `refutation_rate`; 10% of such claims are audited by the votes anyway.
 
 Full: [`RESEARCH_PRIMITIVE.md`](RESEARCH_PRIMITIVE.md).
 

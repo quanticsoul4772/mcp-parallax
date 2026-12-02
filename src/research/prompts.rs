@@ -24,6 +24,14 @@ multiple well-known referents, every angle must target the referent the \
 question intends — never a same-named unrelated subject.<<focus_clause>>\
 \n\nQuestion: <<question>>";
 
+/// The research verify prompt's version, part of the research-claims settle
+/// key (073 FR-012).
+///
+/// Raise it by hand whenever [`RESEARCH_VERIFY_TEMPLATE`] or anything else
+/// research verification sends changes: the ensemble's labels are the
+/// reference a settle threshold is measured on.
+pub const RESEARCH_VERIFY_PROMPT_VERSION: u32 = 1;
+
 /// Refute-biased verification template (research.md 004 D3, amended
 /// 2026-07-24): same schema and ensemble machinery as `verify`, adversarial
 /// stance, judged against the source excerpts the pipeline places in the
