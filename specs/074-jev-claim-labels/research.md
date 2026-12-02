@@ -26,7 +26,7 @@
 
 ## R4 Measuring window without a switch
 
-- **Decision**: measuring while shadow, key set, and no 074 look recorded; looked up once per run.
+- **Decision**: measuring while shadow, key set, and not both versions' 074 looks recorded; looked up once per run.
 - **Rationale**: the project's no-opt-in rule (2026-11-27) and the clarify answer; the window closes itself when the looks are recorded.
 - **Alternatives**: a new switch (opt-in; rejected); no end (cost with no use; rejected).
 
