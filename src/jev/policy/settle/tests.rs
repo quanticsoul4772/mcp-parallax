@@ -199,3 +199,18 @@ fn every_pinned_settle_weight_is_below_two_thirds() {
         assert!(entry.jev_settle_weight < 2.0 / 3.0, "{entry:?}");
     }
 }
+
+// 073 T025 (FR-014): the claims drift check targets 0.95: 60 caught with no
+// miss passes (0.957); one audited miss fails; below 60 is not evaluated.
+#[test]
+fn the_claims_drift_check_targets_0_95() {
+    use crate::storage::jev::StoredSkipDecision::{Answers, Audit};
+    assert!((CLAIM_DRIFT_TARGET - 0.95).abs() < f64::EPSILON);
+    let pass = claims_drift(&[Answers; 60]).unwrap();
+    assert!((pass.target - 0.95).abs() < f64::EPSILON);
+    assert!(!pass.fails(), "{}", pass.bound);
+    let mut window = vec![Answers; 59];
+    window.push(Audit);
+    assert!(claims_drift(&window).unwrap().fails());
+    assert_eq!(claims_drift(&[Answers; 59]), None);
+}

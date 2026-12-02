@@ -276,6 +276,7 @@ struct Fault {
     settle: bool,
     run: String,
     refute: Option<&'static str>,
+    reverted: bool,
 }
 
 impl Fault {
@@ -289,6 +290,7 @@ impl Fault {
             settle: true,
             run: RUN.into(),
             refute: None,
+            reverted: false,
         }
     }
 }
@@ -352,6 +354,9 @@ async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
         });
     }
     let rows = JevShadow::with_run_id(&fault.run);
+    if fault.reverted {
+        rows.set_settle_reverted();
+    }
     let (result, _) = run_at(
         &deps,
         &params("does it hold?", Some(Depth::Quick)),
@@ -561,4 +566,15 @@ async fn a_settled_claims_confidence_ignores_jev_and_stays_below_confirmed() {
         finding(&low)["confidence"].as_f64().unwrap()
             < finding(&ensemble)["confidence"].as_f64().unwrap()
     );
+}
+
+// 073 T025 (FR-014, US6 scenario 1): while a revert holds, no claim settles:
+// a claim every source supports goes to the ensemble as blocked.
+#[tokio::test]
+async fn while_a_revert_holds_no_claim_settles() {
+    let mut fault = Fault::new(Arc::new(all_pass()));
+    fault.run = unaudited_run("the shared claim holds");
+    fault.reverted = true;
+    let run = fault_run(fault).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "reverted");
 }

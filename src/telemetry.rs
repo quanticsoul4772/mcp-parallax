@@ -258,6 +258,9 @@ pub struct JevShadow {
     /// The run's invocation id (073), set by the record guard at creation;
     /// the settle path's audit draw reads it.
     run_id: std::sync::OnceLock<String>,
+    /// 073: a research-claims drift revert holds for this run's key, so no
+    /// claim settles.
+    settle_reverted: std::sync::atomic::AtomicBool,
 }
 
 impl JevShadow {
@@ -278,6 +281,19 @@ impl JevShadow {
     #[must_use]
     pub fn run_id(&self) -> Option<&str> {
         self.run_id.get().map(String::as_str)
+    }
+
+    /// Mark that a research-claims drift revert holds for this run.
+    pub fn set_settle_reverted(&self) {
+        self.settle_reverted
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether a research-claims drift revert holds for this run.
+    #[must_use]
+    pub fn settle_reverted(&self) -> bool {
+        self.settle_reverted
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Record the call's configured Jev mode for its span.

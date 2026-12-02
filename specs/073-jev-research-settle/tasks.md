@@ -64,8 +64,8 @@ No setup tasks: no new crates (plan §2).
 
 **Independent test**: 60 caught positives pass; one audited miss fails, stores a revert, and the site records only until the key changes.
 
-- [ ] T025 [US6] Test: the drift check at target 0.95 passes 60 caught with no miss and fails one audited miss; a failure stores a revert in `jev_claim_reverts`; a stored revert makes the site record only until the key changes; the revert span is exported, in src/jev/policy/settle/tests.rs and src/jev/startup.rs
-- [ ] T026 [US6] Implement the drift adapter in src/jev/policy/settle.rs, the revert lookup in src/jev/startup.rs, and the revert span in src/observability.rs
+- [X] T025 [US6] Test: the drift check at target 0.95 passes 60 caught with no miss and fails one audited miss; a failure stores a revert in `jev_claim_reverts`; a stored revert makes the site record only until the key changes; the revert span is exported, in src/jev/policy/settle/tests.rs and src/jev/startup.rs
+- [X] T026 [US6] Implement the drift adapter in src/jev/policy/settle.rs, the revert lookup in src/jev/startup.rs, and the revert span in src/observability.rs
 
 ## Phase 9: Polish and cross-cutting
 

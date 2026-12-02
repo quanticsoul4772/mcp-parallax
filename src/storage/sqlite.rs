@@ -889,6 +889,20 @@ impl Storage for SqliteStorage {
         super::jev_revert::claims_drift_window(&self.pool, key, limit).await
     }
 
+    async fn record_claim_revert(
+        &self,
+        revert: &super::jev_claim_revert::ClaimRevert,
+    ) -> Result<(), AppError> {
+        super::jev_claim_revert::insert(&self.pool, revert).await
+    }
+
+    async fn claim_revert_for(
+        &self,
+        key: &super::jev_claim_revert::ClaimRevertKey,
+    ) -> Result<Option<super::jev_claim_revert::ClaimRevert>, AppError> {
+        super::jev_claim_revert::find(&self.pool, key).await
+    }
+
     async fn record_signal_revert(
         &self,
         revert: &super::jev_signal_revert::SignalRevert,

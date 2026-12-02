@@ -835,6 +835,46 @@ pub fn emit_turn_review_revert(revert: &crate::storage::jev_revert::JevRevert) {
     span.end_with_timestamp(end);
 }
 
+/// Mirror one stored research-claims drift revert (073) as its own span; the
+/// research invocation's span is already written, so it has no parent.
+pub fn emit_research_claims_revert(revert: &crate::storage::jev_claim_revert::ClaimRevert) {
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(handles) = HANDLES.get() else {
+        return;
+    };
+    let attributes = vec![
+        KeyValue::new("parallax.jev.site", "research_claims"),
+        KeyValue::new("parallax.jev.drift.jev_model", revert.key.jev_model.clone()),
+        KeyValue::new(
+            "parallax.jev.drift.review_model",
+            revert.key.big_model.clone(),
+        ),
+        KeyValue::new(
+            "parallax.jev.drift.question_version",
+            i64::from(revert.key.question_version),
+        ),
+        KeyValue::new("parallax.jev.drift.caught", i64::from(revert.caught)),
+        KeyValue::new(
+            "parallax.jev.drift.audited_misses",
+            i64::from(revert.audited_misses),
+        ),
+        KeyValue::new("parallax.jev.drift.bound", revert.bound),
+        KeyValue::new("parallax.jev.drift.target", revert.target),
+    ];
+    let (start, end) = record_window(revert.created_at, 0);
+    let mut span = handles
+        .tracer
+        .span_builder("parallax.jev.research_claims_revert")
+        .with_kind(SpanKind::Internal)
+        .with_start_time(start)
+        .with_attributes(attributes)
+        .start_with_context(&handles.tracer, &parent_context(None));
+    span.set_status(Status::Ok);
+    span.end_with_timestamp(end);
+}
+
 /// Mirror one stored turn-signal drift revert (072 T009) as its own span.
 /// The labels command writes reverts in another process, so the server
 /// exports each one it finds at startup.
@@ -2047,6 +2087,63 @@ mod tests {
             Some("false")
         );
         assert_eq!(int(&attrs, "parallax.jev.skip_decision"), None);
+    }
+
+    // 073 T026 (FR-014, telemetry contract): a stored research-claims revert
+    // is exported as its own span.
+    #[test]
+    fn a_research_claims_revert_is_exported_as_its_own_span() {
+        use crate::storage::jev_claim_revert::{ClaimRevert, ClaimRevertKey};
+        let (spans, _, guard) = test_handles();
+        let revert = ClaimRevert {
+            id: "claims-revert-probe".into(),
+            created_at: Utc::now(),
+            key: ClaimRevertKey {
+                jev_model: "jev-1.14.0".into(),
+                big_model: "claims-revert-probe-model".into(),
+                question_version: 1,
+                verify_prompt_version: 1,
+            },
+            caught: 59,
+            audited_misses: 1,
+            estimate: 59.0 / 69.0,
+            bound: 0.772,
+            target: 0.95,
+        };
+        emit_research_claims_revert(&revert);
+        guard.tracer_provider.force_flush().unwrap();
+        let exported = spans.get_finished_spans().unwrap();
+        let span = exported
+            .iter()
+            .find(|s| {
+                s.name == "parallax.jev.research_claims_revert"
+                    && int(&s.attributes, "parallax.jev.drift.review_model").as_deref()
+                        == Some("claims-revert-probe-model")
+            })
+            .expect("claims revert span exported");
+        let attrs = &span.attributes;
+        assert_eq!(
+            int(attrs, "parallax.jev.site").as_deref(),
+            Some("research_claims")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.jev_model").as_deref(),
+            Some("jev-1.14.0")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.question_version").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.caught").as_deref(),
+            Some("59")
+        );
+        assert_eq!(
+            int(attrs, "parallax.jev.drift.audited_misses").as_deref(),
+            Some("1")
+        );
+        assert!(int(attrs, "parallax.jev.drift.bound").is_some());
+        assert!(int(attrs, "parallax.jev.drift.target").is_some());
     }
 
     // 071 T009 (owner decision: a separate span): a stored drift revert is

@@ -219,6 +219,60 @@ pub fn signal_revert_lines(jev_model: &str, reverted: &[String]) -> Vec<String> 
         .collect()
 }
 
+/// 073: whether a research-claims drift revert holds for `key`.
+///
+/// # Errors
+///
+/// As [`crate::traits::storage::Storage::claim_revert_for`].
+pub async fn claims_revert_holds(
+    storage: &dyn crate::traits::storage::Storage,
+    key: &crate::storage::jev_claim_revert::ClaimRevertKey,
+) -> Result<bool, crate::error::AppError> {
+    Ok(storage.claim_revert_for(key).await?.is_some())
+}
+
+/// 073: evaluate the research-claims drift window for `key` (spec FR-014);
+/// when the check fails, store the revert and return it.
+///
+/// # Errors
+///
+/// As the storage read and write.
+pub async fn evaluate_claims_drift(
+    storage: &dyn crate::traits::storage::Storage,
+    key: &crate::storage::jev_claim_revert::ClaimRevertKey,
+    id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<crate::storage::jev_claim_revert::ClaimRevert>, crate::error::AppError> {
+    let window_key = crate::storage::jev_confirm_look::ConfirmKey {
+        site: JevSite::ResearchClaims,
+        jev_model: key.jev_model.clone(),
+        big_model: key.big_model.clone(),
+        question_version: key.question_version,
+        verify_prompt_version: key.verify_prompt_version,
+    };
+    let window = storage
+        .claim_drift_window(&window_key, crate::jev::policy::drift::DRIFT_WINDOW)
+        .await?;
+    let Some(result) = crate::jev::policy::settle::claims_drift(&window) else {
+        return Ok(None);
+    };
+    if !result.fails() {
+        return Ok(None);
+    }
+    let revert = crate::storage::jev_claim_revert::ClaimRevert {
+        id: id.into(),
+        created_at: now,
+        key: key.clone(),
+        caught: result.caught,
+        audited_misses: result.audited_misses,
+        estimate: result.estimate,
+        bound: result.bound,
+        target: result.target,
+    };
+    storage.record_claim_revert(&revert).await?;
+    Ok(Some(revert))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -533,5 +587,93 @@ mod tests {
             assert!(lines[0].contains("api.typesafe.ai"), "{}", lines[0]);
             assert!(wants_client(&s));
         }
+    }
+
+    // 073 T025 (FR-014): a failing claims drift window stores a revert for
+    // the four-part key, and the lookup then reports it holds; a passing
+    // window stores nothing.
+    #[tokio::test]
+    async fn a_failing_claims_drift_window_stores_a_revert_that_then_holds() {
+        use super::{claims_revert_holds, evaluate_claims_drift};
+        use crate::error::Outcome;
+        use crate::storage::jev::{JevOutcome, JevRecord, StoredSkipDecision};
+        use crate::storage::jev_claim_revert::ClaimRevertKey;
+        use crate::storage::SqliteStorage;
+        use crate::traits::classifier::{JevMode, JevSite};
+        use crate::traits::storage::Storage;
+        use chrono::{TimeZone, Utc};
+        let at = |m: i64| {
+            Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap() + chrono::Duration::minutes(m)
+        };
+        let row = |i: i64, decision: StoredSkipDecision| JevRecord {
+            id: format!("claim-{i:03}"),
+            created_at: at(i),
+            server_session_id: "server-1".into(),
+            harness_session_id: None,
+            site: JevSite::ResearchClaims,
+            mode: JevMode::On,
+            questions_json: serde_json::json!([{ "id": "relation_1", "version": 1,
+                "option_order": [], "answer": "supports", "probabilities": null, "band": null }]),
+            model_requested: "jev-1.14.0".into(),
+            model_answered: Some("jev-1.14.0".into()),
+            outcome: JevOutcome::Call(Outcome::Success),
+            error_class: None,
+            request_id: None,
+            latency_ms: Some(90),
+            input_tokens: Some(300),
+            cost_usd: None,
+            eval_id: None,
+            invocation_id: Some("run-1".into()),
+            claim_key: Some(format!("claim {i}")),
+            source_ids: Some(vec!["s1".into()]),
+            label_json: Some(
+                serde_json::json!({ "support": "refuted", "verify_prompt_version": 1 }),
+            ),
+            label_source: Some("claude-opus-4-8/research-verify".into()),
+            label_cost_usd: None,
+            cooldown_suppressed: None,
+            skip_decision: Some(decision),
+            state_json: None,
+            state_hash: None,
+            transcript_ref: None,
+            redaction_count: 0,
+            truncated: false,
+            applied: false,
+        };
+        let key = ClaimRevertKey {
+            jev_model: "jev-1.14.0".into(),
+            big_model: "claude-opus-4-8".into(),
+            question_version: 1,
+            verify_prompt_version: 1,
+        };
+        let passing = SqliteStorage::connect(":memory:").await.unwrap();
+        let rows: Vec<JevRecord> = (0..60)
+            .map(|i| row(i, StoredSkipDecision::Answers))
+            .collect();
+        passing.record_jev(&rows).await.unwrap();
+        assert_eq!(
+            evaluate_claims_drift(&passing, &key, "revert-0", at(100))
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(!claims_revert_holds(&passing, &key).await.unwrap());
+        let failing = SqliteStorage::connect(":memory:").await.unwrap();
+        let mut rows: Vec<JevRecord> = (0..59)
+            .map(|i| row(i, StoredSkipDecision::Answers))
+            .collect();
+        rows.push(row(59, StoredSkipDecision::Audit));
+        failing.record_jev(&rows).await.unwrap();
+        let revert = evaluate_claims_drift(&failing, &key, "revert-1", at(100))
+            .await
+            .unwrap()
+            .expect("a revert");
+        assert_eq!((revert.caught, revert.audited_misses), (59, 1));
+        assert!(claims_revert_holds(&failing, &key).await.unwrap());
+        let other = ClaimRevertKey {
+            verify_prompt_version: 2,
+            ..key
+        };
+        assert!(!claims_revert_holds(&failing, &other).await.unwrap());
     }
 }

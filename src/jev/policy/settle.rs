@@ -268,6 +268,19 @@ pub fn in_claim_audit_share(run_id: &str, claim_key: &str) -> bool {
     crate::checkpoint::fnv1a64(key.as_bytes()) % 100 < CLAIM_AUDIT_PERCENT
 }
 
+/// The research-claims drift target (spec FR-014).
+pub const CLAIM_DRIFT_TARGET: f64 = 0.95;
+
+/// The research-claims drift check (spec FR-014).
+///
+/// 071's form at [`CLAIM_DRIFT_TARGET`]; `None` below 60 counted positives.
+#[must_use]
+pub fn claims_drift(
+    window: &[crate::storage::jev::StoredSkipDecision],
+) -> Option<crate::jev::policy::drift::DriftResult> {
+    crate::jev::policy::drift::drift_check_with_target(window, CLAIM_DRIFT_TARGET)
+}
+
 impl EnsembleReason {
     /// Jev answered and a threshold condition failed (stored as `answers`).
     ///

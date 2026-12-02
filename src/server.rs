@@ -1164,6 +1164,20 @@ impl Parallax {
         }
         let jev_dims =
             (deps.jev.is_some() || deps.jev_injection.is_some()).then(|| Arc::clone(&jev_rows));
+        // 073: with research claims on, a stored drift revert stops settles
+        // for this run (spec FR-014); read once per run, so a revert written
+        // after the last run applies without a restart.
+        let claims_key =
+            deps.claim_settle
+                .map(|settle| crate::storage::jev_claim_revert::ClaimRevertKey {
+                    jev_model: settle.entry.jev_model.to_string(),
+                    big_model: settle.entry.ensemble_model.to_string(),
+                    question_version: settle.entry.question_version,
+                    verify_prompt_version: settle.entry.verify_prompt_version,
+                });
+        if let Some(key) = &claims_key {
+            self.mark_claims_revert(key, &jev_rows).await;
+        }
         // 028 FR-015: a caller may reduce concurrency, never raise it. Clamped
         // rather than rejected — see 028 research D3: the caller asked for the
         // research, and the concurrency was advice about running it, so a
@@ -1188,37 +1202,85 @@ impl Parallax {
                 );
             }
         }
-        self.run_recorded_usage(
-            "research",
-            self.attributed(CallSite::ResearchScope),
-            // `research` exposes no effort argument (028 FR-011): its four
-            // call sites are independently configured, so there is no single
-            // override to record. Nor a pass count — its verification fan-out
-            // is per claim, not a caller-set ensemble.
-            RecordDims {
-                depth: Some(depth),
-                search_cost: Some(Arc::clone(&search_cost)),
-                pages: Some(Arc::clone(&pages)),
-                non_model: Some(Arc::clone(&non_model)),
-                jev: jev_dims,
-                ..RecordDims::default()
-            },
-            ct,
-            caller,
-            async {
-                pipeline::run_at(
-                    &deps,
-                    &params,
-                    concurrency,
-                    &search_cost,
-                    &pages,
-                    &non_model,
-                    &jev_rows,
-                )
-                .await
-            },
+        let result = self
+            .run_recorded_usage(
+                "research",
+                self.attributed(CallSite::ResearchScope),
+                // `research` exposes no effort argument (028 FR-011): its four
+                // call sites are independently configured, so there is no single
+                // override to record. Nor a pass count — its verification fan-out
+                // is per claim, not a caller-set ensemble.
+                RecordDims {
+                    depth: Some(depth),
+                    search_cost: Some(Arc::clone(&search_cost)),
+                    pages: Some(Arc::clone(&pages)),
+                    non_model: Some(Arc::clone(&non_model)),
+                    jev: jev_dims,
+                    ..RecordDims::default()
+                },
+                ct,
+                caller,
+                async {
+                    pipeline::run_at(
+                        &deps,
+                        &params,
+                        concurrency,
+                        &search_cost,
+                        &pages,
+                        &non_model,
+                        &jev_rows,
+                    )
+                    .await
+                },
+            )
+            .await;
+        // 073: the run's rows are recorded; check the claims drift window
+        // and, on a failure, store the revert and export its span.
+        if let Some(key) = &claims_key {
+            self.check_claims_drift(key).await;
+        }
+        result
+    }
+
+    /// 073: with research claims on, a stored drift revert for `key` stops
+    /// settles for this run (spec FR-014); a failed lookup does too.
+    async fn mark_claims_revert(
+        &self,
+        key: &crate::storage::jev_claim_revert::ClaimRevertKey,
+        jev_rows: &crate::telemetry::JevShadow,
+    ) {
+        match crate::jev::startup::claims_revert_holds(self.storage.as_ref(), key).await {
+            Ok(true) => jev_rows.set_settle_reverted(),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "research-claims revert lookup failed; no claim settles this run");
+                jev_rows.set_settle_reverted();
+            }
+        }
+    }
+
+    /// 073: after a run's rows are recorded, the claims drift check; a
+    /// failure stores the revert and exports its span.
+    async fn check_claims_drift(&self, key: &crate::storage::jev_claim_revert::ClaimRevertKey) {
+        let id = uuid::Uuid::new_v4().to_string();
+        match crate::jev::startup::evaluate_claims_drift(
+            self.storage.as_ref(),
+            key,
+            &id,
+            self.clock.now(),
         )
         .await
+        {
+            Ok(Some(revert)) => {
+                tracing::warn!(
+                    bound = revert.bound,
+                    "research-claims drift check failed; settles stop until the key changes"
+                );
+                crate::observability::emit_research_claims_revert(&revert);
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "research-claims drift check failed to run"),
+        }
     }
 
     async fn grounded_verify_with_ct(

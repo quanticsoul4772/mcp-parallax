@@ -1379,17 +1379,7 @@ async fn verify_or_settle(
     let (Some(settle), Some(jev)) = (&deps.claim_settle, &deps.jev) else {
         return Ok(verify_beside_jev(deps, ceiling, source_meta, claim, jev_rows, verify).await);
     };
-    match settle_first(
-        deps,
-        settle,
-        jev,
-        ceiling,
-        source_meta,
-        claim,
-        jev_rows.run_id(),
-    )
-    .await
-    {
+    match settle_first(ctx, settle, jev, claim).await {
         First::Settled(row) => {
             jev_rows.push(*row);
             let confidence = verdict::claim_confidence(
@@ -1443,17 +1433,21 @@ enum First {
 /// 073: ask Jev first, under [`SETTLE_DEADLINE`] capped by the run's time
 /// left, and decide whether the claim settles (spec FR-001, FR-002a, FR-006).
 async fn settle_first(
-    deps: &ResearchDeps,
+    ctx: &ClaimCtx<'_, '_>,
     settle: &ClaimSettle,
     jev: &crate::jev::shadow::ClaimJev,
-    ceiling: &Ceiling<'_>,
-    source_meta: &BTreeMap<String, &SourceRecord>,
     claim: &Claim,
-    run_id: Option<&str>,
 ) -> First {
     use crate::jev::policy::settle::{settle_decision, SettleDecision, SettleInput};
     use crate::jev::shadow::{ask_claim, prepare_claim, PreparedClaim};
     use crate::storage::jev::{JevOutcome, StoredSkipDecision};
+    let ClaimCtx {
+        deps,
+        ceiling,
+        source_meta,
+        jev_rows,
+    } = *ctx;
+    let run_id = jev_rows.run_id();
     let sources = jev_sources(source_meta, claim);
     let asked: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
     let key = claim_key(&claim.text);
@@ -1472,7 +1466,7 @@ async fn settle_first(
     let answers = source_answers(&row, &jev.model, claim, &asked, source_meta);
     let decision = settle_decision(&SettleInput {
         excluded,
-        reverted: false,
+        reverted: jev_rows.settle_reverted(),
         entry: Some(&settle.entry),
         injection_threshold: Some(settle.injection_threshold),
         sources: &answers,

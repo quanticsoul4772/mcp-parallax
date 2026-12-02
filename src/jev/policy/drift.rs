@@ -42,6 +42,12 @@ impl DriftResult {
 /// caught + `AUDIT_WEIGHT` × misses as trials (R1).
 #[must_use]
 pub fn drift_check(window: &[StoredSkipDecision]) -> Option<DriftResult> {
+    drift_check_with_target(window, DRIFT_TARGET)
+}
+
+/// [`drift_check`] against `target` (073: research claims use 0.95).
+#[must_use]
+pub fn drift_check_with_target(window: &[StoredSkipDecision], target: f64) -> Option<DriftResult> {
     let count = |kind: StoredSkipDecision| {
         window
             .iter()
@@ -64,7 +70,7 @@ pub fn drift_check(window: &[StoredSkipDecision]) -> Option<DriftResult> {
         audited_misses,
         estimate: p,
         bound,
-        target: DRIFT_TARGET,
+        target,
     })
 }
 

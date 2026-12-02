@@ -194,6 +194,26 @@ pub trait Storage: Send + Sync {
         limit: u32,
     ) -> Result<Vec<crate::storage::jev::StoredSkipDecision>, AppError>;
 
+    /// Persist one research-claims drift revert (073).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] if the write fails.
+    async fn record_claim_revert(
+        &self,
+        revert: &crate::storage::jev_claim_revert::ClaimRevert,
+    ) -> Result<(), AppError>;
+
+    /// The newest research-claims drift revert for exactly `key` (073).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or an unreadable row.
+    async fn claim_revert_for(
+        &self,
+        key: &crate::storage::jev_claim_revert::ClaimRevertKey,
+    ) -> Result<Option<crate::storage::jev_claim_revert::ClaimRevert>, AppError>;
+
     /// Persist one turn-signal drift-check revert (072 plan D5).
     ///
     /// # Errors
