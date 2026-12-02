@@ -6,7 +6,7 @@ use super::*;
 use crate::error::Outcome;
 use crate::jev::policy::settle::SourceAnswer;
 use crate::storage::jev::{JevOutcome, JevRecord};
-use crate::storage::jev_confirm_look::{self, ConfirmKey, JEV_CONFIRM_LOOK_MIGRATION};
+use crate::storage::jev_confirm_look::{self, ConfirmKey, LookKey};
 use crate::traits::classifier::{JevMode, JevSite};
 use chrono::{DateTime, TimeZone, Utc};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
@@ -260,10 +260,7 @@ async fn pool() -> SqlitePool {
         .connect("sqlite::memory:")
         .await
         .unwrap();
-    sqlx::raw_sql(JEV_CONFIRM_LOOK_MIGRATION)
-        .execute(&pool)
-        .await
-        .unwrap();
+    jev_confirm_look::migrate(&pool).await.unwrap();
     pool
 }
 
@@ -311,7 +308,14 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
             needed: 9
         }
     );
-    assert_eq!(jev_confirm_look::find(&pool, &key()).await.unwrap(), None);
+    let look_key = LookKey {
+        confirm: key(),
+        label_pass_version: 0,
+    };
+    assert_eq!(
+        jev_confirm_look::find(&pool, &look_key).await.unwrap(),
+        None
+    );
     let ConfirmOutcome::Looked(look) = confirm_look(
         &pool,
         &confirm_set(60),

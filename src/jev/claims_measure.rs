@@ -12,7 +12,7 @@ use crate::jev::policy::settle::{
     settle_decision, ClaimThresholdEntry, Failure, SettleDecision, SettleInput, SourceAnswer,
 };
 use crate::storage::jev::{JevOutcome, JevRecord};
-use crate::storage::jev_confirm_look::{self, ConfirmKey, JevConfirmLook, LookInsert};
+use crate::storage::jev_confirm_look::{self, ConfirmKey, JevConfirmLook, LookInsert, LookKey};
 use crate::traits::classifier::JevSite;
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
@@ -337,7 +337,10 @@ pub async fn confirm_look(
     let look = JevConfirmLook {
         id: id.into(),
         created_at: now,
-        key,
+        key: LookKey {
+            confirm: key,
+            label_pass_version: 0,
+        },
         threshold,
         tune_runs,
         confirm_runs: u32::try_from(clusters.len()).unwrap_or(u32::MAX),

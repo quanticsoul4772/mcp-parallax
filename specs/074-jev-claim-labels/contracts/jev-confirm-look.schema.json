@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "jev-confirm-look-074.schema.json",
+  "title": "JevConfirmLook",
+  "description": "One confirmation look for one key (073; key extended by 074 with label_pass_version). A unique index on the key refuses a second look; a look refused by the count gate writes nothing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "created_at", "site", "jev_model", "big_model", "question_version", "verify_prompt_version", "label_pass_version", "threshold", "tune_runs", "confirm_runs", "confirm_positives", "settled", "misses", "recall_cp_lower", "recall_boot_lower", "wrong_settle_upper", "skip_share_lower", "beats_baselines", "passed"],
+  "properties": {
+    "id": { "type": "string", "description": "UUID." },
+    "created_at": { "type": "string", "description": "RFC 3339 time of the look." },
+    "site": { "type": "string", "enum": ["research_claims"] },
+    "jev_model": { "type": "string" },
+    "big_model": { "type": "string", "description": "The verify ensemble's model of the key." },
+    "question_version": { "type": "integer", "minimum": 1, "description": "The research-claim Jev question version." },
+    "verify_prompt_version": { "type": "integer", "minimum": 1 },
+    "label_pass_version": { "type": "integer", "minimum": 0, "description": "0 for 073's two-pass labels; 1 for 074's four-vote labels." },
+    "threshold": { "type": "number", "minimum": 0, "maximum": 1, "description": "The supports threshold the tune rule chose." },
+    "tune_runs": { "type": "integer", "minimum": 0, "description": "Research runs in the tune set." },
+    "confirm_runs": { "type": "integer", "minimum": 0, "description": "Research runs (clusters) in the confirmation set." },
+    "confirm_positives": { "type": "integer", "minimum": 0, "description": "Confirmation claims the ensemble refuted or contested." },
+    "settled": { "type": "integer", "minimum": 0, "description": "Confirmation claims the rule would settle." },
+    "misses": { "type": "integer", "minimum": 0, "description": "Positives the rule would settle." },
+    "recall_cp_lower": { "type": "number", "minimum": 0, "maximum": 1, "description": "One-sided 95% Clopper-Pearson lower bound on recall." },
+    "recall_boot_lower": { "type": "number", "minimum": 0, "maximum": 1, "description": "5th percentile of the run-clustered bootstrap of recall." },
+    "wrong_settle_upper": { "type": "number", "minimum": 0, "maximum": 1, "description": "Upper bound on the share of settled claims the ensemble refuted or contested." },
+    "skip_share_lower": { "type": "number", "minimum": 0, "maximum": 1, "description": "Lower bound on the share of claims settled." },
+    "beats_baselines": { "type": "integer", "enum": [0, 1], "description": "1 when the rule beats always-skip and never-skip." },
+    "passed": { "type": "integer", "enum": [0, 1], "description": "1 when every rule term passed." }
+  }
+}
