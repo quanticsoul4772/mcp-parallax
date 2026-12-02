@@ -54,4 +54,4 @@ The last 60 `on` rows for the key whose `skip_decision` is `answers` or `audit` 
 
 ## 8. Settle decision (in memory)
 
-`Settle` or `Ensemble(reason)`, reasons: `excluded`, `no_answer`, `late`, `rejected`, `model_mismatch`, `supports`, `contradicts`, `same_subject`, `injection`, `no_injection_answer`, `not_pinned`, `reverted`. `Settle` drawn for audit becomes `audit`.
+`Settle` or `Ensemble(reason)`, reasons: `excluded`, `no_answer`, `late`, `rejected`, `model_mismatch`, `redaction`, `supports`, `contradicts`, `same_subject`, `injection`, `no_injection_answer`, `not_pinned`, `reverted`. `Settle` drawn for audit becomes `audit`.

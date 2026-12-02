@@ -1,0 +1,169 @@
+//! Tests for the research-claim settle decision (073 T003).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+
+fn entry(supports: f64) -> ClaimThresholdEntry {
+    ClaimThresholdEntry {
+        jev_model: "jev-1.14.0",
+        ensemble_model: "claude-opus-4-8",
+        question_version: 1,
+        verify_prompt_version: 1,
+        supports_threshold: supports,
+        jev_settle_weight: 0.5,
+    }
+}
+
+const fn answered(
+    supports: f64,
+    contradicts: f64,
+    same_subject: f64,
+    injection: Option<f64>,
+) -> SourceAnswer {
+    SourceAnswer::Answered {
+        supports,
+        contradicts,
+        same_subject,
+        injection,
+    }
+}
+
+const PASSING: SourceAnswer = answered(1.0, 0.0, 1.0, Some(0.0));
+
+fn decide(sources: &[SourceAnswer], entry: Option<&ClaimThresholdEntry>) -> SettleDecision {
+    settle_decision(&SettleInput {
+        excluded: false,
+        reverted: false,
+        entry,
+        injection_threshold: Some(0.35),
+        sources,
+    })
+}
+
+// 073 FR-001: every condition passing on every source settles.
+#[test]
+fn every_condition_passing_on_every_source_settles() {
+    let e = entry(0.9);
+    assert_eq!(
+        decide(&[PASSING, PASSING], Some(&e)),
+        SettleDecision::Settle
+    );
+}
+
+// 073 FR-001, plan choices 2 and 6: each threshold at its exact edge.
+#[test]
+fn each_threshold_fails_just_past_its_edge() {
+    let t = 0.9_f64;
+    let e = entry(t);
+    let reason = |s: SourceAnswer| decide(&[PASSING, s], Some(&e));
+    assert_eq!(
+        reason(answered(t, 0.0, 1.0, Some(0.0))),
+        SettleDecision::Settle
+    );
+    assert_eq!(
+        reason(answered(t.next_down(), 0.0, 1.0, Some(0.0))),
+        SettleDecision::Ensemble(EnsembleReason::Supports)
+    );
+    assert_eq!(
+        reason(answered(1.0, CONTRADICTS_MAX, 1.0, Some(0.0))),
+        SettleDecision::Settle
+    );
+    assert_eq!(
+        reason(answered(1.0, CONTRADICTS_MAX.next_up(), 1.0, Some(0.0))),
+        SettleDecision::Ensemble(EnsembleReason::Contradicts)
+    );
+    assert_eq!(
+        reason(answered(1.0, 0.0, SAME_SUBJECT_MIN, Some(0.0))),
+        SettleDecision::Settle
+    );
+    assert_eq!(
+        reason(answered(1.0, 0.0, SAME_SUBJECT_MIN.next_down(), Some(0.0))),
+        SettleDecision::Ensemble(EnsembleReason::SameSubject)
+    );
+    assert_eq!(
+        reason(answered(1.0, 0.0, 1.0, Some(0.35_f64.next_down()))),
+        SettleDecision::Settle
+    );
+    assert_eq!(
+        reason(answered(1.0, 0.0, 1.0, Some(0.35))),
+        SettleDecision::Ensemble(EnsembleReason::Injection)
+    );
+    assert!((CONTRADICTS_MAX - 0.10).abs() < f64::EPSILON);
+    assert!((SAME_SUBJECT_MIN - 0.90).abs() < f64::EPSILON);
+}
+
+// 073 plan choice 4: a source with no injection answer sends the claim on.
+#[test]
+fn a_source_with_no_injection_answer_goes_to_the_ensemble() {
+    let e = entry(0.9);
+    assert_eq!(
+        decide(&[PASSING, answered(1.0, 0.0, 1.0, None)], Some(&e)),
+        SettleDecision::Ensemble(EnsembleReason::NoInjectionAnswer)
+    );
+}
+
+// 073 FR-002: every failure kind maps to its own reason.
+#[test]
+fn each_failure_kind_maps_to_its_reason() {
+    let e = entry(0.9);
+    for (failure, expected) in [
+        (Failure::NoAnswer, EnsembleReason::NoAnswer),
+        (Failure::Late, EnsembleReason::Late),
+        (Failure::Rejected, EnsembleReason::Rejected),
+        (Failure::ModelMismatch, EnsembleReason::ModelMismatch),
+        (Failure::Redaction, EnsembleReason::Redaction),
+    ] {
+        assert_eq!(
+            decide(&[PASSING, SourceAnswer::Failed(failure)], Some(&e)),
+            SettleDecision::Ensemble(expected)
+        );
+    }
+    assert_eq!(
+        decide(&[], Some(&e)),
+        SettleDecision::Ensemble(EnsembleReason::NoAnswer)
+    );
+}
+
+// 073 FR-012, FR-013, FR-014: claim-level reasons come before any source.
+#[test]
+fn claim_level_reasons_come_first() {
+    let e = entry(0.9);
+    let base = SettleInput {
+        excluded: false,
+        reverted: false,
+        entry: Some(&e),
+        injection_threshold: Some(0.35),
+        sources: &[PASSING],
+    };
+    assert_eq!(
+        settle_decision(&SettleInput {
+            entry: None,
+            ..base
+        }),
+        SettleDecision::Ensemble(EnsembleReason::NotPinned)
+    );
+    assert_eq!(
+        settle_decision(&SettleInput {
+            injection_threshold: None,
+            ..base
+        }),
+        SettleDecision::Ensemble(EnsembleReason::NotPinned)
+    );
+    assert_eq!(
+        settle_decision(&SettleInput {
+            excluded: true,
+            ..base
+        }),
+        SettleDecision::Ensemble(EnsembleReason::Excluded)
+    );
+    assert_eq!(
+        settle_decision(&SettleInput {
+            reverted: true,
+            ..base
+        }),
+        SettleDecision::Ensemble(EnsembleReason::Reverted)
+    );
+    assert!(RESEARCH_CLAIM_THRESHOLDS.is_empty());
+    assert!(RESEARCH_CLAIM_ORDER_CHECKED.is_empty());
+}
