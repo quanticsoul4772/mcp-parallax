@@ -212,3 +212,289 @@ async fn an_audited_claim_runs_the_ensemble_beside_a_settled_one() {
     );
     assert_eq!(row(&shared).skip_decision, Some(StoredSkipDecision::Skip));
 }
+
+/// A classifier answering every claim question the same way, as `model`;
+/// `sum` is the three relation probabilities' total (1.0 is valid).
+fn answering(model: &'static str, supports: f64, sum: f64) -> MockClassifier {
+    let mut mock = MockClassifier::new();
+    mock.expect_model_id().return_const(PINNED.to_string());
+    mock.expect_classify().returning(move |request| {
+        Ok(JevResponse {
+            model_answered: model.into(),
+            answers: request
+                .questions
+                .iter()
+                .map(|q| {
+                    let answer = match q.kind {
+                        QuestionKind::Noul if q.id == "directs_ai" => JevAnswer::Noul { p: 0.1 },
+                        QuestionKind::Noul => JevAnswer::Noul { p: 1.0 },
+                        QuestionKind::Choice => JevAnswer::Choice {
+                            choice: "supports".into(),
+                            probabilities: vec![
+                                ("says_nothing".into(), sum - supports),
+                                ("contradicts".into(), 0.0),
+                                ("supports".into(), supports),
+                            ],
+                        },
+                    };
+                    (q.id.clone(), answer)
+                })
+                .collect(),
+            input_tokens: Some(300),
+            request_id: Some("req-f".into()),
+            latency_ms: 90,
+        })
+    });
+    mock
+}
+
+/// A classifier that never answers.
+struct Never;
+
+#[async_trait::async_trait]
+impl Classifier for Never {
+    async fn classify(
+        &self,
+        _: &crate::traits::classifier::JevRequest,
+    ) -> Result<JevResponse, AppError> {
+        tokio::time::sleep(StdDuration::from_secs(3600)).await;
+        Err(AppError::ClassifierProvider("never".into()))
+    }
+    fn model_id(&self) -> &str {
+        PINNED
+    }
+}
+
+/// One fault run: the claims, whether the injection screen runs, and the
+/// verify input limit.
+struct Fault {
+    classifier: Arc<dyn Classifier>,
+    claims: &'static [&'static str],
+    injection: bool,
+    input_max_chars: Option<usize>,
+    long_claim: Option<String>,
+    settle: bool,
+}
+
+impl Fault {
+    fn new(classifier: Arc<dyn Classifier>) -> Self {
+        Self {
+            classifier,
+            claims: &["the shared claim holds"],
+            injection: true,
+            input_max_chars: None,
+            long_claim: None,
+            settle: true,
+        }
+    }
+}
+
+/// Run one fault with the site on; returns the result, the verify requests
+/// and the Jev rows.
+async fn fault_run(fault: Fault) -> (Value, Vec<String>, Vec<JevRecord>) {
+    let verify_log: VerifyLog = Arc::default();
+    let log = Arc::clone(&verify_log);
+    let claims: Vec<String> = fault.long_claim.clone().map_or_else(
+        || fault.claims.iter().map(|c| (*c).to_string()).collect(),
+        |c| vec![c],
+    );
+    let client = scripted(
+        scope_value(),
+        move |_| json!({ "claims": claims }),
+        move |prompt, _| {
+            log.lock().unwrap().push(prompt.to_string());
+            supported()
+        },
+        |_| json!({ "answer": "It holds [s1].", "gaps": [], "gap_targets": [] }),
+    );
+    let search = search_returning(&["https://example.com/a", "https://example.com/b"]);
+    let mut clock = MockTimeProvider::new();
+    clock.expect_now().return_const(
+        DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc),
+    );
+    let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
+    if let Some(max) = fault.input_max_chars {
+        deps.input_max_chars = max;
+    }
+    deps.jev = Some(ClaimJev {
+        classifier: Arc::clone(&fault.classifier),
+        redactor: Redactor::new(vec![]),
+        model: PINNED.into(),
+        server_session_id: "server-1".into(),
+        deadline: StdDuration::from_millis(2000),
+    });
+    if fault.injection {
+        deps.jev_injection = Some(InjectionJev {
+            classifier: Arc::new(all_pass()),
+            redactor: Redactor::new(vec![]),
+            model: PINNED.into(),
+            server_session_id: "server-1".into(),
+            mode: JevMode::Shadow,
+            threshold: Some(0.35),
+            deadline: StdDuration::from_millis(2000),
+        });
+    }
+    if fault.settle {
+        deps.claim_settle = Some(ClaimSettle {
+            entry: entry(),
+            injection_threshold: 0.35,
+        });
+    }
+    let rows = JevShadow::with_run_id(RUN);
+    let (result, _) = run_at(
+        &deps,
+        &params("does it hold?", Some(Depth::Quick)),
+        deps.concurrency,
+        &SearchCost::default(),
+        &PageCounts::default(),
+        &NonModelUsage::default(),
+        &rows,
+    )
+    .await
+    .unwrap();
+    let verified = verify_log.lock().unwrap().clone();
+    (
+        serde_json::to_value(&result).unwrap(),
+        verified,
+        rows.take(),
+    )
+}
+
+/// Every claim reached the ensemble, reports `settled_by: ensemble`, and its
+/// row records `decision`.
+fn assert_all_to_ensemble(
+    run: &(Value, Vec<String>, Vec<JevRecord>),
+    decision: StoredSkipDecision,
+    name: &str,
+) {
+    let (result, verified, rows) = run;
+    let findings = result["key_findings"].as_array().unwrap();
+    assert!(!findings.is_empty(), "{name}: no findings");
+    for finding in findings {
+        let text = finding["claim"].as_str().unwrap();
+        assert_eq!(finding["settled_by"], "ensemble", "{name}: {text}");
+        assert!(
+            verified.iter().any(|p| p.contains(text)),
+            "{name}: {text} skipped the ensemble"
+        );
+        let row = rows
+            .iter()
+            .find(|r| {
+                r.site == JevSite::ResearchClaims
+                    && r.claim_key.as_deref() == Some(claim_key(text).as_str())
+            })
+            .unwrap_or_else(|| panic!("{name}: no row for {text}"));
+        assert_eq!(row.skip_decision, Some(decision), "{name}: {text}");
+        assert!(!row.applied, "{name}: {text}");
+    }
+}
+
+// 073 T014 (FR-002, FR-002a): a classifier that never answers costs at most
+// the 500 ms settle deadline; the claim goes to the ensemble.
+#[tokio::test]
+async fn a_jev_that_never_answers_sends_the_claim_to_the_ensemble_within_the_deadline() {
+    let started = std::time::Instant::now();
+    let run = fault_run(Fault::new(Arc::new(Never))).await;
+    assert!(
+        started.elapsed() < StdDuration::from_secs(5),
+        "waited on Jev"
+    );
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "never answers");
+}
+
+// 073 T014 (FR-002): a provider error sends the claim to the ensemble.
+#[tokio::test]
+async fn a_provider_error_sends_the_claim_to_the_ensemble() {
+    let mut mock = MockClassifier::new();
+    mock.expect_model_id().return_const(PINNED.to_string());
+    mock.expect_classify()
+        .returning(|_| Err(AppError::ClassifierProvider("typesafe 529".into())));
+    let run = fault_run(Fault::new(Arc::new(mock))).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "provider error");
+}
+
+// 073 T014 (FR-002): a rejected answer (probabilities that do not sum to 1)
+// sends the claim to the ensemble.
+#[tokio::test]
+async fn a_rejected_answer_sends_the_claim_to_the_ensemble() {
+    let run = fault_run(Fault::new(Arc::new(answering(PINNED, 1.0, 2.0)))).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "rejected");
+}
+
+// 073 T014 (FR-002): an answer from a model other than the pinned one sends
+// the claim to the ensemble.
+#[tokio::test]
+async fn a_mismatched_model_sends_the_claim_to_the_ensemble() {
+    let run = fault_run(Fault::new(Arc::new(answering("jev-9.9.9", 1.0, 1.0)))).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "mismatched model");
+}
+
+// 073 T014 (FR-002): a redaction failure (state over the redactor's limit)
+// sends nothing to Jev and the claim to the ensemble.
+#[tokio::test]
+async fn a_redaction_failure_sends_nothing_to_jev_and_the_claim_to_the_ensemble() {
+    let mut fault = Fault::new(Arc::new(MockClassifier::new()));
+    let words: Vec<&str> = std::iter::repeat_n("holds", 40_001).collect();
+    fault.long_claim = Some(format!("the long claim {}", words.join(" ")));
+    fault.input_max_chars = Some(400_000);
+    let run = fault_run(fault).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "redaction failure");
+}
+
+// 073 T014 (FR-002, US2 scenario 2): a claim excluded in code makes no Jev
+// request and goes to the ensemble.
+#[tokio::test]
+async fn an_excluded_claim_makes_no_jev_request_and_goes_to_the_ensemble() {
+    let mut fault = Fault::new(Arc::new(MockClassifier::new()));
+    fault.claims = &["the shared claim held 3 times"];
+    let run = fault_run(fault).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "excluded");
+}
+
+// 073 T014 (plan choice 4): with no injection screen, no source has an
+// injection answer, so the claim goes to the ensemble.
+#[tokio::test]
+async fn no_injection_answer_sends_the_claim_to_the_ensemble() {
+    let mut fault = Fault::new(Arc::new(all_pass()));
+    fault.injection = false;
+    let run = fault_run(fault).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Blocked, "no injection answer");
+}
+
+// 073 T014 (FR-001, data-model section 1): an answer below the supports
+// threshold records answers, not blocked.
+#[tokio::test]
+async fn a_below_threshold_answer_records_answers() {
+    let run = fault_run(Fault::new(Arc::new(answering(PINNED, 0.5, 1.0)))).await;
+    assert_all_to_ensemble(&run, StoredSkipDecision::Answers, "below threshold");
+}
+
+// 073 T015 (FR-016, FR-002a): with no settle configuration, Jev stays in
+// shadow beside verify: every claim is verified and reports ensemble, and its
+// row records no skip decision.
+#[tokio::test]
+async fn without_a_settle_configuration_jev_stays_in_shadow_beside_verify() {
+    let mut fault = Fault::new(Arc::new(all_pass()));
+    fault.settle = false;
+    fault.claims = &["the shared claim holds", "a solo claim"];
+    let (result, verified, rows) = fault_run(fault).await;
+    let findings = result["key_findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    for finding in findings {
+        let text = finding["claim"].as_str().unwrap();
+        assert_eq!(finding["settled_by"], "ensemble", "{text}");
+        assert!(verified.iter().any(|p| p.contains(text)), "{text}");
+    }
+    let claim_rows: Vec<&JevRecord> = rows
+        .iter()
+        .filter(|r| r.site == JevSite::ResearchClaims)
+        .collect();
+    assert_eq!(claim_rows.len(), 2);
+    for row in claim_rows {
+        assert_eq!(row.skip_decision, None);
+        assert_eq!(row.mode, JevMode::Shadow);
+        assert!(!row.applied);
+    }
+}

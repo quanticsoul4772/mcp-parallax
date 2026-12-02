@@ -33,9 +33,9 @@ No setup tasks: no new crates (plan §2).
 
 **Independent test**: every failure kind runs verify; `off` and `shadow` results are unchanged.
 
-- [ ] T014 [US2] Test: a never-returning classifier (500 ms bound), a provider error, a rejected answer, a mismatched model, a redaction failure for any source (no Jev request), an excluded claim and a missing injection answer each run verify and record `skip_decision = blocked`; an answer that does not meet the conditions records `answers`, in src/research/pipeline_tests.rs
-- [ ] T015 [US2] Test: `off` and `shadow` produce the same `ResearchResult` (minus `stats.elapsed_ms`) and the same model prompt log as before 073, in src/research/pipeline_tests.rs
-- [ ] T016 [US2] Implement the fallbacks in src/research/pipeline.rs and src/jev/shadow/claim.rs
+- [X] T014 [US2] Test: a never-returning classifier (500 ms bound), a provider error, a rejected answer, a mismatched model, a redaction failure for any source (no Jev request), an excluded claim and a missing injection answer each run verify and record `skip_decision = blocked`; an answer that does not meet the conditions records `answers`, in src/research/pipeline_tests.rs
+- [X] T015 [US2] Test: `off` and `shadow` produce the same `ResearchResult` (minus `stats.elapsed_ms`) and the same model prompt log as before 073, in src/research/pipeline_tests.rs
+- [X] T016 [US2] Implement the fallbacks in src/research/pipeline.rs and src/jev/shadow/claim.rs (done in T013; T014's tests passed on their first run, and a mutation check on the timeout fallback made the matching test fail)
 
 ## Phase 5: User Story 3, Jev-settled claims cannot raise trust signals (P1)
 
