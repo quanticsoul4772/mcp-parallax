@@ -152,6 +152,45 @@ fn rows_of_another_question_version_are_left_out() {
     assert_eq!(items[0].run, "run-a");
 }
 
+// 073 measurement fix (spec FR-009/FR-010/FR-010a basis: 220 Jev-asked
+// positives, about 4 per run): a claim excluded in code was never sent to Jev,
+// so it is left out of the measurement, not counted as a caught positive.
+#[test]
+fn claims_excluded_in_code_are_left_out() {
+    let mut excluded = claim_row("c2", "run-b", 1, 0.0, "refuted");
+    excluded.outcome = JevOutcome::Excluded;
+    let rows = vec![claim_row("c1", "run-a", 0, 0.99, "refuted"), excluded];
+    let items = claim_items(&rows, JEV, ENSEMBLE);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].run, "run-a");
+}
+
+// 073 measurement fix review nit: rows whose redaction failed or that had no
+// run time left were never sent to Jev either, so they are left out; a Jev
+// call that was sent and timed out stays in as a never-settling claim.
+#[test]
+fn claims_never_sent_to_jev_are_left_out_but_sent_failures_stay() {
+    let failed = |id: &str, outcome: Outcome, class: &str| {
+        let mut r = claim_row(id, "run-b", 1, 0.0, "refuted");
+        r.outcome = JevOutcome::Call(outcome);
+        r.error_class = Some(class.into());
+        r
+    };
+    let mut late = claim_row("c5", "run-c", 2, 0.0, "refuted");
+    late.outcome = JevOutcome::Call(Outcome::Timeout);
+    let rows = vec![
+        claim_row("c1", "run-a", 0, 0.99, "refuted"),
+        failed("c2", Outcome::InvalidInput, "redaction:too_large"),
+        failed("c3", Outcome::InvalidInput, "redaction:pattern"),
+        failed("c4", Outcome::Timeout, "no_time_left"),
+        late,
+    ];
+    let items = claim_items(&rows, JEV, ENSEMBLE);
+    let mut runs: Vec<&str> = items.iter().map(|i| i.run.as_str()).collect();
+    runs.sort_unstable();
+    assert_eq!(runs, ["run-a", "run-c"]);
+}
+
 fn item(run: &str, minutes: i64, supports: f64, positive: bool) -> ClaimItem {
     ClaimItem {
         run: run.into(),
