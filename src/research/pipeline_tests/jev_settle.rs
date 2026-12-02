@@ -138,6 +138,21 @@ async fn settle_run(
     )
 }
 
+// 073 review nit 1: stats.claims_verified counts only the claims the
+// ensemble verified; a claim Jev settled is not among them.
+#[tokio::test]
+async fn claims_verified_leaves_out_claims_jev_settled() {
+    let (result, _, _) = settle_run(Arc::new(all_pass()), RUN).await;
+    let findings = result["key_findings"].as_array().unwrap();
+    let settled = findings.iter().filter(|f| f["settled_by"] == "jev").count();
+    assert!(settled > 0, "no claim settled");
+    let ensemble = findings.len() - settled;
+    assert_eq!(
+        result["stats"]["claims_verified"].as_u64().unwrap(),
+        ensemble as u64
+    );
+}
+
 // 073 T011 (US1, FR-001, FR-002a, FR-003, FR-015): a claim every source
 // supports skips the ensemble, reports Unverified with settled_by jev, and
 // its row records skip and applied; a claim the audit draw picks runs the

@@ -634,7 +634,12 @@ async fn run_metered_at(
             return Err(verify::dominant_failure_unmetered(failures));
         }
     }
-    stats.claims_verified = u32::try_from(verified.len()).unwrap_or(u32::MAX);
+    // 073 review nit 1: claims Jev settled did not complete verification.
+    let ensemble_verified = verified
+        .iter()
+        .filter(|v| v.settled_by == crate::research::SettledBy::Ensemble)
+        .count();
+    stats.claims_verified = u32::try_from(ensemble_verified).unwrap_or(u32::MAX);
 
     // ---- (5) SYNTHESIZE + grounding gate ------------------------------------
     let (refuted, surviving): (Vec<_>, Vec<_>) = verified
