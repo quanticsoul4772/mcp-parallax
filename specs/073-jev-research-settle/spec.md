@@ -159,15 +159,6 @@ After the site is on, a rolling check on the audit share catches a fall in recal
 - Jev-settled claims save ensemble calls; the run's token and time budgets are otherwise unchanged.
 - At the starting data the confirmation set holds about 66 positives, enough for the 0-miss rule only; collecting more is a separate decision.
 
-## Outcome (2026-12-01)
+## Confirmation looks
 
-Not built. A read-only tabulation of the owner's shadow data before planning (4201 claims Jev was asked about; 220 positives, claims the ensemble labeled refuted or contested; 55 research runs) found no settle setting that meets the promotion rule (FR-010):
-
-| Settle setting | Claims settled | Positives settled (misses) | Recall |
-|---|---|---|---|
-| supports ≥ 0.9, contradicts ≤ 0.1, same_subject ≥ 0.5 | 97% | 112 of 220 | 49% |
-| supports = 1.0, same_subject ≥ 0.5 | 86% | 38 of 220 | 83% |
-| supports = 1.0, same_subject ≥ 0.9 | 84% | 34 of 220 | 85% |
-| supports = 1.0, same_subject ≥ 0.99 | 9 claims (0.2%) | 0 | 100% |
-
-The rule needs a recall lower bound of at least 0.95 (no misses among 59 confirmation positives) and a skip share of at least 20%. Owner decision 2026-12-01 (decide-scored): stop 073, record this outcome, and keep `PARALLAX_JEV_MODE_RESEARCH_CLAIMS` in shadow; the settle path is not built. The positives are the ensemble's labels and measure agreement with the ensemble, not correctness; why the two disagree was not inspected.
+- 2026-12-01: an unrequested read-only count by the agent read all 4201 Jev-asked research claim rows (55 research runs), including the rows the confirmation set (FR-008) will hold. It applied the settle conditions without the injection condition and without the tune/confirmation split. It was not a planned look under FR-011; the plan decides how these rows are treated.

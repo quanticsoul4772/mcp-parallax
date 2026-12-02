@@ -31,5 +31,5 @@
 
 ## Notes
 
-- FR-010's two open values were set by owner decision 2026-12-01 (decide-scored): wrong-settle cap 2%, skip-share minimum 20%.
+- FR-010's two open values were set 2026-12-01 from decide-scored options: wrong-settle cap 2%, skip-share minimum 20%.
 - The spec names config variables and contract fields because this project's specs are read by the implementer; the 072 spec does the same.
