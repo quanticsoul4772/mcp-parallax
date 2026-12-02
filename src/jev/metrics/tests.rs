@@ -191,3 +191,52 @@ fn promotion_decision_returns_its_reasons() {
         assert!(joined.contains(expected), "missing {expected}: {joined}");
     }
 }
+
+// 073 FR-008, research R4: one decision per run, so a run never straddles
+// the two sets; a run is tune only when every row is at or before the cutoff.
+#[test]
+fn a_run_is_tune_only_when_all_its_rows_are_at_or_before_the_cutoff() {
+    let cutoff = 100_i64;
+    assert_eq!(split_by_cutoff(&[10, 50, 100], &cutoff), Split::Tune);
+    assert_eq!(split_by_cutoff(&[10, 101], &cutoff), Split::Confirm);
+    assert_eq!(split_by_cutoff(&[101, 200], &cutoff), Split::Confirm);
+    let at = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    let cut = at("2026-12-01T22:57:55.538890500+00:00");
+    assert_eq!(
+        split_by_cutoff(&[at("2026-12-01T22:57:55.538890500+00:00")], &cut),
+        Split::Tune
+    );
+    assert_eq!(
+        split_by_cutoff(&[at("2026-12-01T22:57:55.538890501+00:00")], &cut),
+        Split::Confirm
+    );
+}
+
+// 073 research R6: the one-sided 95% bound is the 5th percentile of the same
+// resamples the two-sided bounds use; existing callers keep 2.5 and 97.5.
+#[test]
+fn the_bootstrap_quantile_shares_the_resamples_of_the_two_sided_bounds() {
+    use Decision::{No, Yes};
+    let clusters = vec![
+        vec![(Yes, true), (Yes, true), (No, true)],
+        vec![(Yes, true), (No, false)],
+        vec![(No, true), (Yes, true)],
+        vec![(Yes, true), (Yes, true)],
+        vec![(No, true), (No, true), (Yes, true)],
+        vec![(Yes, true)],
+    ];
+    let (lo, hi) = cluster_bootstrap(&clusters, Confusion::recall, 2000, 7).unwrap();
+    let at = |q: f64| cluster_bootstrap_at(&clusters, Confusion::recall, 2000, 7, q).unwrap();
+    assert_eq!(at(0.025), lo);
+    assert_eq!(at(0.975), hi);
+    let fifth = at(0.05);
+    assert!(lo <= fifth && fifth <= hi, "{lo} {fifth} {hi}");
+    assert_eq!(
+        cluster_bootstrap_at(&[], Confusion::recall, 10, 1, 0.05),
+        None
+    );
+}

@@ -39,7 +39,7 @@ Each decision below gives what was chosen, why, and what else was considered. Pl
 
 ## R6. Bootstrap quantile
 
-- **Decision**: the run-clustered bootstrap's 5th percentile is the one-sided 95% lower bound; `cluster_bootstrap` gains a quantile argument, and existing callers keep 2.5 and 97.5.
+- **Decision**: the run-clustered bootstrap's 5th percentile is the one-sided 95% lower bound; a sibling `cluster_bootstrap_at` returns any quantile of the same resamples, and `cluster_bootstrap` keeps 2.5 and 97.5.
 - **Rationale**: FR-010 names a one-sided 95% bound; the 2.5th percentile is a one-sided 97.5% bound.
 - **Alternatives**: keep the 2.5th percentile (stricter than the spec states).
 

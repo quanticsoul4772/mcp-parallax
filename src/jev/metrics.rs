@@ -254,6 +254,20 @@ pub fn split(id: &str, confirm_percent: u64) -> Split {
     }
 }
 
+/// A deterministic split of one research run by time (073 FR-008).
+///
+/// Tune only when every row of the run is at or before `cutoff`, so a run
+/// never straddles the two sets. An empty run is tune ("every row" holds
+/// vacuously).
+#[must_use]
+pub fn split_by_cutoff<T: PartialOrd>(run_times: &[T], cutoff: &T) -> Split {
+    if run_times.iter().all(|t| t <= cutoff) {
+        Split::Tune
+    } else {
+        Split::Confirm
+    }
+}
+
 /// One look at the confirm set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmLook {
@@ -319,6 +333,43 @@ pub fn cluster_bootstrap(
     iterations: usize,
     seed: u64,
 ) -> Option<(f64, f64)> {
+    let values = bootstrap_values(clusters, stat, iterations, seed)?;
+    Some((quantile_of(&values, 0.025), quantile_of(&values, 0.975)))
+}
+
+/// One quantile of the same resamples [`cluster_bootstrap`] draws (073
+/// research R6: the 5th percentile is a one-sided 95% lower bound). `None`
+/// without clusters or without any defined value.
+pub fn cluster_bootstrap_at(
+    clusters: &[Vec<(Decision, bool)>],
+    stat: impl Fn(&Confusion) -> Option<f64>,
+    iterations: usize,
+    seed: u64,
+    quantile: f64,
+) -> Option<f64> {
+    let values = bootstrap_values(clusters, stat, iterations, seed)?;
+    Some(quantile_of(&values, quantile))
+}
+
+/// The value at `q` (clamped to 0..=1) of sorted, non-empty `values`.
+fn quantile_of(values: &[f64], q: f64) -> f64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )] // index within values.len()
+    let index = ((values.len() - 1) as f64 * q.clamp(0.0, 1.0)).round() as usize;
+    values[index]
+}
+
+/// The sorted bootstrap values of `stat`, resampling whole clusters with a
+/// fixed seed; `None` without clusters or without any defined value.
+fn bootstrap_values(
+    clusters: &[Vec<(Decision, bool)>],
+    stat: impl Fn(&Confusion) -> Option<f64>,
+    iterations: usize,
+    seed: u64,
+) -> Option<Vec<f64>> {
     if clusters.is_empty() {
         return None;
     }
@@ -343,13 +394,7 @@ pub fn cluster_bootstrap(
         return None;
     }
     values.sort_by(f64::total_cmp);
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )] // indices within values.len()
-    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
-    Some((at(0.025), at(0.975)))
+    Some(values)
 }
 
 /// The confirm-set evidence for one skip-gate question.

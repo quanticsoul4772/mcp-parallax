@@ -10,8 +10,8 @@ No setup tasks: no new crates (plan §2).
 
 ## Phase 2: Foundational (blocks every story)
 
-- [ ] T001 [P] Test: a split by `CLAIMS_TUNE_CUTOFF` puts a run in tune only when all its rows are at or before the cutoff, and every row of one run lands in the same set; `cluster_bootstrap` at quantile 0.05 returns the 5th percentile and existing 2.5/97.5 callers are unchanged, in src/jev/metrics/tests.rs
-- [ ] T002 Implement the cutoff split and the bootstrap quantile argument in src/jev/metrics.rs
+- [X] T001 [P] Test: a split by `CLAIMS_TUNE_CUTOFF` puts a run in tune only when all its rows are at or before the cutoff, and every row of one run lands in the same set; `cluster_bootstrap` at quantile 0.05 returns the 5th percentile and existing 2.5/97.5 callers are unchanged, in src/jev/metrics/tests.rs
+- [X] T002 Implement the cutoff split and the bootstrap quantile argument in src/jev/metrics.rs
 - [ ] T003 [P] Test: `settle_decision` returns `Settle` when every condition passes and `Ensemble(reason)` when each condition fails in turn (supports, contradicts 0.10, same_subject 0.90, injection 0.35, edges via `next_up`/`next_down`), `no_injection_answer` for a source with no injection answer, and `not_pinned` with an empty table, in src/jev/policy/settle/tests.rs
 - [ ] T004 Implement src/jev/policy/settle.rs: `RESEARCH_CLAIM_THRESHOLDS` (keyed by Jev model, ensemble model, Jev question version and verify prompt version, holding the supports threshold and `jev_settle_weight`) and `RESEARCH_CLAIM_ORDER_CHECKED` (same key), both empty; the fixed values; `settle_decision` and its reasons
 - [ ] T005 [P] Test: `jev_confirm_looks` columns match its JSON schema both ways, a look round-trips through insert and find, and a second insert for the same key is refused, in src/storage/jev_confirm_look.rs
