@@ -255,7 +255,7 @@ fn source_reason(
 }
 
 /// Share of would-be-settled claims the ensemble audits (spec FR-006).
-pub const CLAIM_AUDIT_PERCENT: u64 = 10;
+pub const CLAIM_AUDIT_PERCENT: u32 = 10;
 
 /// Whether a claim that would settle is audited instead (research R7).
 ///
@@ -265,7 +265,7 @@ pub const CLAIM_AUDIT_PERCENT: u64 = 10;
 #[must_use]
 pub fn in_claim_audit_share(run_id: &str, claim_key: &str) -> bool {
     let key = format!("{run_id}\u{1f}{claim_key}");
-    crate::checkpoint::fnv1a64(key.as_bytes()) % 100 < CLAIM_AUDIT_PERCENT
+    crate::checkpoint::fnv1a64(key.as_bytes()) % 100 < u64::from(CLAIM_AUDIT_PERCENT)
 }
 
 /// The research-claims drift target (spec FR-014).
@@ -278,7 +278,11 @@ pub const CLAIM_DRIFT_TARGET: f64 = 0.95;
 pub fn claims_drift(
     window: &[crate::storage::jev::StoredSkipDecision],
 ) -> Option<crate::jev::policy::drift::DriftResult> {
-    crate::jev::policy::drift::drift_check_with_target(window, CLAIM_DRIFT_TARGET)
+    crate::jev::policy::drift::drift_check_weighted(
+        window,
+        CLAIM_DRIFT_TARGET,
+        100 / CLAIM_AUDIT_PERCENT,
+    )
 }
 
 impl EnsembleReason {

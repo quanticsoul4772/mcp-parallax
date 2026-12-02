@@ -42,12 +42,17 @@ impl DriftResult {
 /// caught + `AUDIT_WEIGHT` × misses as trials (R1).
 #[must_use]
 pub fn drift_check(window: &[StoredSkipDecision]) -> Option<DriftResult> {
-    drift_check_with_target(window, DRIFT_TARGET)
+    drift_check_weighted(window, DRIFT_TARGET, AUDIT_WEIGHT)
 }
 
-/// [`drift_check`] against `target` (073: research claims use 0.95).
+/// [`drift_check`] against `target`, each audited miss standing for
+/// `audit_weight` (073: research claims use 0.95 and their own audit share).
 #[must_use]
-pub fn drift_check_with_target(window: &[StoredSkipDecision], target: f64) -> Option<DriftResult> {
+pub fn drift_check_weighted(
+    window: &[StoredSkipDecision],
+    target: f64,
+    audit_weight: u32,
+) -> Option<DriftResult> {
     let count = |kind: StoredSkipDecision| {
         window
             .iter()
@@ -60,7 +65,7 @@ pub fn drift_check_with_target(window: &[StoredSkipDecision], target: f64) -> Op
         return None;
     }
     let successes = f64::from(caught);
-    let trials = f64::from(AUDIT_WEIGHT).mul_add(f64::from(audited_misses), successes);
+    let trials = f64::from(audit_weight).mul_add(f64::from(audited_misses), successes);
     let p = successes / trials;
     let z2 = Z * Z;
     let spread = (p * (1.0 - p) / trials + z2 / (4.0 * trials * trials)).sqrt();

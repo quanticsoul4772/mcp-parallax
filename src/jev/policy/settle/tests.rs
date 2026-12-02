@@ -214,3 +214,15 @@ fn the_claims_drift_check_targets_0_95() {
     assert!(claims_drift(&window).unwrap().fails());
     assert_eq!(claims_drift(&[Answers; 59]), None);
 }
+
+// 073 review nit 2c: the claims drift check weighs each audited miss by the
+// claim audit share (100 / CLAIM_AUDIT_PERCENT), not by 071's.
+#[test]
+fn claims_drift_weighs_audited_misses_by_the_claim_audit_share() {
+    use crate::storage::jev::StoredSkipDecision;
+    let mut window = vec![StoredSkipDecision::Answers; 59];
+    window.push(StoredSkipDecision::Audit);
+    let result = claims_drift(&window).expect("a full window");
+    let weight = f64::from(100 / CLAIM_AUDIT_PERCENT);
+    assert!((result.estimate - 59.0 / weight.mul_add(1.0, 59.0)).abs() < 1e-12);
+}
