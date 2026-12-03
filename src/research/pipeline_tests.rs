@@ -3601,3 +3601,7 @@ mod jev_injection;
 mod jev_settle;
 #[path = "pipeline_tests/label_pass.rs"]
 mod label_pass;
+#[path = "pipeline_tests/label_rows.rs"]
+mod label_rows;
+#[path = "pipeline_tests/label_support.rs"]
+mod label_support;
