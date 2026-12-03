@@ -248,9 +248,9 @@ impl SearchCost {
 /// Kept apart from the research token totals and cost.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LabelUsage {
-    /// Input tokens of every completed label call.
+    /// Input tokens of every billed label call.
     pub input_tokens: u64,
-    /// Output tokens of every completed label call.
+    /// Output tokens of every billed label call.
     pub output_tokens: u64,
     /// Their cost in USD: the CLI's figure where a call reported one, the
     /// research-verify model's price row otherwise; `None` when unknown.
@@ -324,7 +324,7 @@ impl LabelMeter {
         }
     }
 
-    /// The total so far; `None` when no label call completed.
+    /// The total so far; `None` when no label call was billed.
     #[must_use]
     pub fn usage(&self) -> Option<LabelUsage> {
         let (calls, input, output, known, unpriced, model, unknown) = {
@@ -496,7 +496,7 @@ impl JevShadow {
         self.label.add(usage);
     }
 
-    /// 074 T020: this run's label-pass usage, `None` when none completed.
+    /// 074 T020: this run's label-pass usage, `None` when none was billed.
     #[must_use]
     pub fn label_usage(&self) -> Option<LabelUsage> {
         self.label.usage()
