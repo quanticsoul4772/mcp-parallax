@@ -84,8 +84,7 @@ fn reject_unknown_jev_names(vars: &[(String, String)]) -> Result<(), ConfigError
             && !name.starts_with(JEV_MODE_PREFIX)
     }) {
         Some((name, _)) => Err(ConfigError::Jev(format!(
-            "unknown variable `{name}` in the reserved `PARALLAX_JEV_*` namespace; the known \
-             names are PARALLAX_JEV_MODEL, {SEND_USER_TEXT}, {MEASURE_074} and \n             PARALLAX_JEV_MODE_<SITE>"
+            "unknown variable `{name}` in the reserved `PARALLAX_JEV_*` namespace; the known names are PARALLAX_JEV_MODEL, {SEND_USER_TEXT}, {MEASURE_074} and PARALLAX_JEV_MODE_<SITE>"
         ))),
         None => Ok(()),
     }
@@ -1750,6 +1749,26 @@ mod tests {
                     "{value}: {err}"
                 );
             }
+        }
+
+        // 074 review finding 5: the unknown-variable error names every known
+        // name on one line.
+        #[test]
+        fn an_unknown_jev_variable_error_names_every_known_name_on_one_line() {
+            let err = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_NOPE", "x")]))
+                .unwrap_err()
+                .to_string();
+            for name in [
+                "PARALLAX_JEV_NOPE",
+                "PARALLAX_JEV_MODEL",
+                "PARALLAX_JEV_SEND_USER_TEXT",
+                "PARALLAX_JEV_074_MEASURE",
+                "PARALLAX_JEV_MODE_<SITE>",
+            ] {
+                assert!(err.contains(name), "{name}: {err}");
+            }
+            assert!(!err.contains('\n'), "{err:?}");
+            assert!(!err.contains("  "), "{err:?}");
         }
 
         // 074 T004a (FR-001a): unset measures; an explicit `off` stops 074's
