@@ -1342,8 +1342,7 @@ async fn verify_beside_jev<F>(
 where
     F: std::future::Future,
 {
-    use crate::jev::shadow::{ask_claim, prepare_claim, PreparedClaim};
-    use futures::FutureExt as _;
+    use crate::jev::shadow::{ask_beside, prepare_claim, PreparedClaim};
     let Some(jev) = &deps.jev else {
         return (verify.await, None);
     };
@@ -1362,21 +1361,9 @@ where
     match prepared {
         PreparedClaim::Done(row) => (verify.await, Some(*row)),
         PreparedClaim::Ask(row, request) => {
-            let fallback = (*row).clone();
-            let ask = ask_claim(jev, *row, *request, ceiling.time_left());
-            tokio::pin!(ask);
-            tokio::pin!(verify);
-            tokio::select! {
-                biased;
-                verified = &mut verify => {
-                    let row = ask
-                        .as_mut()
-                        .now_or_never()
-                        .unwrap_or_else(|| crate::jev::shadow::abandoned(fallback));
-                    (verified, Some(row))
-                }
-                row = &mut ask => (verify.await, Some(row)),
-            }
+            let (verified, row) =
+                ask_beside(jev, *row, *request, ceiling.time_left(), verify).await;
+            (verified, Some(row))
         }
     }
 }

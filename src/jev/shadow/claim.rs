@@ -147,7 +147,98 @@ pub fn prepare_claim(
 
 /// Ask Jev about a prepared claim, within the deadline and the run's time
 /// left; with no time left nothing is sent and the row records `timeout`.
+///
+/// While measuring, version 2 is asked after version 1 answered (074 review
+/// finding 2).
 pub async fn ask_claim(
+    jev: &ClaimJev,
+    row: JevRecord,
+    mut request: JevRequest,
+    time_left: Duration,
+) -> JevRecord {
+    let v2 = split_v2(&mut request);
+    let started = Instant::now();
+    let row = ask_v1(jev, row, request, time_left).await;
+    match v2 {
+        Some(v2) if answered(&row) => {
+            ask_v2(jev, row, &v2, time_left.saturating_sub(started.elapsed())).await
+        }
+        _ => row,
+    }
+}
+
+/// Ask Jev about a prepared claim beside its live `verify`, never waiting on
+/// Jev once verify is done (064).
+///
+/// While measuring (074 review finding 2), version 2 goes out only after
+/// version 1 answered, so a claim holds one Jev slot at a time; a version 2
+/// answer still missing when verify finishes leaves version 1's row as 073
+/// records it, with version 2's questions unanswered.
+pub async fn ask_beside<F: std::future::Future>(
+    jev: &ClaimJev,
+    row: JevRecord,
+    mut request: JevRequest,
+    time_left: Duration,
+    verify: F,
+) -> (F::Output, JevRecord) {
+    use futures::FutureExt as _;
+    let fallback = row.clone();
+    let v2 = split_v2(&mut request);
+    let started = Instant::now();
+    tokio::pin!(verify);
+    let v1 = ask_v1(jev, row, request, time_left);
+    tokio::pin!(v1);
+    let row = tokio::select! {
+        biased;
+        verified = &mut verify => {
+            let row = v1.as_mut().now_or_never().unwrap_or_else(|| abandoned(fallback));
+            return (verified, with_v2_unanswered(row, v2.as_ref()));
+        }
+        row = &mut v1 => row,
+    };
+    let Some(v2) = v2.filter(|_| answered(&row)) else {
+        return (verify.await, row);
+    };
+    let ask = ask_v2(
+        jev,
+        row.clone(),
+        &v2,
+        time_left.saturating_sub(started.elapsed()),
+    );
+    tokio::pin!(ask);
+    tokio::select! {
+        biased;
+        verified = &mut verify => {
+            let row = ask
+                .as_mut()
+                .now_or_never()
+                .unwrap_or_else(|| with_v2_unanswered(row, Some(&v2)));
+            (verified, row)
+        }
+        row = &mut ask => (verify.await, row),
+    }
+}
+
+/// Whether the row's call answered.
+fn answered(row: &JevRecord) -> bool {
+    row.outcome == JevOutcome::Call(Outcome::Success)
+}
+
+/// Take version 2's questions out of `request`, so version 1's request is
+/// exactly 073's (074 review finding 10); `None` when it asks none.
+fn split_v2(request: &mut JevRequest) -> Option<JevRequest> {
+    let (v2, v1): (Vec<_>, Vec<_>) = std::mem::take(&mut request.questions)
+        .into_iter()
+        .partition(|q| q.version == RESEARCH_CLAIM_V2_VERSION);
+    request.questions = v1;
+    (!v2.is_empty()).then(|| JevRequest {
+        questions: v2,
+        ..request.clone()
+    })
+}
+
+/// Ask version 1 (073's request).
+async fn ask_v1(
     jev: &ClaimJev,
     mut row: JevRecord,
     mut request: JevRequest,
@@ -160,32 +251,44 @@ pub async fn ask_claim(
         return row;
     }
     request.timeout = timeout;
-    // 074 review finding 10: version 2's questions go in their own request
-    // over the same state, so version 1's request is exactly 073's.
-    let (v2, v1): (Vec<_>, Vec<_>) = std::mem::take(&mut request.questions)
-        .into_iter()
-        .partition(|q| q.version == RESEARCH_CLAIM_V2_VERSION);
-    request.questions = v1;
     let started = Instant::now();
-    if v2.is_empty() {
-        let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
-        row.latency_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-        record_result(&mut row, result, &request, &jev.model);
-        return row;
-    }
-    let v2_request = JevRequest {
-        questions: v2,
-        ..request.clone()
-    };
-    let (result, v2_result) = tokio::join!(
-        tokio::time::timeout(timeout, jev.classifier.classify(&request)),
-        tokio::time::timeout(timeout, jev.classifier.classify(&v2_request)),
-    );
+    let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
     row.latency_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-    let mut v2_row = row.clone();
     record_result(&mut row, result, &request, &jev.model);
-    record_result(&mut v2_row, v2_result, &v2_request, &jev.model);
-    merge_v2(&mut row, &v2_row, &v2_request);
+    row
+}
+
+/// Ask version 2 for a claim whose version 1 answered, folding its answers,
+/// tokens and cost into the row.
+async fn ask_v2(
+    jev: &ClaimJev,
+    mut row: JevRecord,
+    v2: &JevRequest,
+    time_left: Duration,
+) -> JevRecord {
+    let timeout = jev.deadline.min(time_left);
+    if timeout.is_zero() {
+        return with_v2_unanswered(row, Some(v2));
+    }
+    let mut request = v2.clone();
+    request.timeout = timeout;
+    let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
+    let mut v2_row = row.clone();
+    record_result(&mut v2_row, result, &request, &jev.model);
+    merge_v2(&mut row, &v2_row, &request);
+    row
+}
+
+/// Version 2's questions, unanswered, on a row whose version 1 answered; a
+/// row whose version 1 did not answer still lists them from
+/// [`prepare_claim`].
+fn with_v2_unanswered(mut row: JevRecord, v2: Option<&JevRequest>) -> JevRecord {
+    if let Some(v2) = v2.filter(|_| answered(&row)) {
+        let entries = questions_json(&v2.questions, &[]);
+        if let (Some(v1), Some(v2)) = (row.questions_json.as_array_mut(), entries.as_array()) {
+            v1.extend(v2.iter().cloned());
+        }
+    }
     row
 }
 
@@ -291,3 +394,6 @@ pub fn claim_label(
         "sources": sources,
     })
 }
+
+#[cfg(test)]
+mod tests;

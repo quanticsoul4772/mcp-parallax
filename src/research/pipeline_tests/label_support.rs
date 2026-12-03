@@ -27,6 +27,9 @@ pub(super) struct Case {
     /// Jev's call fails for the claim whose text contains this (review
     /// finding 3).
     pub(super) jev_fails_on: Option<&'static str>,
+    /// Live verify calls answer after this delay, outlasting both Jev calls
+    /// as verify does in production (074 review finding 2).
+    pub(super) verify_delay: Option<StdDuration>,
 }
 
 /// What a run left: the result without its elapsed time, the client that saw
@@ -147,6 +150,9 @@ pub(super) async fn run_with(depth: Depth, case: Case) -> Ran {
             .with_timezone(&Utc),
     );
     let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
+    if let Some(delay) = case.verify_delay {
+        deps.verify_client = Arc::new(SlowVerify(Arc::clone(&client), delay));
+    }
     deps.jev = Some(claim_jev_with(case.jev_fails_on));
     let rows = JevShadow::with_run_id("run-label-1");
     if case.measuring {
@@ -193,6 +199,18 @@ pub(super) fn label_of(rows: &[JevRecord], claim: &str) -> Value {
         .label_json
         .clone()
         .unwrap_or_else(|| panic!("no label on the row for {claim}"))
+}
+
+/// A verify client answering like `inner` after a delay (074 review
+/// finding 2).
+pub(super) struct SlowVerify(pub(super) Arc<ScriptedClient>, pub(super) StdDuration);
+
+#[async_trait::async_trait]
+impl crate::traits::client::ModelClient for SlowVerify {
+    async fn complete(&self, prompt: &str, schema: &Value) -> Result<Completion, AppError> {
+        tokio::time::sleep(self.1).await;
+        self.0.complete(prompt, schema).await
+    }
 }
 
 /// A model client whose calls never answer, counting calls and calls
@@ -293,6 +311,10 @@ pub(super) async fn quick_requests(
             .with_timezone(&Utc),
     );
     let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
+    deps.verify_client = Arc::new(SlowVerify(
+        Arc::clone(&client),
+        StdDuration::from_millis(20),
+    ));
     let log: RequestLog = Arc::default();
     deps.jev = Some(logging_claim_jev(&log));
     let rows = JevShadow::with_run_id("run-label-1");

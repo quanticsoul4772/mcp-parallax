@@ -10,8 +10,8 @@ mod tool;
 mod turn;
 
 pub use claim::{
-    abandoned, add_label_votes, ask_claim, claim_label, prepare_claim, shadow_claim, vote_counts,
-    ClaimJev, ClaimSource, PreparedClaim, ABANDONED_ERROR,
+    abandoned, add_label_votes, ask_beside, ask_claim, claim_label, prepare_claim, shadow_claim,
+    vote_counts, ClaimJev, ClaimSource, PreparedClaim, ABANDONED_ERROR,
 };
 pub use injection::{abandoned_row, screen_page, InjectionJev, Screening, CANCELLED_ERROR};
 pub use signal_label::{label_signal, signal_label_source, SIGNAL_LABEL_PROMPT_VERSION};

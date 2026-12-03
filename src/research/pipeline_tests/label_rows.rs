@@ -199,8 +199,13 @@ async fn label_passes_past_the_wait_limit_are_abandoned() {
 // 073's; the redacted state is the same either way.
 #[tokio::test]
 async fn measuring_requests_ask_both_question_versions() {
-    let measured = run_depth(Depth::Standard, true).await;
-    let plain = run_depth(Depth::Standard, false).await;
+    let slow = |measuring| Case {
+        measuring,
+        verify_delay: Some(std::time::Duration::from_millis(20)),
+        ..Case::default()
+    };
+    let measured = run_with(Depth::Standard, slow(true)).await;
+    let plain = run_with(Depth::Standard, slow(false)).await;
     for claim in CLAIMS {
         let m = rows_of(&measured.rows, claim)[0];
         let p = rows_of(&plain.rows, claim)[0];
