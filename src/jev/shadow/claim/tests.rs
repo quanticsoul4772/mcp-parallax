@@ -13,15 +13,27 @@ use crate::traits::classifier::{Classifier, JevAnswer, JevRequest, JevResponse, 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Answers each call after 10 ms; with `v2_hangs` version 2 never answers,
-/// with `v1_fails` version 1 fails, with `v2_invalid` version 2 answers as
-/// another model. Logs each call's start and end.
+/// The one fault a test gives the classifier.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    #[default]
+    None,
+    /// Version 1's call fails.
+    V1Fails,
+    /// Version 2 never answers.
+    V2Hangs,
+    /// Version 2 answers as another model.
+    V2Invalid,
+    /// Version 2's call fails.
+    V2Fails,
+}
+
+/// Answers each call after 10 ms, except as `fault` says. Logs each call's
+/// start and end.
 #[derive(Default)]
 struct Staged {
     events: Mutex<Vec<String>>,
-    v1_fails: bool,
-    v2_hangs: bool,
-    v2_invalid: bool,
+    fault: Fault,
 }
 
 impl Staged {
@@ -40,15 +52,18 @@ impl Classifier for Staged {
         let name = if v2 { "v2" } else { "v1" };
         self.log(format!("start {name}"));
         tokio::time::sleep(Duration::from_millis(10)).await;
-        if v2 && self.v2_hangs {
+        if v2 && self.fault == Fault::V2Hangs {
             std::future::pending::<()>().await;
         }
         self.log(format!("end {name}"));
-        if !v2 && self.v1_fails {
+        if v2 && self.fault == Fault::V2Fails {
+            return Err(AppError::ClassifierProvider("jev down".into()));
+        }
+        if !v2 && self.fault == Fault::V1Fails {
             return Err(AppError::ClassifierProvider("jev down".into()));
         }
         Ok(JevResponse {
-            model_answered: if v2 && self.v2_invalid {
+            model_answered: if v2 && self.fault == Fault::V2Invalid {
                 "jev-other"
             } else {
                 "jev-1.14.0"
@@ -150,7 +165,7 @@ async fn version_2_is_sent_only_after_version_1_answered() {
 #[tokio::test]
 async fn a_late_version_2_keeps_version_1s_answers() {
     let staged = Staged {
-        v2_hangs: true,
+        fault: Fault::V2Hangs,
         ..Staged::default()
     };
     let (row, _) = ask(staged, 100).await.unwrap();
@@ -169,7 +184,7 @@ async fn a_late_version_2_keeps_version_1s_answers() {
 #[tokio::test]
 async fn a_failed_version_1_sends_no_version_2() {
     let staged = Staged {
-        v1_fails: true,
+        fault: Fault::V1Fails,
         ..Staged::default()
     };
     let (row, events) = ask(staged, 5_000).await.unwrap();
@@ -190,7 +205,7 @@ async fn a_failed_version_1_sends_no_version_2() {
 #[tokio::test]
 async fn a_billed_invalid_version_2_adds_its_tokens() {
     let staged = Staged {
-        v2_invalid: true,
+        fault: Fault::V2Invalid,
         ..Staged::default()
     };
     let (row, _) = ask(staged, 5_000).await.unwrap();
@@ -204,4 +219,18 @@ async fn a_billed_invalid_version_2_adds_its_tokens() {
         ]
     );
     assert_eq!(row.input_tokens, Some(600));
+}
+
+// 074 re-review finding 1: a version 2 call that errors adds no tokens; the
+// row keeps version 1's 300, not version 1's counted twice.
+#[tokio::test]
+async fn a_failed_version_2_adds_no_tokens() {
+    let staged = Staged {
+        fault: Fault::V2Fails,
+        ..Staged::default()
+    };
+    let (row, events) = ask(staged, 5_000).await.unwrap();
+    assert_eq!(events, ["start v1", "end v1", "start v2", "end v2"]);
+    assert_eq!(row.outcome, JevOutcome::Call(Outcome::Success));
+    assert_eq!(row.input_tokens, Some(300));
 }

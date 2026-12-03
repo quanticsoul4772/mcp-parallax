@@ -273,7 +273,11 @@ async fn ask_v2(
     let mut request = v2.clone();
     request.timeout = timeout;
     let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
+    // 074 re-review finding 1: version 2's copy starts with no tokens or
+    // cost, so only what version 2 itself reported is added to the row.
     let mut v2_row = row.clone();
+    v2_row.input_tokens = None;
+    v2_row.cost_usd = None;
     record_result(&mut v2_row, result, &request, &jev.model);
     merge_v2(&mut row, &v2_row, &request);
     row
