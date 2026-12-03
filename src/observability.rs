@@ -593,6 +593,18 @@ pub fn emit_invocation(
     if let Some(search_cost) = record.search_cost_usd {
         attributes.push(KeyValue::new("parallax.search.cost_usd", search_cost));
     }
+    // 074 T020: the run's label-pass usage, present when the record has it.
+    if let Some(tokens) = record.label_input_tokens {
+        let tokens = i64::try_from(tokens).unwrap_or(i64::MAX);
+        attributes.push(KeyValue::new("parallax.jev.label_input_tokens", tokens));
+    }
+    if let Some(tokens) = record.label_output_tokens {
+        let tokens = i64::try_from(tokens).unwrap_or(i64::MAX);
+        attributes.push(KeyValue::new("parallax.jev.label_output_tokens", tokens));
+    }
+    if let Some(cost) = record.label_cost_usd {
+        attributes.push(KeyValue::new("parallax.jev.label_cost_usd", cost));
+    }
     // 060: what the cost figure rests on; both bases are estimates.
     if let Some(basis) = record.cost_basis {
         attributes.push(KeyValue::new("parallax.cost_basis", basis.as_str()));
@@ -1195,6 +1207,9 @@ mod tests {
             passes: None,
             search_cost_usd: None,
             jev_cost_usd: None,
+            label_input_tokens: None,
+            label_output_tokens: None,
+            label_cost_usd: None,
             cost_basis: Some(crate::telemetry::CostBasis::PriceTable),
             pages_fetched: None,
             pages_kept: None,
@@ -2500,5 +2515,57 @@ mod tests {
             .attributes
             .iter()
             .all(|kv| !kv.key.as_str().starts_with("parallax.jev.")));
+    }
+
+    /// 074 T020: the research span carries the record's label-pass usage; a
+    /// record without it carries no such attribute.
+    #[test]
+    fn the_label_usage_is_on_the_span_only_when_the_record_has_it() {
+        let (spans, _, guard) = test_handles();
+        let mut measured = sample_invocation(Outcome::Success);
+        measured.tool = "label_usage_probe".into();
+        measured.label_input_tokens = Some(60);
+        measured.label_output_tokens = Some(30);
+        measured.label_cost_usd = Some(0.002);
+        emit_invocation(&measured, None, None);
+        let mut plain = sample_invocation(Outcome::Success);
+        plain.tool = "no_label_usage_probe".into();
+        emit_invocation(&plain, None, None);
+        guard.tracer_provider.force_flush().unwrap();
+        let exported = spans.get_finished_spans().unwrap();
+        let span = |name: &str| exported.iter().find(|s| s.name == name).unwrap();
+        let value = |name: &str, key: &str| {
+            attr(&span(name).attributes, key).map(|v| v.as_str().to_string())
+        };
+        assert_eq!(
+            value(
+                "parallax.label_usage_probe",
+                "parallax.jev.label_input_tokens"
+            )
+            .as_deref(),
+            Some("60")
+        );
+        assert_eq!(
+            value(
+                "parallax.label_usage_probe",
+                "parallax.jev.label_output_tokens"
+            )
+            .as_deref(),
+            Some("30")
+        );
+        assert_eq!(
+            value("parallax.label_usage_probe", "parallax.jev.label_cost_usd").as_deref(),
+            Some("0.002")
+        );
+        for key in [
+            "parallax.jev.label_input_tokens",
+            "parallax.jev.label_output_tokens",
+            "parallax.jev.label_cost_usd",
+        ] {
+            assert!(
+                value("parallax.no_label_usage_probe", key).is_none(),
+                "{key}"
+            );
+        }
     }
 }

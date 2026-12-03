@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jev_tune_marks row",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "created_at",
+    "site",
+    "jev_model",
+    "big_model",
+    "verify_prompt_version",
+    "label_pass_version",
+    "tune_until",
+    "tune_runs_json",
+    "tune_positives_v1",
+    "tune_positives_v2"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "site": {
+      "const": "research_claims"
+    },
+    "jev_model": {
+      "type": "string"
+    },
+    "big_model": {
+      "type": "string"
+    },
+    "verify_prompt_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "label_pass_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "tune_until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "tune_runs_json": {
+      "type": "string"
+    },
+    "tune_positives_v1": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "tune_positives_v2": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

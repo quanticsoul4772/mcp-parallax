@@ -128,6 +128,7 @@ fn deps_with_client(
         scope_client: Arc::clone(&client),
         extract_client: Arc::clone(&client),
         verify_client: Arc::clone(&client),
+        label_verify_client: Arc::clone(&client),
         synth_client: client,
         search: Arc::new(search),
         clock,
@@ -3598,3 +3599,9 @@ mod jev_shadow {
 mod jev_injection;
 #[path = "pipeline_tests/jev_settle.rs"]
 mod jev_settle;
+#[path = "pipeline_tests/label_pass.rs"]
+mod label_pass;
+#[path = "pipeline_tests/label_rows.rs"]
+mod label_rows;
+#[path = "pipeline_tests/label_support.rs"]
+mod label_support;

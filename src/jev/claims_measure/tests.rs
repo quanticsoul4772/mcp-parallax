@@ -6,7 +6,7 @@ use super::*;
 use crate::error::Outcome;
 use crate::jev::policy::settle::SourceAnswer;
 use crate::storage::jev::{JevOutcome, JevRecord};
-use crate::storage::jev_confirm_look::{self, ConfirmKey, JEV_CONFIRM_LOOK_MIGRATION};
+use crate::storage::jev_confirm_look::{self, ConfirmKey, LookKey};
 use crate::traits::classifier::{JevMode, JevSite};
 use chrono::{DateTime, TimeZone, Utc};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
@@ -241,7 +241,7 @@ fn the_tune_rule_pins_the_lowest_passing_grid_value() {
             assert!((threshold - 0.85).abs() < 1e-9, "{threshold}");
             assert_eq!(misses, 0);
         }
-        TuneResult::Unpinned { reason } => panic!("unpinned: {reason}"),
+        TuneResult::Unpinned { reason, .. } => panic!("unpinned: {reason}"),
     }
 }
 
@@ -249,7 +249,7 @@ fn the_tune_rule_pins_the_lowest_passing_grid_value() {
 #[test]
 fn too_few_positives_leave_the_tune_rule_unpinned_with_a_reason() {
     match tune_threshold(&tune_set(30), 0.35) {
-        TuneResult::Unpinned { reason } => assert!(!reason.is_empty()),
+        TuneResult::Unpinned { reason, .. } => assert!(!reason.is_empty()),
         TuneResult::Pinned { threshold, .. } => panic!("pinned {threshold}"),
     }
 }
@@ -260,10 +260,7 @@ async fn pool() -> SqlitePool {
         .connect("sqlite::memory:")
         .await
         .unwrap();
-    sqlx::raw_sql(JEV_CONFIRM_LOOK_MIGRATION)
-        .execute(&pool)
-        .await
-        .unwrap();
+    jev_confirm_look::migrate(&pool).await.unwrap();
     pool
 }
 
@@ -298,7 +295,10 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
         55,
         0.85,
         0.35,
-        key(),
+        LookKey {
+            confirm: key(),
+            label_pass_version: 0,
+        },
         "look-0",
         at(40),
     )
@@ -311,14 +311,24 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
             needed: 9
         }
     );
-    assert_eq!(jev_confirm_look::find(&pool, &key()).await.unwrap(), None);
+    let look_key = LookKey {
+        confirm: key(),
+        label_pass_version: 0,
+    };
+    assert_eq!(
+        jev_confirm_look::find(&pool, &look_key).await.unwrap(),
+        None
+    );
     let ConfirmOutcome::Looked(look) = confirm_look(
         &pool,
         &confirm_set(60),
         55,
         0.85,
         0.35,
-        key(),
+        LookKey {
+            confirm: key(),
+            label_pass_version: 0,
+        },
         "look-1",
         at(41),
     )
@@ -343,11 +353,43 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
         55,
         0.85,
         0.35,
-        key(),
+        LookKey {
+            confirm: key(),
+            label_pass_version: 0,
+        },
         "look-2",
         at(42),
     )
     .await
     .unwrap();
     assert_eq!(again, ConfirmOutcome::AlreadyLooked(look));
+}
+
+// 074 T012 (FR-009): with a version 2 entry on the row that says the opposite,
+// 073's measurement reads version 1's answers only.
+#[test]
+fn the_073_measurement_reads_only_version_1_answers() {
+    let mut r = claim_row("c-1", "run-1", 0, 0.97, "confirmed");
+    r.questions_json.as_array_mut().unwrap().push(
+        serde_json::json!({ "id": "relation2_1", "version": 2,
+        "option_order": ["says_nothing", "contradicts", "supports"], "answer": "contradicts",
+        "probabilities": { "says_nothing": 0.0, "contradicts": 1.0, "supports": 0.0 },
+        "band": null }),
+    );
+    let answers = row_answers(
+        &r,
+        JEV,
+        "run-1",
+        &std::collections::HashMap::new(),
+        "relation",
+    );
+    assert_eq!(
+        answers,
+        vec![SourceAnswer::Answered {
+            supports: 0.97,
+            contradicts: 0.0,
+            same_subject: 1.0,
+            injection: None,
+        }]
+    );
 }

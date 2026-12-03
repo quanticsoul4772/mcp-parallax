@@ -13,6 +13,18 @@ arc.
 
 ### Added
 
+* **Firmer claim labels and a version 2 claim question** (074) — while research claims are in `shadow` with
+  `TYPESAFE_API_KEY` set and 074's two confirmation looks are not both recorded, every research run adds label-only
+  verify passes so each Jev-answered claim has four votes (outside the run's deadline and token ceiling) and asks Jev a
+  version 2 claim question (`relation2_<n>`: do the excerpts explicitly establish every part of the claim?) in a
+  separate request beside version 1; 3-4 refuting votes or a 2-2 split make a positive. The votes go on the claim's
+  row (`label_pass_version`, `label_votes_*`); label-pass tokens and cost are recorded apart from the research totals
+  (new `label_input_tokens`, `label_output_tokens` and `label_cost_usd` on invocation records, and
+  `parallax.jev.label_*` span attributes). New `PARALLAX_JEV_074_MEASURE=off` stops the extra work.
+  `jev_backtest research-claims-074-threshold` fixes the tune set (new `jev_tune_marks` table) and
+  `research-claims-074-confirm` records one look per question version (`jev_confirm_looks` gains
+  `label_pass_version`), or a closing look when a version's tune rule pins nothing. Nothing settles live until a pin.
+  Once a 074 confirmation look shares a 073 look's key, a build from before 074 can no longer open that database.
 * **Jev settles research claims** (073) — `PARALLAX_JEV_MODE_RESEARCH_CLAIMS` accepts `on` once a threshold entry and
   an order check are pinned for the Jev model, the research verify model, the claim question version and the new
   `RESEARCH_VERIFY_PROMPT_VERSION`: each research claim asks Jev first (500 ms), and a claim whose every source answers

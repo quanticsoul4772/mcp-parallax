@@ -214,6 +214,16 @@ pub trait Storage: Send + Sync {
         key: &crate::storage::jev_claim_revert::ClaimRevertKey,
     ) -> Result<Option<crate::storage::jev_claim_revert::ClaimRevert>, AppError>;
 
+    /// The confirmation look for exactly `key` (073; label-pass version 074).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] on read failure or an unreadable row.
+    async fn confirm_look_for(
+        &self,
+        key: &crate::storage::jev_confirm_look::LookKey,
+    ) -> Result<Option<crate::storage::jev_confirm_look::JevConfirmLook>, AppError>;
+
     /// Persist one turn-signal drift-check revert (072 plan D5).
     ///
     /// # Errors

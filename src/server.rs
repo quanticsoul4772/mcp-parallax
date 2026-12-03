@@ -144,6 +144,8 @@ pub struct Parallax {
     /// server-wide default (018 FR-007/FR-009).
     routing: RoutingTable,
     max_claim_chars: usize,
+    /// 074 FR-001a: false under `PARALLAX_JEV_074_MEASURE=off`.
+    measure_074: bool,
 }
 
 #[tool_router]
@@ -605,6 +607,12 @@ impl Parallax {
                 scope_client: pool.for_site(CallSite::ResearchScope),
                 extract_client: pool.for_site(CallSite::ResearchExtract),
                 verify_client: pool.for_site(CallSite::ResearchVerify),
+                label_verify_client: crate::client::label_verify_client(
+                    config,
+                    pool.for_site(CallSite::ResearchVerify),
+                    config.routing.model_for(CallSite::ResearchVerify),
+                    config.routing.effort_for(CallSite::ResearchVerify),
+                ),
                 synth_client: pool.for_site(CallSite::ResearchSynthesize),
                 routing: config.routing.clone(),
                 backend: config.backend,
@@ -663,6 +671,7 @@ impl Parallax {
             session_id,
             routing: config.routing.clone(),
             max_claim_chars: config.input_max_chars,
+            measure_074: config.jev.measure_074,
         })
     }
 
@@ -1166,6 +1175,20 @@ impl Parallax {
         if let Some(key) = &claims_key {
             self.mark_claims_revert(key, &jev_rows).await;
         }
+        // 074 D4: in shadow with the key, the run measures until both 074
+        // looks are recorded; read once per run.
+        if crate::jev::claims_window::claims_measuring(
+            self.storage.as_ref(),
+            self.measure_074,
+            deps.jev.as_ref().map(|jev| jev.model.as_str()),
+            deps.claim_settle.is_some(),
+            deps.routing.model_for(CallSite::ResearchVerify),
+            crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+        )
+        .await
+        {
+            jev_rows.set_claims_measuring();
+        }
         // 028 FR-015: a caller may reduce concurrency, never raise it. Clamped
         // rather than rejected — see 028 research D3: the caller asked for the
         // research, and the concurrency was advice about running it, so a
@@ -1511,6 +1534,7 @@ fn claim_settle_for(
         config.routing.model_for(CallSite::ResearchVerify),
         crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
         crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+        crate::jev::policy::settle::RESEARCH_CLAIM_LABEL_PASS_VERSION,
     )
     .zip(crate::jev::policy::injection_threshold(&config.jev.model))
     .map(
@@ -1797,6 +1821,7 @@ mod tests {
             ensemble_model: ensemble,
             question_version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
             verify_prompt_version: crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION,
+            label_pass_version: crate::jev::policy::settle::RESEARCH_CLAIM_LABEL_PASS_VERSION,
             supports_threshold: 0.9,
             jev_settle_weight: 0.5,
         };
@@ -1804,6 +1829,13 @@ mod tests {
         assert_eq!(settle.entry, entry);
         assert!((settle.injection_threshold - 0.35).abs() < f64::EPSILON);
         assert!(claim_settle_for(&config, &[]).is_none());
+        // 074 T003 (D8): an entry pinned under another label-pass version is
+        // not this configuration's entry.
+        let other_labels = ClaimThresholdEntry {
+            label_pass_version: 1,
+            ..entry
+        };
+        assert!(claim_settle_for(&config, &[other_labels]).is_none());
         config.jev.research_claims = JevMode::Shadow;
         assert!(claim_settle_for(&config, &[entry]).is_none());
     }

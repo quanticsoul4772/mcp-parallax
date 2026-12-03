@@ -104,6 +104,8 @@ opentelemetry_sdk = { version = "0.33.0", features = ["trace", "metrics", "testi
 # Decode OTLP protobuf payloads in the acceptance example (007 T009)
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace", "metrics"] }
 prost = "0.14"
+# Paused test clock for 074's label-wait test (T008); tests only, no new crate
+tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

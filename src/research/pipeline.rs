@@ -64,6 +64,9 @@ pub struct ResearchDeps {
     pub extract_client: Arc<dyn ModelClient>,
     /// Client for the per-claim verification calls (018: `research_verify`).
     pub verify_client: Arc<dyn ModelClient>,
+    /// 074 D1: label-only verify passes run here (low priority on
+    /// `claude_cli`; see [`crate::client::label_verify_client`]).
+    pub label_verify_client: Arc<dyn ModelClient>,
     /// Client for the synthesis call (018: `research_synthesize`).
     pub synth_client: Arc<dyn ModelClient>,
     /// The search backend.
@@ -228,12 +231,14 @@ pub async fn run_at(
     jev_rows: &crate::telemetry::JevShadow,
 ) -> Result<(ResearchResult, crate::telemetry::ModelUsage), AppError> {
     let meter = RunMeter::default();
+    let labels = crate::research::label_pass::LabelPasses::default();
     let outcome = run_metered_at(
         deps,
         params,
         ClaimSinks {
             meter: &meter,
             jev_rows,
+            labels: &labels,
         },
         concurrency,
         search_cost,
@@ -241,6 +246,14 @@ pub async fn run_at(
         non_model,
     )
     .await;
+    // 074 D1, T007: the run's label passes finish, and their votes reach
+    // the claim rows, before it returns; a failed run aborts them at once
+    // (review finding 4).
+    if outcome.is_ok() {
+        labels.finish(jev_rows).await;
+    } else {
+        labels.abandon(jev_rows).await;
+    }
     // 020: the pipeline can fail after most of its spend — synthesis is the
     // last phase and propagates. Without this the record would show only the
     // failing call's own tokens: a plausible few thousand in place of the
@@ -260,6 +273,8 @@ pub async fn run_at(
 struct ClaimSinks<'a> {
     meter: &'a RunMeter,
     jev_rows: &'a crate::telemetry::JevShadow,
+    /// 074 D1: the run's label passes.
+    labels: &'a crate::research::label_pass::LabelPasses,
 }
 
 #[allow(clippy::too_many_lines)] // the five-phase spine reads best unbroken; helpers carry the logic
@@ -1186,7 +1201,6 @@ async fn verify_claim(
         run.input_tokens,
         run.output_tokens,
     );
-
     let mean_credibility = mean_credibility(&claim, source_meta);
     let support = verdict::support(
         run.verdict.passes,
@@ -1209,6 +1223,7 @@ async fn verify_claim(
             claim.source_ids.len(),
         );
     }
+    label_passes(deps, sinks, mode, &run, &verify_params, &claim).await;
     ClaimOutcome::Verified(Box::new(VerifiedClaim {
         claim,
         support,
@@ -1216,6 +1231,42 @@ async fn verify_claim(
         findings: run.verdict.findings,
         settled_by: crate::research::SettledBy::Ensemble,
     }))
+}
+
+/// 074 D1: while the run measures, label passes bring a verified claim to
+/// four votes, after its live passes and outside its permit; sized from the
+/// live passes that completed (review finding 5).
+async fn label_passes(
+    deps: &ResearchDeps,
+    sinks: ClaimSinks<'_>,
+    mode: &CorrectiveMode,
+    live: &verify::VerifyRun,
+    verify_params: &VerifyParams,
+    claim: &Claim,
+) {
+    // Review finding 3: only a claim whose Jev row is an answered call can
+    // be measured; its row was recorded just before this.
+    let key = claim_key(&claim.text);
+    if !sinks.jev_rows.claims_measuring() || !sinks.jev_rows.claim_answered(&key) {
+        return;
+    }
+    sinks
+        .labels
+        .start(
+            crate::research::label_pass::metered(
+                Arc::clone(&deps.label_verify_client),
+                sinks.jev_rows.label_meter(),
+                deps.routing
+                    .model_for(crate::routing::CallSite::ResearchVerify)
+                    .to_string(),
+            ),
+            mode,
+            u8::try_from(live.verdict.passes).unwrap_or(u8::MAX),
+            verify_params.clone(),
+            key,
+            deps.input_max_chars,
+        )
+        .await;
 }
 
 /// The mean credibility of a claim's sources (0 when none resolve).
@@ -1291,8 +1342,7 @@ async fn verify_beside_jev<F>(
 where
     F: std::future::Future,
 {
-    use crate::jev::shadow::{ask_claim, prepare_claim, PreparedClaim};
-    use futures::FutureExt as _;
+    use crate::jev::shadow::{ask_beside, prepare_claim, PreparedClaim};
     let Some(jev) = &deps.jev else {
         return (verify.await, None);
     };
@@ -1305,26 +1355,15 @@ where
         &claim_key(&claim.text),
         &sources,
         deps.clock.now(),
+        jev_rows.claims_measuring(),
     );
     jev_rows.add_prep(started.elapsed());
     match prepared {
         PreparedClaim::Done(row) => (verify.await, Some(*row)),
         PreparedClaim::Ask(row, request) => {
-            let fallback = (*row).clone();
-            let ask = ask_claim(jev, *row, *request, ceiling.time_left());
-            tokio::pin!(ask);
-            tokio::pin!(verify);
-            tokio::select! {
-                biased;
-                verified = &mut verify => {
-                    let row = ask
-                        .as_mut()
-                        .now_or_never()
-                        .unwrap_or_else(|| crate::jev::shadow::abandoned(fallback));
-                    (verified, Some(row))
-                }
-                row = &mut ask => (verify.await, Some(row)),
-            }
+            let (verified, row) =
+                ask_beside(jev, *row, *request, ceiling.time_left(), verify).await;
+            (verified, Some(row))
         }
     }
 }
@@ -1463,7 +1502,8 @@ async fn settle_first(
     // Review finding 6: under `on` Jev runs before verify, so preparation and
     // the wait for its answer are both on the claim's critical path.
     let started = std::time::Instant::now();
-    let prepared = prepare_claim(jev, &claim.text, &key, &sources, deps.clock.now());
+    // Settling runs only under `on`, where a run never measures (074 D4).
+    let prepared = prepare_claim(jev, &claim.text, &key, &sources, deps.clock.now(), false);
     let (mut row, excluded) = match prepared {
         PreparedClaim::Done(row) => {
             let excluded = row.outcome == JevOutcome::Excluded;

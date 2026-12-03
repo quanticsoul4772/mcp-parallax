@@ -53,6 +53,37 @@ pub fn build_model_client(
     }
 }
 
+/// 074 D1: the client research label passes run on.
+///
+/// On `claude_cli` it is the
+/// research-verify model at low priority, so label calls never take a process
+/// a live call is queued for; elsewhere `verify_client` itself (no in-process
+/// queue exists).
+#[must_use]
+pub fn label_verify_client(
+    config: &Config,
+    verify_client: Arc<dyn ModelClient>,
+    model: &str,
+    effort: Option<Effort>,
+) -> Arc<dyn ModelClient> {
+    match config.backend {
+        Backend::ClaudeCli => Arc::new(claude_cli::build_cli_client_low(config, model, effort)),
+        Backend::Anthropic | Backend::OpenAiCompat => verify_client,
+    }
+}
+
+/// [`label_verify_client`] for [`Config::default_model`] at no explicit
+/// effort, beside [`default_model_client`] (074 D1).
+#[must_use]
+pub fn default_label_verify_client(config: &Config) -> Arc<dyn ModelClient> {
+    label_verify_client(
+        config,
+        default_model_client(config),
+        config.default_model(),
+        None,
+    )
+}
+
 /// The default-model client the server is constructed with (the injected
 /// seam): the selected backend's client for [`Config::default_model`] at no
 /// explicit effort.

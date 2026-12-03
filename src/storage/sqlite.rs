@@ -140,10 +140,8 @@ impl SqliteStorage {
             .execute(&pool)
             .await
             .map_err(|e| AppError::Storage(format!("jev_signal_reverts migration failed: {e}")))?;
-        sqlx::raw_sql(super::jev_confirm_look::JEV_CONFIRM_LOOK_MIGRATION)
-            .execute(&pool)
-            .await
-            .map_err(|e| AppError::Storage(format!("jev_confirm_looks migration failed: {e}")))?;
+        super::jev_confirm_look::migrate(&pool).await?;
+        super::jev_tune_mark::migrate(&pool).await?;
         sqlx::raw_sql(super::jev_claim_revert::JEV_CLAIM_REVERT_MIGRATION)
             .execute(&pool)
             .await
@@ -254,7 +252,8 @@ impl SqliteStorage {
             "SELECT id, session_id, tool, model, input_tokens, output_tokens,
                     cost_usd, latency_ms, outcome, created_at,
                     models, usage_by_model, depth, effort, passes, search_cost_usd,
-                    cost_basis, pages_fetched, pages_kept, jev_cost_usd
+                    cost_basis, pages_fetched, pages_kept, jev_cost_usd,
+                    label_input_tokens, label_output_tokens, label_cost_usd
              FROM invocation_records ORDER BY created_at DESC",
         )
         .fetch_all(&self.pool)
@@ -322,6 +321,14 @@ impl SqliteStorage {
                     search_cost_usd: row.get::<Option<f64>, _>("search_cost_usd"),
                     // 064: NULL when no Jev call, and on older rows.
                     jev_cost_usd: row.get::<Option<f64>, _>("jev_cost_usd"),
+                    // 074: research runs that measured only; NULL elsewhere.
+                    label_input_tokens: row
+                        .get::<Option<i64>, _>("label_input_tokens")
+                        .and_then(|n| u64::try_from(n).ok()),
+                    label_output_tokens: row
+                        .get::<Option<i64>, _>("label_output_tokens")
+                        .and_then(|n| u64::try_from(n).ok()),
+                    label_cost_usd: row.get::<Option<f64>, _>("label_cost_usd"),
                     // 060: NULL only on rows written before the column.
                     cost_basis: row
                         .get::<Option<String>, _>("cost_basis")
@@ -429,7 +436,7 @@ impl SqliteStorage {
             .await
             .map_err(|e| AppError::Storage(format!("pragma table_info failed: {e}")))?;
         let existing: Vec<String> = rows.iter().map(|r| r.get::<String, _>("name")).collect();
-        let additions: [(&str, &str); 9] = [
+        let additions: [(&str, &str); 12] = [
             (
                 "models",
                 "ALTER TABLE invocation_records ADD COLUMN models TEXT",
@@ -470,6 +477,19 @@ impl SqliteStorage {
             (
                 "pages_kept",
                 "ALTER TABLE invocation_records ADD COLUMN pages_kept INTEGER",
+            ),
+            // 074: label-pass usage, kept apart from the research totals.
+            (
+                "label_input_tokens",
+                "ALTER TABLE invocation_records ADD COLUMN label_input_tokens INTEGER",
+            ),
+            (
+                "label_output_tokens",
+                "ALTER TABLE invocation_records ADD COLUMN label_output_tokens INTEGER",
+            ),
+            (
+                "label_cost_usd",
+                "ALTER TABLE invocation_records ADD COLUMN label_cost_usd REAL",
             ),
         ];
         for (column, ddl) in additions {
@@ -903,6 +923,13 @@ impl Storage for SqliteStorage {
         super::jev_claim_revert::find(&self.pool, key).await
     }
 
+    async fn confirm_look_for(
+        &self,
+        key: &super::jev_confirm_look::LookKey,
+    ) -> Result<Option<super::jev_confirm_look::JevConfirmLook>, AppError> {
+        super::jev_confirm_look::find(&self.pool, key).await
+    }
+
     async fn record_signal_revert(
         &self,
         revert: &super::jev_signal_revert::SignalRevert,
@@ -1106,8 +1133,9 @@ impl Storage for SqliteStorage {
                 (id, session_id, tool, model, input_tokens, output_tokens,
                  cost_usd, latency_ms, outcome, created_at,
                  models, usage_by_model, depth, effort, passes, search_cost_usd,
-                 cost_basis, pages_fetched, pages_kept, jev_cost_usd)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 cost_basis, pages_fetched, pages_kept, jev_cost_usd,
+                 label_input_tokens, label_output_tokens, label_cost_usd)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&record.id)
         .bind(&record.session_id)
@@ -1129,6 +1157,17 @@ impl Storage for SqliteStorage {
         .bind(record.pages_fetched.map(i64::from))
         .bind(record.pages_kept.map(i64::from))
         .bind(record.jev_cost_usd)
+        .bind(
+            record
+                .label_input_tokens
+                .and_then(|n| i64::try_from(n).ok()),
+        )
+        .bind(
+            record
+                .label_output_tokens
+                .and_then(|n| i64::try_from(n).ok()),
+        )
+        .bind(record.label_cost_usd)
         .execute(&self.pool)
         .await
         .map_err(|e| AppError::Storage(format!("record write failed: {e}")))?;
@@ -1236,6 +1275,9 @@ mod tests {
             passes: None,
             search_cost_usd: None,
             jev_cost_usd: None,
+            label_input_tokens: None,
+            label_output_tokens: None,
+            label_cost_usd: None,
             cost_basis: Some(crate::telemetry::CostBasis::PriceTable),
             pages_fetched: None,
             pages_kept: None,
@@ -2246,5 +2288,53 @@ mod tests {
         assert_eq!(p4.input_tokens, 7);
         let p3 = pushes.iter().find(|p| p.id == "p3").unwrap();
         assert!(p3.surfaced_ids.is_empty());
+    }
+
+    // 074 T020: the label-pass usage written is the usage read; a row without
+    // it (another tool, or one written before the columns) reads back as None.
+    #[tokio::test]
+    async fn label_usage_round_trips_and_old_rows_read_none() {
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        let measured = InvocationRecord {
+            id: "r-measured".to_string(),
+            tool: "research".to_string(),
+            label_input_tokens: Some(60),
+            label_output_tokens: Some(30),
+            label_cost_usd: Some(0.002),
+            ..sample(Outcome::Success)
+        };
+        storage.record_invocation(&measured).await.unwrap();
+        storage
+            .record_invocation(&InvocationRecord {
+                id: "r-plain".to_string(),
+                ..sample(Outcome::Success)
+            })
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO invocation_records
+                (id, session_id, tool, model, input_tokens, output_tokens,
+                 cost_usd, latency_ms, outcome, created_at)
+             VALUES ('old', 's', 'research', 'claude-opus-4-8', 1, 1, 0.0, 1,
+                     'success', '2026-06-11T12:00:00+00:00')",
+        )
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+        SqliteStorage::migrate_invocation_columns(&storage.pool)
+            .await
+            .unwrap();
+        let records = storage.list_invocations().await.unwrap();
+        let usage = |id: &str| {
+            let r = records.iter().find(|r| r.id == id).unwrap();
+            (
+                r.label_input_tokens,
+                r.label_output_tokens,
+                r.label_cost_usd,
+            )
+        };
+        assert_eq!(usage("r-measured"), (Some(60), Some(30), Some(0.002)));
+        assert_eq!(usage("r-plain"), (None, None, None));
+        assert_eq!(usage("old"), (None, None, None));
     }
 }

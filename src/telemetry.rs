@@ -243,6 +243,114 @@ impl SearchCost {
     }
 }
 
+/// A run's label-pass usage (074 T020).
+///
+/// Kept apart from the research token totals and cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabelUsage {
+    /// Input tokens of every billed label call.
+    pub input_tokens: u64,
+    /// Output tokens of every billed label call.
+    pub output_tokens: u64,
+    /// Their cost in USD: the CLI's figure where a call reported one, the
+    /// research-verify model's price row otherwise; `None` when unknown.
+    pub cost_usd: Option<f64>,
+}
+
+/// The meter a run's label calls record into (074 T020).
+///
+/// Shared by the spawned label tasks, so usage survives a cancelled run.
+#[derive(Debug, Default)]
+pub struct LabelMeter {
+    state: std::sync::Mutex<LabelMeterState>,
+}
+
+#[derive(Debug, Default)]
+struct LabelMeterState {
+    calls: u32,
+    input: u64,
+    output: u64,
+    /// Costs known in USD: CLI figures and added usage.
+    known: f64,
+    /// Tokens of calls without a figure, priced by `model` when read.
+    unpriced: (u64, u64),
+    model: Option<String>,
+    unknown: bool,
+}
+
+impl LabelMeter {
+    /// A label call through `model` completed.
+    pub fn record(&self, model: &str, completion: &crate::traits::client::Completion) {
+        if let Ok(mut state) = self.state.lock() {
+            state.calls += 1;
+            state.input += completion.input_tokens;
+            state.output += completion.output_tokens;
+            if let Some(micros) = completion.reported_cost_micros {
+                #[allow(clippy::cast_precision_loss)] // micro-dollar figures are far below 2^52
+                {
+                    state.known += micros as f64 / 1_000_000.0;
+                }
+            } else {
+                state.unpriced.0 += completion.input_tokens;
+                state.unpriced.1 += completion.output_tokens;
+                state.model = Some(model.to_string());
+            }
+        }
+    }
+
+    /// A label call through `model` failed after being billed these tokens
+    /// (074 review finding 5); priced like a completion without a figure.
+    pub fn record_billed(&self, model: &str, input_tokens: u64, output_tokens: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.calls += 1;
+            state.input += input_tokens;
+            state.output += output_tokens;
+            state.unpriced.0 += input_tokens;
+            state.unpriced.1 += output_tokens;
+            state.model = Some(model.to_string());
+        }
+    }
+
+    /// Add usage measured elsewhere.
+    pub fn add(&self, usage: LabelUsage) {
+        if let Ok(mut state) = self.state.lock() {
+            state.calls += 1;
+            state.input += usage.input_tokens;
+            state.output += usage.output_tokens;
+            match usage.cost_usd {
+                Some(cost) => state.known += cost,
+                None => state.unknown = true,
+            }
+        }
+    }
+
+    /// The total so far; `None` when no label call was billed.
+    #[must_use]
+    pub fn usage(&self) -> Option<LabelUsage> {
+        let (calls, input, output, known, unpriced, model, unknown) = {
+            let state = self.state.lock().ok()?;
+            (
+                state.calls,
+                state.input,
+                state.output,
+                state.known,
+                state.unpriced,
+                state.model.clone(),
+                state.unknown,
+            )
+        };
+        if calls == 0 {
+            return None;
+        }
+        let priced = model.map_or(0.0, |m| cost_usd(&m, unpriced.0, unpriced.1));
+        Some(LabelUsage {
+            input_tokens: input,
+            output_tokens: output,
+            cost_usd: (!unknown).then_some(known + priced),
+        })
+    }
+}
+
 /// Research's Jev rows for one invocation (064): pushed by the claim shadow,
 /// taken once by the record guard on every exit, cancellation included.
 #[derive(Debug, Default)]
@@ -261,6 +369,10 @@ pub struct JevShadow {
     /// 073: a research-claims drift revert holds for this run's key, so no
     /// claim settles.
     settle_reverted: std::sync::atomic::AtomicBool,
+    /// 074 D4: this run measures (label passes and the version 2 question).
+    claims_measuring: std::sync::atomic::AtomicBool,
+    /// 074 T020: the run's label-pass usage.
+    label: std::sync::Arc<LabelMeter>,
 }
 
 impl JevShadow {
@@ -293,6 +405,19 @@ impl JevShadow {
     #[must_use]
     pub fn settle_reverted(&self) -> bool {
         self.settle_reverted
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Mark that this run measures for 074 (D4).
+    pub fn set_claims_measuring(&self) {
+        self.claims_measuring
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether this run measures for 074 (D4).
+    #[must_use]
+    pub fn claims_measuring(&self) -> bool {
+        self.claims_measuring
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -342,6 +467,59 @@ impl JevShadow {
     #[must_use]
     pub fn prep_count(&self) -> u64 {
         self.prep_count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 074 review finding 3: whether this run's research-claims row for
+    /// `claim_key` is an answered call.
+    #[must_use]
+    pub fn claim_answered(&self, claim_key: &str) -> bool {
+        self.rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|r| {
+                r.site == crate::traits::classifier::JevSite::ResearchClaims
+                    && r.claim_key.as_deref() == Some(claim_key)
+                    && r.outcome
+                        == crate::storage::jev::JevOutcome::Call(crate::error::Outcome::Success)
+            })
+    }
+
+    /// 074 T020: the meter this run's label calls record into.
+    #[must_use]
+    pub fn label_meter(&self) -> std::sync::Arc<LabelMeter> {
+        std::sync::Arc::clone(&self.label)
+    }
+
+    /// 074 T020: add label-pass usage to this run's total.
+    pub fn add_label_usage(&self, usage: LabelUsage) {
+        self.label.add(usage);
+    }
+
+    /// 074 T020: this run's label-pass usage, `None` when none was billed.
+    #[must_use]
+    pub fn label_usage(&self) -> Option<LabelUsage> {
+        self.label.usage()
+    }
+
+    /// 074 T007: apply `update` to the label of this run's research-claims
+    /// row for `claim_key`, when it has one.
+    pub fn update_claim_label(&self, claim_key: &str, update: impl FnOnce(&mut serde_json::Value)) {
+        let mut rows = self
+            .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let label = rows
+            .iter_mut()
+            .find(|r| {
+                r.site == crate::traits::classifier::JevSite::ResearchClaims
+                    && r.claim_key.as_deref() == Some(claim_key)
+            })
+            .and_then(|r| r.label_json.as_mut());
+        if let Some(label) = label {
+            update(label);
+        }
+        drop(rows);
     }
 
     /// Every row kept so far; the accumulator is left empty.
@@ -546,6 +724,13 @@ pub struct InvocationRecord {
     /// Calls abandoned or cut off at their deadline may still be billed but
     /// carry no cost here; their rows say `cost unknown`.
     pub jev_cost_usd: Option<f64>,
+    /// Label-pass input tokens (074 T020): research runs that measured only.
+    /// Kept out of [`Self::input_tokens`].
+    pub label_input_tokens: Option<u64>,
+    /// Label-pass output tokens (074 T020); kept out of [`Self::output_tokens`].
+    pub label_output_tokens: Option<u64>,
+    /// Label-pass cost in USD (074 T020); kept out of [`Self::cost_usd`].
+    pub label_cost_usd: Option<f64>,
     /// What [`Self::cost_usd`] rests on (060 D11); `None` only on records
     /// written before the column existed.
     pub cost_basis: Option<CostBasis>,
@@ -607,6 +792,9 @@ impl InvocationRecord {
             passes: None,
             search_cost_usd: None,
             jev_cost_usd: None,
+            label_input_tokens: None,
+            label_output_tokens: None,
+            label_cost_usd: None,
             cost_basis: Some(CostBasis::PriceTable),
             pages_fetched: None,
             pages_kept: None,
@@ -664,6 +852,15 @@ impl InvocationRecord {
     #[must_use]
     pub const fn with_jev_cost(mut self, jev_cost_usd: Option<f64>) -> Self {
         self.jev_cost_usd = jev_cost_usd;
+        self
+    }
+
+    /// Stamp the run's label-pass usage onto the record (074 T020).
+    #[must_use]
+    pub fn with_label_usage(mut self, usage: Option<LabelUsage>) -> Self {
+        self.label_input_tokens = usage.map(|u| u.input_tokens);
+        self.label_output_tokens = usage.map(|u| u.output_tokens);
+        self.label_cost_usd = usage.and_then(|u| u.cost_usd);
         self
     }
 

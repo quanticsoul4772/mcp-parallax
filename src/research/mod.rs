@@ -10,6 +10,7 @@ pub mod contract;
 pub mod evidence;
 pub mod extract;
 pub mod grounding;
+pub mod label_pass;
 pub(crate) mod outcome;
 pub mod pipeline;
 pub mod prompts;

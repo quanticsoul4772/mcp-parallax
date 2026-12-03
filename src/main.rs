@@ -340,6 +340,10 @@ JEV (TypeSafe; with TYPESAFE_API_KEY set every site is on by default; shadow rec
     PARALLAX_JEV_MODEL            Pinned Jev model; jev-1.14.0 unless set
     PARALLAX_JEV_SEND_USER_TEXT   true | false, true unless set; true sends that
                                   turn's user text to pushback_reversal only
+    PARALLAX_JEV_074_MEASURE      off, or unset to measure: while research claims
+                                  are in shadow, research runs add label passes
+                                  and a second claim question until 074's looks
+                                  are recorded; off stops that
 
 PER-CALL-SITE ROUTING (both off by default; unset changes nothing):
     PARALLAX_MODEL_<SITE>         Route one call site to a model

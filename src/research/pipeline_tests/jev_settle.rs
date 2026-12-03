@@ -22,6 +22,7 @@ fn entry() -> ClaimThresholdEntry {
         ensemble_model: "claude-opus-4-8",
         question_version: 1,
         verify_prompt_version: 1,
+        label_pass_version: 0,
         supports_threshold: 0.9,
         jev_settle_weight: 0.5,
     }
@@ -629,4 +630,62 @@ async fn while_a_revert_holds_no_claim_settles() {
         assert!(row.model_answered.is_some(), "{text}: no Jev answer");
         assert!(!row.applied, "{text}");
     }
+}
+
+// 074 T012 (FR-009): with a version 2 entry on the row that says the opposite,
+// the settle path reads version 1's answers only.
+#[test]
+fn the_settle_path_reads_only_version_1_answers() {
+    use crate::jev::policy::settle::SourceAnswer;
+    use crate::jev::shadow::{prepare_claim, ClaimSource, PreparedClaim};
+    let jev = ClaimJev {
+        classifier: Arc::new(all_pass()),
+        redactor: Redactor::new(vec![]),
+        model: PINNED.into(),
+        server_session_id: "server-1".into(),
+        deadline: StdDuration::from_millis(2000),
+    };
+    let sources = vec![ClaimSource {
+        id: "s1".into(),
+        excerpt: "the shared claim holds".into(),
+        flagged: false,
+    }];
+    let PreparedClaim::Ask(row, _) = prepare_claim(
+        &jev,
+        "the shared claim holds",
+        &claim_key("the shared claim holds"),
+        &sources,
+        Utc::now(),
+        true,
+    ) else {
+        panic!("the claim should be asked");
+    };
+    let mut row = *row;
+    row.model_answered = Some(PINNED.into());
+    row.questions_json = serde_json::json!([
+        { "id": "relation_1", "version": 1,
+          "option_order": ["says_nothing", "contradicts", "supports"], "answer": "supports",
+          "probabilities": { "says_nothing": 0.0, "contradicts": 0.0, "supports": 1.0 },
+          "band": null },
+        { "id": "same_subject_1", "version": 1, "option_order": [], "answer": 1.0,
+          "probabilities": null, "band": null },
+        serde_json::json!({ "id": "relation2_1", "version": 2,
+        "option_order": ["says_nothing", "contradicts", "supports"], "answer": "contradicts",
+        "probabilities": { "says_nothing": 0.0, "contradicts": 1.0, "supports": 0.0 },
+        "band": null })
+    ]);
+    let claim = Claim {
+        text: "the shared claim holds".into(),
+        source_ids: vec!["s1".into()],
+    };
+    let answers = source_answers(&row, PINNED, &claim, &["s1".to_string()], &BTreeMap::new());
+    assert_eq!(
+        answers,
+        vec![SourceAnswer::Answered {
+            supports: 1.0,
+            contradicts: 0.0,
+            same_subject: 1.0,
+            injection: None,
+        }]
+    );
 }

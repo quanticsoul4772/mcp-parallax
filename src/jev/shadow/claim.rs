@@ -4,7 +4,9 @@ use super::{questions_json, record_result};
 use crate::client::typesafe::JEV_CLAIM_DEADLINE_MS;
 use crate::error::Outcome;
 use crate::jev::exclusion::claim_exclusion;
-use crate::jev::questions::research_claim_questions;
+use crate::jev::questions::{
+    research_claim_questions, research_claim_v2_questions, RESEARCH_CLAIM_V2_VERSION,
+};
 use crate::jev::redact::{RedactError, Redactor};
 use crate::storage::jev::{JevOutcome, JevRecord};
 use crate::traits::classifier::{Classifier, JevMode, JevRequest, JevSite};
@@ -60,6 +62,9 @@ pub enum PreparedClaim {
 }
 
 /// Build a claim's row and, unless the claim is excluded, its request.
+///
+/// With `with_v2` (074 D3: the run measures) the request also asks the
+/// version 2 relation question for every source.
 #[must_use]
 pub fn prepare_claim(
     jev: &ClaimJev,
@@ -67,8 +72,12 @@ pub fn prepare_claim(
     claim_key: &str,
     sources: &[ClaimSource],
     now: DateTime<Utc>,
+    with_v2: bool,
 ) -> PreparedClaim {
-    let questions = research_claim_questions(sources.len());
+    let mut questions = research_claim_questions(sources.len());
+    if with_v2 {
+        questions.extend(research_claim_v2_questions(sources.len()));
+    }
     let mut row = JevRecord {
         id: uuid::Uuid::new_v4().to_string(),
         created_at: now,
@@ -138,7 +147,101 @@ pub fn prepare_claim(
 
 /// Ask Jev about a prepared claim, within the deadline and the run's time
 /// left; with no time left nothing is sent and the row records `timeout`.
+///
+/// While measuring, version 2 is asked after version 1 answered (074 review
+/// finding 2).
 pub async fn ask_claim(
+    jev: &ClaimJev,
+    row: JevRecord,
+    mut request: JevRequest,
+    time_left: Duration,
+) -> JevRecord {
+    let v2 = split_v2(&mut request);
+    let started = Instant::now();
+    let row = ask_v1(jev, row, request, time_left).await;
+    match v2 {
+        Some(v2) if answered(&row) => {
+            ask_v2(jev, row, &v2, time_left.saturating_sub(started.elapsed())).await
+        }
+        _ => row,
+    }
+}
+
+/// Ask Jev about a prepared claim beside its live `verify`, never waiting on
+/// Jev once verify is done (064).
+///
+/// While measuring (074 review finding 2), version 2 goes out only after
+/// version 1 answered, so a claim holds one Jev slot at a time; a version 2
+/// answer still missing when verify finishes leaves version 1's row as 073
+/// records it, with version 2's questions unanswered.
+pub async fn ask_beside<F: std::future::Future>(
+    jev: &ClaimJev,
+    row: JevRecord,
+    mut request: JevRequest,
+    time_left: Duration,
+    verify: F,
+) -> (F::Output, JevRecord) {
+    use futures::FutureExt as _;
+    let fallback = row.clone();
+    let v2 = split_v2(&mut request);
+    let started = Instant::now();
+    tokio::pin!(verify);
+    let v1 = ask_v1(jev, row, request, time_left);
+    tokio::pin!(v1);
+    let row = tokio::select! {
+        biased;
+        verified = &mut verify => {
+            let row = v1.as_mut().now_or_never().unwrap_or_else(|| abandoned(fallback));
+            return (verified, with_v2_unanswered(row, v2.as_ref()));
+        }
+        row = &mut v1 => row,
+    };
+    let Some(v2) = v2.filter(|_| answered(&row)) else {
+        return (verify.await, row);
+    };
+    let ask = ask_v2(
+        jev,
+        row.clone(),
+        &v2,
+        time_left.saturating_sub(started.elapsed()),
+    );
+    tokio::pin!(ask);
+    tokio::select! {
+        biased;
+        verified = &mut verify => {
+            let row = ask.as_mut().now_or_never().unwrap_or_else(|| {
+                // 074 re-review finding 2: version 2 was cut off and may
+                // have been billed, so the row's cost is unknown.
+                let mut row = with_v2_unanswered(row, Some(&v2));
+                row.cost_usd = None;
+                row
+            });
+            (verified, row)
+        }
+        row = &mut ask => (verify.await, row),
+    }
+}
+
+/// Whether the row's call answered.
+fn answered(row: &JevRecord) -> bool {
+    row.outcome == JevOutcome::Call(Outcome::Success)
+}
+
+/// Take version 2's questions out of `request`, so version 1's request is
+/// exactly 073's (074 review finding 10); `None` when it asks none.
+fn split_v2(request: &mut JevRequest) -> Option<JevRequest> {
+    let (v2, v1): (Vec<_>, Vec<_>) = std::mem::take(&mut request.questions)
+        .into_iter()
+        .partition(|q| q.version == RESEARCH_CLAIM_V2_VERSION);
+    request.questions = v1;
+    (!v2.is_empty()).then(|| JevRequest {
+        questions: v2,
+        ..request.clone()
+    })
+}
+
+/// Ask version 1 (073's request).
+async fn ask_v1(
     jev: &ClaimJev,
     mut row: JevRecord,
     mut request: JevRequest,
@@ -158,6 +261,76 @@ pub async fn ask_claim(
     row
 }
 
+/// Ask version 2 for a claim whose version 1 answered, folding its answers,
+/// tokens and cost into the row.
+async fn ask_v2(
+    jev: &ClaimJev,
+    mut row: JevRecord,
+    v2: &JevRequest,
+    time_left: Duration,
+) -> JevRecord {
+    let timeout = jev.deadline.min(time_left);
+    if timeout.is_zero() {
+        return with_v2_unanswered(row, Some(v2));
+    }
+    let mut request = v2.clone();
+    request.timeout = timeout;
+    let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
+    // 074 re-review finding 1: version 2's copy starts with no tokens or
+    // cost, so only what version 2 itself reported is added to the row.
+    let mut v2_row = row.clone();
+    v2_row.input_tokens = None;
+    v2_row.cost_usd = None;
+    record_result(&mut v2_row, result, &request, &jev.model);
+    merge_v2(&mut row, &v2_row, &request);
+    row
+}
+
+/// Version 2's questions, unanswered, on a row whose version 1 answered; a
+/// row whose version 1 did not answer still lists them from
+/// [`prepare_claim`].
+fn with_v2_unanswered(mut row: JevRecord, v2: Option<&JevRequest>) -> JevRecord {
+    if let Some(v2) = v2.filter(|_| answered(&row)) {
+        let entries = questions_json(&v2.questions, &[]);
+        if let (Some(v1), Some(v2)) = (row.questions_json.as_array_mut(), entries.as_array()) {
+            v1.extend(v2.iter().cloned());
+        }
+    }
+    row
+}
+
+/// Add version 2's answers, tokens and cost to version 1's row; when the
+/// version 2 call failed, its questions stay on the row unanswered.
+fn merge_v2(row: &mut JevRecord, v2_row: &JevRecord, v2_request: &JevRequest) {
+    let answered = v2_row.outcome == JevOutcome::Call(Outcome::Success);
+    let entries = if answered {
+        v2_row.questions_json.clone()
+    } else {
+        questions_json(&v2_request.questions, &[])
+    };
+    if let (Some(v1), Some(v2)) = (row.questions_json.as_array_mut(), entries.as_array()) {
+        v1.extend(v2.iter().cloned());
+    }
+    // 074 review finding 4: a billed version 2 call counts whether or not
+    // its answer was valid.
+    if v2_row.input_tokens.is_some() {
+        row.input_tokens = row
+            .input_tokens
+            .zip(v2_row.input_tokens)
+            .map(|(a, b)| a + b);
+        row.cost_usd = row.cost_usd.zip(v2_row.cost_usd).map(|(a, b)| a + b);
+    }
+    // 074 re-review finding 2: a version 2 call cut off by its deadline may
+    // have been billed; its error says so, and the row's cost is unknown.
+    if v2_row
+        .error_class
+        .as_deref()
+        .is_some_and(|class| class.contains("cost unknown"))
+    {
+        row.cost_usd = None;
+    }
+}
+
 /// [`prepare_claim`] then [`ask_claim`].
 pub async fn shadow_claim(
     jev: &ClaimJev,
@@ -167,7 +340,7 @@ pub async fn shadow_claim(
     time_left: Duration,
     now: DateTime<Utc>,
 ) -> JevRecord {
-    match prepare_claim(jev, claim_text, claim_key, sources, now) {
+    match prepare_claim(jev, claim_text, claim_key, sources, now, false) {
         PreparedClaim::Done(row) => *row,
         PreparedClaim::Ask(row, request) => ask_claim(jev, *row, *request, time_left).await,
     }
@@ -184,6 +357,43 @@ pub fn abandoned(mut row: JevRecord) -> JevRecord {
     row
 }
 
+/// `(supported, refuted)` votes from an ensemble's majority side, agreement
+/// and completed passes.
+#[must_use]
+pub fn vote_counts(majority_supported: bool, agreement: f64, passes: u32) -> (u32, u32) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )] // agreement is in 0..=1 and passes is a small count
+    let majority = ((agreement * f64::from(passes)).round() as u32).min(passes);
+    if majority_supported {
+        (majority, passes - majority)
+    } else {
+        (passes - majority, majority)
+    }
+}
+
+/// 074 T007 (data-model §1): add the four-vote fields to a claim label: its
+/// live votes plus the label passes' `(supported, refuted)` votes, `None`
+/// when the label passes produced no votes.
+pub fn add_label_votes(label: &mut Value, extra: Option<(u32, u32)>) {
+    let live = |field: &str| label.get(field).and_then(Value::as_u64).unwrap_or(0);
+    let (extra_supported, extra_refuted) = extra.unwrap_or((0, 0));
+    let supported = live("votes_supported") + u64::from(extra_supported);
+    let refuted = live("votes_refuted") + u64::from(extra_refuted);
+    let completed = live("votes_completed") + u64::from(extra_supported + extra_refuted);
+    if let Some(fields) = label.as_object_mut() {
+        fields.insert(
+            "label_pass_version".into(),
+            Value::from(crate::jev::policy::settle::CLAIMS_074_LABEL_PASS_VERSION),
+        );
+        fields.insert("label_votes_supported".into(), Value::from(supported));
+        fields.insert("label_votes_refuted".into(), Value::from(refuted));
+        fields.insert("label_votes_completed".into(), Value::from(completed));
+    }
+}
+
 /// The ensemble's label for a claim, enumerated fields only.
 #[must_use]
 pub fn claim_label(
@@ -193,17 +403,7 @@ pub fn claim_label(
     passes: u32,
     sources: usize,
 ) -> Value {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )] // agreement is in 0..=1 and passes is a small count
-    let majority = ((agreement * f64::from(passes)).round() as u32).min(passes);
-    let (supported, refuted) = if majority_supported {
-        (majority, passes - majority)
-    } else {
-        (passes - majority, majority)
-    };
+    let (supported, refuted) = vote_counts(majority_supported, agreement, passes);
     json!({
         "support": support,
         "votes_supported": supported,
@@ -212,3 +412,6 @@ pub fn claim_label(
         "sources": sources,
     })
 }
+
+#[cfg(test)]
+mod tests;

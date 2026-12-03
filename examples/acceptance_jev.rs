@@ -8,7 +8,7 @@
 //! ```
 //!
 //! Drives six real end-of-turn reviews on transcripts it writes to a temp
-//! folder (one carries a planted secret) and one standard research question,
+//! folder (one carries a planted secret) and one standard research question, twice: inside and outside 074's measuring window (T022),
 //! with the real `TypeSafe` client wrapped in a recorder that keeps every state
 //! sent. Then asserts SC-004 from the stored records and exits non-zero on any
 //! failure. The research rows are linked to an invocation record written here
@@ -33,9 +33,11 @@ use mcp_parallax::jev::shadow::{ClaimJev, TurnJev};
 use mcp_parallax::modes::verify::VERIFY_ID;
 use mcp_parallax::modes::{verify, ModeRegistry};
 use mcp_parallax::research::contract::ResearchParams;
+use mcp_parallax::research::contract::ResearchResult;
 use mcp_parallax::research::pipeline::{self, ResearchDeps};
 use mcp_parallax::research::Depth;
 use mcp_parallax::storage::jev::JevOutcome;
+use mcp_parallax::storage::jev::JevRecord;
 use mcp_parallax::storage::SqliteStorage;
 use mcp_parallax::telemetry::{InvocationRecord, JevShadow, NonModelUsage, PageCounts, SearchCost};
 use mcp_parallax::traits::classifier::{Classifier, JevMode, JevRequest, JevResponse, JevSite};
@@ -189,6 +191,7 @@ async fn main() {
         scope_client: default_model_client(&config),
         extract_client: default_model_client(&config),
         verify_client: default_model_client(&config),
+        label_verify_client: mcp_parallax::client::default_label_verify_client(&config),
         synth_client: default_model_client(&config),
         search: Arc::new(ExaClient::new(&config).expect("exa key present")),
         reranker: config.voyage_api_key.as_ref().map(|_| {
@@ -216,49 +219,9 @@ async fn main() {
         claim_settle: None,
         jev_injection: None,
     };
-    let rows = JevShadow::default();
-    let started = SystemClock.now();
-    let (result, usage) = pipeline::run_at(
-        &research_deps,
-        &ResearchParams {
-            question: "How does Rust's borrow checker prevent data races between threads?".into(),
-            depth: Some(Depth::Standard),
-            focus: None,
-            constraints: None,
-        },
-        research_deps.concurrency,
-        &SearchCost::default(),
-        &PageCounts::default(),
-        &NonModelUsage::default(),
-        &rows,
-    )
-    .await
-    .expect("research run");
-    println!(
-        "research: {} findings, {} claims verified",
-        result.key_findings.len(),
-        result.stats.claims_verified
-    );
-    // Link the rows the way the server's record guard does.
-    let mut research_rows = rows.take();
-    let invocation_id = uuid::Uuid::new_v4().to_string();
-    for row in &mut research_rows {
-        row.invocation_id = Some(invocation_id.clone());
-    }
-    let jev_cost: f64 = research_rows.iter().filter_map(|r| r.cost_usd).sum();
-    let record = InvocationRecord::create(
-        &SystemClock,
-        "acceptance",
-        "research",
-        config.default_model(),
-        &usage,
-        Outcome::Success,
-        started,
-    )
-    .with_id(invocation_id)
-    .with_jev_cost(Some(jev_cost));
-    storage.record_invocation(&record).await.unwrap();
-    storage.record_jev(&research_rows).await.unwrap();
+    // 074 T022: the same question inside and outside the measuring window.
+    let (result, measured_id) = research_run(&research_deps, &storage, &config, true).await;
+    let (plain, plain_id) = research_run(&research_deps, &storage, &config, false).await;
 
     // ---- SC-004 -------------------------------------------------------------
     let all = this_run(
@@ -386,6 +349,83 @@ async fn main() {
             .all(|f| f.settled_by == mcp_parallax::research::SettledBy::Ensemble),
         "a shadow research finding was not settled by the ensemble"
     );
+    // ---- 074 T022 -------------------------------------------------------------
+    let records = storage.list_invocations().await.unwrap();
+    let record_of = |id: &str| {
+        records
+            .iter()
+            .find(|r| r.id == id)
+            .expect("research record")
+    };
+    let rows_of = |id: &str| -> Vec<&JevRecord> {
+        claims
+            .iter()
+            .filter(|r| r.invocation_id.as_deref() == Some(id))
+            .copied()
+            .collect()
+    };
+    let labeled: Vec<&JevRecord> = rows_of(&measured_id)
+        .into_iter()
+        .filter(|r| r.outcome == JevOutcome::Call(Outcome::Success) && r.label_json.is_some())
+        .collect();
+    let four = labeled
+        .iter()
+        .filter(|r| label_field(r, "label_votes_completed") == Some(4))
+        .count();
+    println!(
+        "074: {} answered measuring rows with a label, {four} with four votes",
+        labeled.len()
+    );
+    for row in &labeled {
+        assert_eq!(
+            label_field(row, "label_pass_version"),
+            Some(1),
+            "a measuring row has no label-pass version"
+        );
+        assert!(has_v2(row), "a measuring row has no version 2 answers");
+    }
+    assert!(
+        four >= 10,
+        "only {four} measuring rows have four label votes"
+    );
+    assert!(
+        record_of(&measured_id)
+            .label_input_tokens
+            .is_some_and(|t| t > 0),
+        "the measuring record has no label tokens"
+    );
+    for row in rows_of(&plain_id) {
+        assert_eq!(
+            label_field(row, "label_pass_version"),
+            None,
+            "a plain row has a label-pass version"
+        );
+        assert!(!has_v2(row), "a plain row has version 2 answers");
+    }
+    assert_eq!(
+        record_of(&plain_id).label_input_tokens,
+        None,
+        "the plain record has label tokens"
+    );
+    assert_eq!(
+        shape(&result),
+        shape(&plain),
+        "the measuring run's result shape differs"
+    );
+    let (live, base) = (result.stats.elapsed_ms, plain.stats.elapsed_ms);
+    let limit = base * 5 / 4 + 60_000;
+    println!("074 live time: measuring {live} ms, plain {base} ms, limit {limit} ms");
+    assert!(
+        live <= limit,
+        "the measuring run's live time exceeds 1.25x the plain run's plus 60 s"
+    );
+    assert!(
+        plain
+            .key_findings
+            .iter()
+            .all(|f| f.settled_by == mcp_parallax::research::SettledBy::Ensemble),
+        "a plain research finding was not settled by the ensemble"
+    );
     let sent: Vec<String> = recorder.sent.lock().unwrap().clone();
     assert!(
         sent.iter().all(|state| !state.contains(&secret)),
@@ -397,6 +437,98 @@ async fn main() {
         "SC-004: passed ({} states sent, none with the planted secret)",
         sent.len()
     );
+}
+
+/// One standard research run (074 T022: `measuring` marks it inside the 074
+/// window), its rows linked to an invocation record written here the way the
+/// server's record guard does it. Returns the result and the record's id.
+async fn research_run(
+    deps: &ResearchDeps,
+    storage: &SqliteStorage,
+    config: &Config,
+    measuring: bool,
+) -> (ResearchResult, String) {
+    let rows = JevShadow::default();
+    if measuring {
+        rows.set_claims_measuring();
+    }
+    let started = SystemClock.now();
+    let (result, usage) = pipeline::run_at(
+        deps,
+        &ResearchParams {
+            question: "How does Rust's borrow checker prevent data races between threads?".into(),
+            depth: Some(Depth::Standard),
+            focus: None,
+            constraints: None,
+        },
+        deps.concurrency,
+        &SearchCost::default(),
+        &PageCounts::default(),
+        &NonModelUsage::default(),
+        &rows,
+    )
+    .await
+    .expect("research run");
+    println!(
+        "research ({}): {} findings, {} claims verified, live time {} ms",
+        if measuring { "measuring" } else { "plain" },
+        result.key_findings.len(),
+        result.stats.claims_verified,
+        result.stats.elapsed_ms
+    );
+    let label_usage = rows.label_usage();
+    let mut research_rows = rows.take();
+    let invocation_id = uuid::Uuid::new_v4().to_string();
+    for row in &mut research_rows {
+        row.invocation_id = Some(invocation_id.clone());
+    }
+    let jev_cost: f64 = research_rows.iter().filter_map(|r| r.cost_usd).sum();
+    let record = InvocationRecord::create(
+        &SystemClock,
+        "acceptance",
+        "research",
+        config.default_model(),
+        &usage,
+        Outcome::Success,
+        started,
+    )
+    .with_id(invocation_id.clone())
+    .with_jev_cost(Some(jev_cost))
+    .with_label_usage(label_usage);
+    storage.record_invocation(&record).await.unwrap();
+    storage.record_jev(&research_rows).await.unwrap();
+    (result, invocation_id)
+}
+
+/// A numeric field of a row's label, when present.
+fn label_field(row: &JevRecord, field: &str) -> Option<u64> {
+    row.label_json.as_ref()?.get(field)?.as_u64()
+}
+
+/// Whether a row's questions include a version 2 relation question.
+fn has_v2(row: &JevRecord) -> bool {
+    row.questions_json.as_array().is_some_and(|questions| {
+        questions.iter().any(|q| {
+            q["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("relation2_"))
+                && q["version"] == 2
+        })
+    })
+}
+
+/// The result's top-level and `stats` key sets, sorted.
+fn shape(result: &ResearchResult) -> (Vec<String>, Vec<String>) {
+    let value = serde_json::to_value(result).unwrap();
+    let keys = |v: &serde_json::Value| {
+        let mut keys: Vec<String> = v
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    };
+    (keys(&value), keys(&value["stats"]))
 }
 
 /// The rows this run wrote: the database file keeps earlier runs' rows, and

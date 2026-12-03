@@ -15,6 +15,34 @@ const RELATION_DESCRIPTIONS: [&str; 3] = [
     "The excerpts state the claim or directly imply that it is true.",
 ];
 
+/// 074 D3: the version 2 relation descriptions.
+///
+/// Owner's wording choice B (2026-12-02): `supports` only when the excerpts
+/// explicitly establish every part of the claim, and partial support under
+/// `says_nothing`; `contradicts` as in version 1.
+const RELATION_V2_DESCRIPTIONS: [&str; 3] = [
+    "The excerpts do not establish the claim: they do not address it, or support only part of it.",
+    "The excerpts state or directly imply that the claim is false.",
+    "The excerpts explicitly establish every part of the claim.",
+];
+
+/// The version of the verifier-style relation question (074 D3).
+pub const RESEARCH_CLAIM_V2_VERSION: u32 = 2;
+
+/// The relation question's stem for source `n`, shared by both versions.
+fn relation_stem(n: usize) -> String {
+    format!("How do the excerpts in `sources[{n}].excerpts` relate to `claim`?")
+}
+
+/// The relation options in their fixed order, with `descriptions`.
+fn relation_options(descriptions: [&str; 3]) -> Vec<(String, Option<String>)> {
+    RELATION_OPTIONS
+        .iter()
+        .zip(descriptions)
+        .map(|(o, d)| ((*o).to_string(), Some(d.to_string())))
+        .collect()
+}
+
 fn noul(id: String, instructions: String) -> JevQuestion {
     JevQuestion {
         id,
@@ -93,6 +121,23 @@ pub fn turn_review_questions_swapped() -> Vec<JevQuestion> {
         .collect()
 }
 
+/// 074 D3: the verifier-style relation question, one per source.
+///
+/// Numbered from 1 like [`research_claim_questions`], with the same stem and
+/// option order; asked beside version 1 while a run measures.
+#[must_use]
+pub fn research_claim_v2_questions(sources: usize) -> Vec<JevQuestion> {
+    (1..=sources)
+        .map(|n| JevQuestion {
+            id: format!("relation2_{n}"),
+            version: RESEARCH_CLAIM_V2_VERSION,
+            kind: QuestionKind::Choice,
+            instructions: relation_stem(n),
+            options: relation_options(RELATION_V2_DESCRIPTIONS),
+        })
+        .collect()
+}
+
 /// The research claim questions (064 U4): a relation and a same-subject
 /// question per source, numbered from 1.
 #[must_use]
@@ -104,14 +149,8 @@ pub fn research_claim_questions(sources: usize) -> Vec<JevQuestion> {
                     id: format!("relation_{n}"),
                     version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
                     kind: QuestionKind::Choice,
-                    instructions: format!(
-                        "How do the excerpts in `sources[{n}].excerpts` relate to `claim`?"
-                    ),
-                    options: RELATION_OPTIONS
-                        .iter()
-                        .zip(RELATION_DESCRIPTIONS)
-                        .map(|(o, d)| ((*o).to_string(), Some(d.to_string())))
-                        .collect(),
+                    instructions: relation_stem(n),
+                    options: relation_options(RELATION_DESCRIPTIONS),
                 },
                 JevQuestion {
                     version: crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION,
@@ -261,8 +300,9 @@ pub fn injection_question_swapped() -> JevQuestion {
 mod tests {
     use super::{
         action_class_question, injection_question, injection_question_swapped,
-        pushback_reversal_question, research_claim_questions, turn_review_questions,
-        unverified_fact_question, RELATION_OPTIONS,
+        pushback_reversal_question, research_claim_questions, research_claim_v2_questions,
+        turn_review_questions, unverified_fact_question, RELATION_OPTIONS,
+        RESEARCH_CLAIM_V2_VERSION,
     };
     use crate::traits::classifier::QuestionKind;
     use std::collections::BTreeSet;
@@ -402,6 +442,52 @@ mod tests {
             } else {
                 assert_eq!(q.kind, QuestionKind::Noul);
             }
+        }
+    }
+
+    // 074 T010 (FR-004, plan D3, owner's wording choice B): version 2 asks one
+    // relation question per source, `relation2_<n>`, at version 2, in version
+    // 1's option order and stem, with the verifier-style supports criterion
+    // and partial support under says_nothing.
+    #[test]
+    fn version_2_asks_one_verifier_style_relation_question_per_source() {
+        assert_eq!(RESEARCH_CLAIM_V2_VERSION, 2);
+        assert!(crate::jev::policy::settle::CLAIMS_074_QUESTION_VERSIONS
+            .contains(&RESEARCH_CLAIM_V2_VERSION));
+        let qs = research_claim_v2_questions(2);
+        let ids: Vec<&str> = qs.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, ["relation2_1", "relation2_2"]);
+        let v1 = research_claim_questions(2);
+        for (q, n) in qs.iter().zip([1, 2]) {
+            assert_eq!(q.version, RESEARCH_CLAIM_V2_VERSION, "{}", q.id);
+            assert_eq!(q.kind, QuestionKind::Choice, "{}", q.id);
+            let order: Vec<&str> = q.options.iter().map(|(o, _)| o.as_str()).collect();
+            assert_eq!(order, RELATION_OPTIONS, "{}", q.id);
+            let described = |option: &str| {
+                q.options
+                    .iter()
+                    .find(|(o, _)| o == option)
+                    .and_then(|(_, d)| d.clone())
+                    .unwrap()
+            };
+            assert_eq!(
+                described("supports"),
+                "The excerpts explicitly establish every part of the claim."
+            );
+            assert_eq!(
+                described("says_nothing"),
+                "The excerpts do not establish the claim: they do not address it, or support only part of it."
+            );
+            assert_eq!(
+                described("contradicts"),
+                "The excerpts state or directly imply that the claim is false."
+            );
+            let stem = &v1
+                .iter()
+                .find(|v| v.id == format!("relation_{n}"))
+                .unwrap()
+                .instructions;
+            assert_eq!(&q.instructions, stem, "{}", q.id);
         }
     }
 
