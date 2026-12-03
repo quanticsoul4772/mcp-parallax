@@ -33,7 +33,8 @@ New column `label_pass_version INTEGER NOT NULL DEFAULT 0`. The unique index cov
 | `jev_model`, `big_model` | text | the models the measurement is keyed to |
 | `verify_prompt_version` | integer | the verify prompt version the labels were made under |
 | `label_pass_version` | integer | 1 |
-| `tune_until` | text | the newest tune run's time; runs after it are confirmation runs |
+| `tune_until` | text | the newest tune run's time (reported; the split uses `tune_runs_json`) |
+| `tune_runs_json` | text | JSON array of the tune runs' ids; exactly these runs are tune runs, every other run a confirmation run |
 | `tune_positives_v1`, `tune_positives_v2` | integer | tune positives per version when the mark was written |
 
 A unique index on (site, jev_model, big_model, verify_prompt_version, label_pass_version) allows one mark per measurement.

@@ -32,7 +32,7 @@
 
 ## R5 Split by time with a recorded tune mark
 
-- **Decision**: the first run carrying `label_pass_version` 1 starts the data; a tune mark is written when both versions have at least 59 tune positives; later runs confirm.
+- **Decision**: the first run carrying `label_pass_version` 1 starts the data; a tune mark is written when both versions have at least 59 tune positives; runs not in the mark's tune-run list confirm.
 - **Rationale**: the clarify answer; the mark fixes the tune set before any confirmation run is read, and whole runs stay on one side.
 - **Alternatives**: a hash split; a fixed run count (both rejected in clarify).
 
