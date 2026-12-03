@@ -477,3 +477,63 @@ async fn label_passes_past_the_wait_limit_are_abandoned() {
         assert_eq!(label["label_votes_completed"], 1, "{claim}");
     }
 }
+
+// 074 T009 (SC-003): label passes that fail leave the result identical to a
+// run without label passes, at every depth.
+#[tokio::test]
+async fn failing_label_passes_leave_the_result_unchanged() {
+    for depth in DEPTHS {
+        let case = Case {
+            measuring: true,
+            fail_labels: true,
+            ..Case::default()
+        };
+        let measured = run_with(depth, case).await;
+        let plain = run_depth(depth, false).await;
+        assert_eq!(measured.value, plain.value, "{depth:?}");
+    }
+}
+
+// 074 T009 (SC-003): label passes abandoned at the 120 s wait leave the
+// result identical to a run without label passes.
+#[tokio::test(start_paused = true)]
+async fn timed_out_label_passes_leave_the_result_unchanged() {
+    let refuted: Refuted = Arc::default();
+    let client = label_client(1, Case::default(), &refuted);
+    let search = search_returning(&["https://example.com/a", "https://example.com/b"]);
+    let mut clock = MockTimeProvider::new();
+    clock.expect_now().return_const(
+        DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc),
+    );
+    let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
+    deps.jev = Some(claim_jev());
+    deps.label_verify_client = Arc::new(HangingClient::default());
+    let rows = JevShadow::with_run_id("run-label-1");
+    rows.set_claims_measuring();
+    let query = params("does it hold?", Some(Depth::Quick));
+    let (search_cost, pages, non_model) = (
+        SearchCost::default(),
+        PageCounts::default(),
+        NonModelUsage::default(),
+    );
+    let (result, _) = run_at(
+        &deps,
+        &query,
+        deps.concurrency,
+        &search_cost,
+        &pages,
+        &non_model,
+        &rows,
+    )
+    .await
+    .unwrap();
+    let mut measured = serde_json::to_value(&result).unwrap();
+    measured["stats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("elapsed_ms");
+    let plain = run_depth(Depth::Quick, false).await;
+    assert_eq!(measured, plain.value);
+}

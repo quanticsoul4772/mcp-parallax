@@ -20,7 +20,7 @@
 - [X] T006 [US1] Add src/research/label_pass.rs: run a clone of the research verify mode with `ensemble_k` = 4 minus the live passes that completed on the same claim and excerpts, on its own pool of at most 2 claims, taking a claude CLI process only when none is queued (a low-priority path in src/client/claude_cli.rs and a low-priority research-verify client from the pool), outside the run's deadline and token ceiling, metered separately
 - [X] T007 [US1] Add the four-vote fields (`label_pass_version`, `label_votes_supported`, `label_votes_refuted`, `label_votes_completed`) to the claim label and fold the label-pass votes into it in src/jev/shadow/claim.rs and src/research/pipeline.rs; the counts are the live votes plus the votes of a label run that reached quorum (a label run below quorum adds none), so a claim whose label passes failed records `label_votes_completed` below 4
 - [X] T008 [US1] Make the research call wait for outstanding label passes, for at most 120 seconds from when the live result is ready, before recording rows and returning; a timed-out or failed label pass leaves `label_votes_completed` below 4, in src/research/pipeline.rs
-- [ ] T009 [US1] Test that a research result's JSON is identical with and without label passes (SC-003), including a run whose label passes fail or time out, in src/research/pipeline_tests/label_pass.rs
+- [X] T009 [US1] Test that a research result's JSON is identical with and without label passes (SC-003), including a run whose label passes fail or time out, in src/research/pipeline_tests/label_pass.rs
 
 ## Phase 3: User Story 2 - A verifier-style Jev question (P1)
 
