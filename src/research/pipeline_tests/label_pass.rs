@@ -537,3 +537,47 @@ async fn timed_out_label_passes_leave_the_result_unchanged() {
     let plain = run_depth(Depth::Quick, false).await;
     assert_eq!(measured, plain.value);
 }
+
+/// `(id, version, answered)` for each question on a row, in request order.
+fn asked(row: &JevRecord) -> Vec<(String, u64, bool)> {
+    row.questions_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| {
+            (
+                q["id"].as_str().unwrap().to_string(),
+                q["version"].as_u64().unwrap(),
+                !q["answer"].is_null(),
+            )
+        })
+        .collect()
+}
+
+// 074 T011 (FR-004, plan D3): while measuring, one Jev request per claim asks
+// version 1 (relation_n, same_subject_n) and version 2 (relation2_n), each
+// answer recorded with its version; outside the window the questions are
+// 073's; the redacted state is the same either way.
+#[tokio::test]
+async fn measuring_requests_ask_both_question_versions() {
+    let measured = run_depth(Depth::Standard, true).await;
+    let plain = run_depth(Depth::Standard, false).await;
+    for claim in CLAIMS {
+        let m = rows_of(&measured.rows, claim)[0];
+        let p = rows_of(&plain.rows, claim)[0];
+        let sources = m.source_ids.as_ref().unwrap().len();
+        let mut v1: Vec<(String, u64, bool)> = Vec::new();
+        for n in 1..=sources {
+            v1.push((format!("relation_{n}"), 1, true));
+            v1.push((format!("same_subject_{n}"), 1, true));
+        }
+        let mut both = v1.clone();
+        for n in 1..=sources {
+            both.push((format!("relation2_{n}"), 2, true));
+        }
+        assert_eq!(asked(p), v1, "{claim}: outside the window");
+        assert_eq!(asked(m), both, "{claim}: measuring");
+        assert_eq!(m.state_json, p.state_json, "{claim}: state");
+        assert_eq!(m.redaction_count, p.redaction_count, "{claim}: redaction");
+    }
+}

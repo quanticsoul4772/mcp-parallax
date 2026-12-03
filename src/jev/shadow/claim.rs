@@ -4,7 +4,7 @@ use super::{questions_json, record_result};
 use crate::client::typesafe::JEV_CLAIM_DEADLINE_MS;
 use crate::error::Outcome;
 use crate::jev::exclusion::claim_exclusion;
-use crate::jev::questions::research_claim_questions;
+use crate::jev::questions::{research_claim_questions, research_claim_v2_questions};
 use crate::jev::redact::{RedactError, Redactor};
 use crate::storage::jev::{JevOutcome, JevRecord};
 use crate::traits::classifier::{Classifier, JevMode, JevRequest, JevSite};
@@ -60,6 +60,9 @@ pub enum PreparedClaim {
 }
 
 /// Build a claim's row and, unless the claim is excluded, its request.
+///
+/// With `with_v2` (074 D3: the run measures) the request also asks the
+/// version 2 relation question for every source.
 #[must_use]
 pub fn prepare_claim(
     jev: &ClaimJev,
@@ -67,8 +70,12 @@ pub fn prepare_claim(
     claim_key: &str,
     sources: &[ClaimSource],
     now: DateTime<Utc>,
+    with_v2: bool,
 ) -> PreparedClaim {
-    let questions = research_claim_questions(sources.len());
+    let mut questions = research_claim_questions(sources.len());
+    if with_v2 {
+        questions.extend(research_claim_v2_questions(sources.len()));
+    }
     let mut row = JevRecord {
         id: uuid::Uuid::new_v4().to_string(),
         created_at: now,
@@ -167,7 +174,7 @@ pub async fn shadow_claim(
     time_left: Duration,
     now: DateTime<Utc>,
 ) -> JevRecord {
-    match prepare_claim(jev, claim_text, claim_key, sources, now) {
+    match prepare_claim(jev, claim_text, claim_key, sources, now, false) {
         PreparedClaim::Done(row) => *row,
         PreparedClaim::Ask(row, request) => ask_claim(jev, *row, *request, time_left).await,
     }

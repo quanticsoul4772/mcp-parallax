@@ -1343,6 +1343,7 @@ where
         &claim_key(&claim.text),
         &sources,
         deps.clock.now(),
+        jev_rows.claims_measuring(),
     );
     jev_rows.add_prep(started.elapsed());
     match prepared {
@@ -1501,7 +1502,8 @@ async fn settle_first(
     // Review finding 6: under `on` Jev runs before verify, so preparation and
     // the wait for its answer are both on the claim's critical path.
     let started = std::time::Instant::now();
-    let prepared = prepare_claim(jev, &claim.text, &key, &sources, deps.clock.now());
+    // Settling runs only under `on`, where a run never measures (074 D4).
+    let prepared = prepare_claim(jev, &claim.text, &key, &sources, deps.clock.now(), false);
     let (mut row, excluded) = match prepared {
         PreparedClaim::Done(row) => {
             let excluded = row.outcome == JevOutcome::Excluded;
