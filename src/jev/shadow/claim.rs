@@ -209,10 +209,13 @@ pub async fn ask_beside<F: std::future::Future>(
     tokio::select! {
         biased;
         verified = &mut verify => {
-            let row = ask
-                .as_mut()
-                .now_or_never()
-                .unwrap_or_else(|| with_v2_unanswered(row, Some(&v2)));
+            let row = ask.as_mut().now_or_never().unwrap_or_else(|| {
+                // 074 re-review finding 2: version 2 was cut off and may
+                // have been billed, so the row's cost is unknown.
+                let mut row = with_v2_unanswered(row, Some(&v2));
+                row.cost_usd = None;
+                row
+            });
             (verified, row)
         }
         row = &mut ask => (verify.await, row),
@@ -316,6 +319,15 @@ fn merge_v2(row: &mut JevRecord, v2_row: &JevRecord, v2_request: &JevRequest) {
             .zip(v2_row.input_tokens)
             .map(|(a, b)| a + b);
         row.cost_usd = row.cost_usd.zip(v2_row.cost_usd).map(|(a, b)| a + b);
+    }
+    // 074 re-review finding 2: a version 2 call cut off by its deadline may
+    // have been billed; its error says so, and the row's cost is unknown.
+    if v2_row
+        .error_class
+        .as_deref()
+        .is_some_and(|class| class.contains("cost unknown"))
+    {
+        row.cost_usd = None;
     }
 }
 

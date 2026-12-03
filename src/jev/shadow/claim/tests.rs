@@ -179,6 +179,8 @@ async fn a_late_version_2_keeps_version_1s_answers() {
         ]
     );
     assert_eq!(row.input_tokens, Some(300));
+    // 074 re-review finding 2: version 2 was cut off, so its cost is unknown.
+    assert_eq!(row.cost_usd, None);
 }
 
 #[tokio::test]
@@ -233,4 +235,26 @@ async fn a_failed_version_2_adds_no_tokens() {
     assert_eq!(events, ["start v1", "end v1", "start v2", "end v2"]);
     assert_eq!(row.outcome, JevOutcome::Call(Outcome::Success));
     assert_eq!(row.input_tokens, Some(300));
+}
+
+// 074 re-review finding 2: a version 2 call cut off by its own deadline
+// leaves the row's cost unknown, version 1's answers and tokens kept.
+#[tokio::test(start_paused = true)]
+async fn a_version_2_past_its_deadline_leaves_the_cost_unknown() {
+    let staged = Staged {
+        fault: Fault::V2Hangs,
+        ..Staged::default()
+    };
+    let (row, _) = ask(staged, 60_000).await.unwrap();
+    assert_eq!(row.outcome, JevOutcome::Call(Outcome::Success));
+    assert_eq!(
+        entries(&row),
+        [
+            ("relation_1".to_string(), true),
+            ("same_subject_1".to_string(), true),
+            ("relation2_1".to_string(), false),
+        ]
+    );
+    assert_eq!(row.input_tokens, Some(300));
+    assert_eq!(row.cost_usd, None);
 }
