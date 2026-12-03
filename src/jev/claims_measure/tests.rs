@@ -367,7 +367,13 @@ fn the_073_measurement_reads_only_version_1_answers() {
         "probabilities": { "says_nothing": 0.0, "contradicts": 1.0, "supports": 0.0 },
         "band": null }),
     );
-    let answers = row_answers(&r, JEV, "run-1", &std::collections::HashMap::new());
+    let answers = row_answers(
+        &r,
+        JEV,
+        "run-1",
+        &std::collections::HashMap::new(),
+        "relation",
+    );
     assert_eq!(
         answers,
         vec![SourceAnswer::Answered {

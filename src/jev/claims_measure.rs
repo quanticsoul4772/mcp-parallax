@@ -58,18 +58,7 @@ fn question<'a>(row: &'a JevRecord, id: &str) -> Option<&'a serde_json::Value> {
 /// R11), as claim items with the run's injection answers.
 #[must_use]
 pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) -> Vec<ClaimItem> {
-    let injection: HashMap<(String, String), f64> = rows
-        .iter()
-        .filter(|r| {
-            r.site == JevSite::ResearchInjection && r.outcome == JevOutcome::Call(Outcome::Success)
-        })
-        .filter_map(|r| {
-            let run = r.invocation_id.clone()?;
-            let source = r.source_ids.as_ref()?.first()?.clone();
-            let p = question(r, "directs_ai")?["answer"].as_f64()?;
-            Some(((run, source), p))
-        })
-        .collect();
+    let injection = injection_answers(rows);
     let prefix = format!("{ensemble_model}/");
     let version = u64::from(crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION);
     let question_version = u64::from(crate::jev::policy::settle::RESEARCH_CLAIM_QUESTION_VERSION);
@@ -98,15 +87,8 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
             }
             let support = label["support"].as_str()?;
             let run = r.invocation_id.clone()?;
-            let mut answers = row_answers(r, jev_model, &run, &injection);
-            // Review finding 5: as live, each claim source Jev was not asked
-            // about (the label's `sources` beyond the asked ones) has no answer.
-            let total = label["sources"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(0);
-            let asked = r.source_ids.as_ref().map_or(0, Vec::len);
-            answers.extend((asked..total).map(|_| SourceAnswer::Failed(Failure::NoAnswer)));
+            let mut answers = row_answers(r, jev_model, &run, &injection, "relation");
+            pad_unasked_sources(&mut answers, r, label);
             Some(ClaimItem {
                 answers,
                 run,
@@ -129,12 +111,45 @@ pub(crate) fn never_sent(row: &JevRecord) -> bool {
     }
 }
 
-/// Each asked source's answers from a stored row, or why there are none.
-fn row_answers(
+/// Each run's 065 injection answer per source, from the stored injection rows.
+pub(crate) fn injection_answers(rows: &[JevRecord]) -> HashMap<(String, String), f64> {
+    rows.iter()
+        .filter(|r| {
+            r.site == JevSite::ResearchInjection && r.outcome == JevOutcome::Call(Outcome::Success)
+        })
+        .filter_map(|r| {
+            let run = r.invocation_id.clone()?;
+            let source = r.source_ids.as_ref()?.first()?.clone();
+            let p = question(r, "directs_ai")?["answer"].as_f64()?;
+            Some(((run, source), p))
+        })
+        .collect()
+}
+
+/// Review finding 5: as live, each claim source Jev was not asked about (the
+/// label's `sources` beyond the asked ones) has no answer.
+pub(crate) fn pad_unasked_sources(
+    answers: &mut Vec<SourceAnswer>,
+    row: &JevRecord,
+    label: &serde_json::Value,
+) {
+    let total = label["sources"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let asked = row.source_ids.as_ref().map_or(0, Vec::len);
+    answers.extend((asked..total).map(|_| SourceAnswer::Failed(Failure::NoAnswer)));
+}
+
+/// Each asked source's answers from a stored row, or why there are none,
+/// reading the relation questions `<relation>_<n>` (074: `relation2` for
+/// question version 2).
+pub(crate) fn row_answers(
     row: &JevRecord,
     jev_model: &str,
     run: &str,
     injection: &HashMap<(String, String), f64>,
+    relation: &str,
 ) -> Vec<SourceAnswer> {
     let sources = row.source_ids.clone().unwrap_or_default();
     let failure = match row.outcome {
@@ -162,7 +177,7 @@ fn row_answers(
                 return SourceAnswer::Failed(failure);
             }
             let n = index + 1;
-            let relation = question(row, &format!("relation_{n}"));
+            let relation = question(row, &format!("{relation}_{n}"));
             let probability = |o: &str| relation.and_then(|q| q["probabilities"][o].as_f64());
             let same_subject =
                 question(row, &format!("same_subject_{n}")).and_then(|q| q["answer"].as_f64());

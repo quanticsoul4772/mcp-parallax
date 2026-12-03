@@ -4,11 +4,16 @@
 //! they become positive or negative by the fixed rule, and every row the
 //! measurement leaves out is counted by reason.
 
-use crate::jev::claims_measure::never_sent;
+use crate::jev::claims_measure::{
+    injection_answers, never_sent, pad_unasked_sources, row_answers, ClaimItem,
+};
 use crate::jev::policy::settle::CLAIMS_074_LABEL_PASS_VERSION;
+use crate::jev::questions::RESEARCH_CLAIM_V2_VERSION;
+use crate::research::Depth;
 use crate::storage::jev::JevRecord;
 use crate::traits::classifier::JevSite;
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// Votes a measured claim needs (spec FR-001).
 const VOTES: u64 = 4;
@@ -110,15 +115,84 @@ pub fn label_rows<'a>(rows: &'a [JevRecord], jev_model: &str, ensemble_model: &s
     labeled
 }
 
+/// One measured claim for one question version, with its run's depth.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VersionItem {
+    /// The claim as 073's tune rule and confirmation read it.
+    pub item: ClaimItem,
+    /// The research run's depth; `None` when the run has no record.
+    pub depth: Option<Depth>,
+}
+
+/// The relation question id prefix of a claim question version.
+const fn relation_prefix(question_version: u32) -> &'static str {
+    if question_version == RESEARCH_CLAIM_V2_VERSION {
+        "relation2"
+    } else {
+        "relation"
+    }
+}
+
+/// Each measured claim's item for `question_version`, with its run's depth.
+///
+/// A claim the version left unanswered (its call failed) is left out and
+/// counted (spec edge case); the second value is that count.
+#[must_use]
+pub fn version_items<S: std::hash::BuildHasher>(
+    labeled: &Labeled<'_>,
+    rows: &[JevRecord],
+    jev_model: &str,
+    question_version: u32,
+    depths: &HashMap<String, Depth, S>,
+) -> (Vec<VersionItem>, u32) {
+    let injection = injection_answers(rows);
+    let relation = relation_prefix(question_version);
+    let asked_prefix = format!("{relation}_");
+    let mut items = Vec::new();
+    let mut unanswered = 0_u32;
+    for measured in &labeled.rows {
+        let row = measured.row;
+        let answered = row.questions_json.as_array().is_some_and(|qs| {
+            qs.iter().any(|q| {
+                q["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(&asked_prefix))
+                    && !q["answer"].is_null()
+            })
+        });
+        let (true, Some(run), Some(label)) =
+            (answered, row.invocation_id.clone(), row.label_json.as_ref())
+        else {
+            unanswered += 1;
+            continue;
+        };
+        let mut answers = row_answers(row, jev_model, &run, &injection, relation);
+        pad_unasked_sources(&mut answers, row, label);
+        items.push(VersionItem {
+            depth: depths.get(&run).copied(),
+            item: ClaimItem {
+                run,
+                created_at: row.created_at,
+                positive: measured.positive,
+                answers,
+            },
+        });
+    }
+    (items, unanswered)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{four_vote_label, label_rows, LeftOut, LeftOutCounts};
+    use super::{four_vote_label, label_rows, version_items, LeftOut, LeftOutCounts};
     use crate::error::Outcome;
+    use crate::jev::policy::settle::SourceAnswer;
+    use crate::research::Depth;
     use crate::storage::jev::{JevOutcome, JevRecord};
     use crate::traits::classifier::{JevMode, JevSite};
     use chrono::{TimeZone, Utc};
     use serde_json::{json, Value};
+    use std::collections::HashMap;
 
     const JEV: &str = "jev-1.14.0";
     const ENSEMBLE: &str = "claude-sonnet-5-5";
@@ -236,5 +310,80 @@ mod tests {
                 fewer_than_four_votes: 1,
             }
         );
+    }
+
+    /// A measured row answering source `s1`: version 1 says `supports` with
+    /// `v1`, version 2 with `v2` (`None` when version 2's call failed).
+    fn answered_row(id: &str, run: &str, v1: f64, v2: Option<f64>, label: Value) -> JevRecord {
+        let mut r = row(id, Some(label));
+        r.invocation_id = Some(run.into());
+        let relation = |qid: &str, version: u32, p: Option<f64>| {
+            p.map_or_else(
+                || {
+                    json!({ "id": qid, "version": version,
+                        "option_order": ["says_nothing", "contradicts", "supports"], "answer": null,
+                        "probabilities": null, "band": null })
+                },
+                |p| {
+                    json!({ "id": qid, "version": version,
+                        "option_order": ["says_nothing", "contradicts", "supports"], "answer": "supports",
+                        "probabilities": { "says_nothing": 1.0 - p, "contradicts": 0.0, "supports": p },
+                        "band": null })
+                },
+            )
+        };
+        r.questions_json = json!([
+            relation("relation_1", 1, Some(v1)),
+            { "id": "same_subject_1", "version": 1, "option_order": [], "answer": 1.0,
+              "probabilities": null, "band": null },
+            relation("relation2_1", 2, v2),
+        ]);
+        r
+    }
+
+    /// The 065 injection row for source `s1` of `run`.
+    fn injection_row(run: &str, p: f64) -> JevRecord {
+        let mut r = row(&format!("inj-{run}"), None);
+        r.site = JevSite::ResearchInjection;
+        r.invocation_id = Some(run.into());
+        r.label_source = None;
+        r.questions_json = json!([{ "id": "directs_ai", "version": 1, "option_order": [],
+            "answer": p, "probabilities": null, "band": null }]);
+        r
+    }
+
+    // 074 T014 (FR-004, FR-007, spec edge case): each question version's items
+    // read that version's relation answers with the shared same_subject and
+    // 065's injection answer, carry the run's research depth (unknown without
+    // a record), and leave out, counted, a claim the version did not answer.
+    #[test]
+    fn version_items_read_each_versions_answers_with_the_runs_depth() {
+        let rows = vec![
+            answered_row("a", "run-1", 0.9, Some(0.4), label(2, 2)),
+            answered_row("b", "run-2", 0.8, None, label(4, 0)),
+            injection_row("run-1", 0.1),
+        ];
+        let labeled = label_rows(&rows, JEV, ENSEMBLE);
+        let depths = HashMap::from([("run-1".to_string(), Depth::Standard)]);
+        let answer = |supports: f64, injection: Option<f64>| SourceAnswer::Answered {
+            supports,
+            contradicts: 0.0,
+            same_subject: 1.0,
+            injection,
+        };
+        let (v1, v1_unanswered) = version_items(&labeled, &rows, JEV, 1, &depths);
+        assert_eq!(v1_unanswered, 0);
+        assert_eq!(v1.len(), 2);
+        assert_eq!(v1[0].item.answers, vec![answer(0.9, Some(0.1))]);
+        assert!(v1[0].item.positive);
+        assert_eq!(v1[0].depth, Some(Depth::Standard));
+        assert_eq!(v1[1].item.answers, vec![answer(0.8, None)]);
+        assert!(!v1[1].item.positive);
+        assert_eq!(v1[1].depth, None);
+        let (v2, v2_unanswered) = version_items(&labeled, &rows, JEV, 2, &depths);
+        assert_eq!(v2_unanswered, 1);
+        assert_eq!(v2.len(), 1);
+        assert_eq!(v2[0].item.answers, vec![answer(0.4, Some(0.1))]);
+        assert_eq!(v2[0].item.run, "run-1");
     }
 }
