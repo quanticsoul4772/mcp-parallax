@@ -202,9 +202,20 @@ impl ModelClient for MeteredClient {
         prompt: &str,
         schema: &serde_json::Value,
     ) -> Result<Completion, AppError> {
-        let completion = self.inner.complete(prompt, schema).await?;
-        self.meter.record(&self.model, &completion);
-        Ok(completion)
+        match self.inner.complete(prompt, schema).await {
+            Ok(completion) => {
+                self.meter.record(&self.model, &completion);
+                Ok(completion)
+            }
+            Err(error) => {
+                // 074 review finding 5: a failed call may still have been billed.
+                let (input, output) = error.billed();
+                if input > 0 || output > 0 {
+                    self.meter.record_billed(&self.model, input, output);
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -321,5 +332,38 @@ mod tests {
         client.gate.add_permits(100);
         finishing.await.unwrap();
         assert_eq!(client.peak.load(Ordering::SeqCst), 3);
+    }
+
+    /// Fails every call after being billed 10 input and 5 output tokens.
+    struct BilledFailure;
+
+    #[async_trait::async_trait]
+    impl ModelClient for BilledFailure {
+        async fn complete(&self, _prompt: &str, _schema: &Value) -> Result<Completion, AppError> {
+            Err(AppError::Client("truncated".into()).metered(10, 5))
+        }
+    }
+
+    // 074 review finding 5: a label call that fails after being billed adds
+    // its tokens to the run's label usage, priced like a completion without a
+    // CLI figure; the error is returned unchanged.
+    #[tokio::test]
+    async fn a_billed_failed_label_call_is_metered() {
+        let meter = Arc::new(crate::telemetry::LabelMeter::default());
+        let client = super::metered(
+            Arc::new(BilledFailure),
+            Arc::clone(&meter),
+            "claude-sonnet-5-5".into(),
+        );
+        let error = client.complete("p", &Value::Null).await.unwrap_err();
+        assert_eq!(error.billed(), (10, 5));
+        assert_eq!(
+            meter.usage(),
+            Some(crate::telemetry::LabelUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cost_usd: Some(crate::telemetry::cost_usd("claude-sonnet-5-5", 10, 5)),
+            })
+        );
     }
 }

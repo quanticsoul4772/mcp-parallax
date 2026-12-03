@@ -298,6 +298,19 @@ impl LabelMeter {
         }
     }
 
+    /// A label call through `model` failed after being billed these tokens
+    /// (074 review finding 5); priced like a completion without a figure.
+    pub fn record_billed(&self, model: &str, input_tokens: u64, output_tokens: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.calls += 1;
+            state.input += input_tokens;
+            state.output += output_tokens;
+            state.unpriced.0 += input_tokens;
+            state.unpriced.1 += output_tokens;
+            state.model = Some(model.to_string());
+        }
+    }
+
     /// Add usage measured elsewhere.
     pub fn add(&self, usage: LabelUsage) {
         if let Ok(mut state) = self.state.lock() {
