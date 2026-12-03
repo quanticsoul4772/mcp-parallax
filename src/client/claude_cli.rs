@@ -211,6 +211,12 @@ pub struct LimitedRunner {
     low: tokio::sync::Semaphore,
 }
 
+/// How often a parked low-priority run re-checks for a free process.
+///
+/// A process freed with no wake-up then costs at most this long (074 review
+/// finding 6).
+const LOW_RECHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// A held process: frees it, then wakes parked low-priority runs, however the
 /// run ends, a dropped call included (074 review finding 1).
 struct Held<'a> {
@@ -252,7 +258,10 @@ impl LimitedRunner {
             if let Ok(permit) = self.permits.try_acquire() {
                 break permit;
             }
-            released.await;
+            // 074 review finding 6: a process can come free with no wake-up
+            // (a cancelled queued run returning its permit), so re-check
+            // after LOW_RECHECK either way.
+            let _woken = tokio::time::timeout(LOW_RECHECK, released).await;
         };
         let _held = Held {
             permit: Some(permit),
@@ -740,6 +749,25 @@ mod tests {
         a.abort();
         assert!(a.await.unwrap_err().is_cancelled());
         until_started(&gate, &["a", "label"]).await;
+        gate.gate.add_permits(1);
+        assert!(label.await.unwrap().is_ok());
+    }
+
+    /// 074 review finding 6: a process freed with no wake-up (its permit
+    /// returned straight to the semaphore) still lets a parked low-priority
+    /// run start, within one re-check interval.
+    #[tokio::test(start_paused = true)]
+    async fn a_parked_low_priority_run_starts_without_a_wake_up() {
+        let gate = GateRunner::new();
+        let limited = Arc::new(LimitedRunner::new(gate.clone(), 1));
+        let taken = limited.permits.try_acquire().unwrap();
+        let low: Arc<dyn CliRunner> = Arc::new(LowPriorityRunner::new(limited.clone()));
+        let label = spawn_run(&low, "label");
+        settle().await;
+        assert!(gate.started().is_empty());
+        drop(taken);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        until_started(&gate, &["label"]).await;
         gate.gate.add_permits(1);
         assert!(label.await.unwrap().is_ok());
     }
