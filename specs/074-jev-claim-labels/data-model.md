@@ -17,7 +17,7 @@ The measurement label (D2) is derived from these, never stored.
 
 ## 2. Jev answers by version (`jev_records.questions_json`)
 
-While measuring, each request carries `relation_n` (version 1), `relation2_n` (version 2) and `same_subject_n` (version 1) for every asked source; each entry records its own `version`. Outside the window, only version 1 entries appear, as in 073.
+While measuring, the row records `relation_n` and `same_subject_n` (version 1, from version 1's request) and `relation2_n` (version 2, from a separate request) for every asked source; each entry records its own `version`; the row's input tokens and cost cover both requests. Outside the window, only version 1 entries appear, as in 073.
 
 ## 3. Confirmation look (`jev_confirm_looks`, extended)
 

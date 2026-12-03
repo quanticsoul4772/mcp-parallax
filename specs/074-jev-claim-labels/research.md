@@ -20,9 +20,9 @@
 
 ## R3 Version 2 in the same Jev request
 
-- **Decision**: one request per claim carries version 1 and version 2 relation questions (distinct ids) and the shared `same_subject` questions.
+- **Decision**: a separate version 2 request per claim beside version 1's unchanged request, over the same redacted state (changed after the 074 review, finding 10).
 - **Rationale**: one request keeps the per-process cap and the cost per claim near 073's; both versions see the identical redacted state, so the comparison is fair. Jev answers each question independently.
-- **Alternatives**: two requests per claim (doubles requests against the cap of 4 in flight); version 2 only (loses the comparison on the same labels).
+- **Alternatives**: two requests per claim (doubles requests against the cap of 4 in flight); version 2 only (loses the comparison on the same labels); one shared request (the first choice, dropped because version 2's questions might shift version 1's answers, which 073's future look reads).
 
 ## R4 Measuring window without a switch
 

@@ -27,7 +27,7 @@
 **Independent test**: while measuring, one Jev request per claim carries version 1 and version 2 questions; outside the window it carries version 1 only.
 
 - [X] T010 [P] [US2] Write failing tests, then add the version 2 relation question (`relation2_<n>`, version 2, options `says_nothing`, `contradicts`, `supports`, the `supports` description "The excerpts explicitly establish every part of the claim") in src/jev/questions.rs
-- [X] T011 [US2] Write failing tests, then ask both versions in one request while measuring and version 1 only outside the window, each answer recording its version, with redaction and state unchanged, in src/jev/shadow/claim.rs
+- [X] T011 [US2] Write failing tests, then ask version 2 in a separate request beside version 1's unchanged request while measuring and version 1 only outside the window, each answer recording its version, with redaction and state unchanged, in src/jev/shadow/claim.rs
 - [X] T012 [US2] Test that 073's settle path and measurement read only version 1 answers when version 2 entries are present, in src/research/pipeline_tests/jev_settle.rs and src/jev/claims_measure/tests.rs
 
 ## Phase 4: User Story 3 - A fresh, single-look measurement (P1)
