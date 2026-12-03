@@ -19,6 +19,9 @@ use tokio::task::JoinSet;
 pub const LABEL_VOTES: u8 = 4;
 /// Claims whose label passes run at once (owner decision, 2026-12-02).
 pub const LABEL_CLAIMS_AT_ONCE: usize = 2;
+/// How long a run waits for its label passes once the live result is
+/// ready (owner decision U1, 2026-12-02); passes still running are abandoned.
+pub const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// One claim's label passes, once finished.
 #[derive(Debug)]
@@ -80,28 +83,43 @@ impl LabelPasses {
         });
     }
 
-    /// Wait for every started claim's label passes and add their votes to
+    /// Wait, for at most [`LABEL_WAIT`], for every started claim's label
+    /// passes, abandoning the rest, and add their votes to
     /// the claims' rows already in `jev_rows`: rows reach the run's record as
     /// soon as they are labeled, so a cancelled run keeps them (T007 review
     /// finding 1).
     pub async fn finish(&self, jev_rows: &crate::telemetry::JevShadow) {
         let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
         let mut votes = std::collections::HashMap::new();
-        while let Some(joined) = tasks.join_next().await {
-            match joined {
-                Ok(outcome) => {
-                    let counted = outcome.run.ok().map(|run| {
-                        crate::jev::shadow::vote_counts(
-                            run.verdict.verdict == verify::VerdictKind::Supported,
-                            run.verdict.confidence,
-                            run.verdict.passes,
-                        )
-                    });
-                    votes.insert(outcome.claim_key, counted);
+        let collected = tokio::time::timeout(LABEL_WAIT, async {
+            while let Some(joined) = tasks.join_next().await {
+                match joined {
+                    Ok(outcome) => {
+                        let counted = outcome.run.ok().map(|run| {
+                            crate::jev::shadow::vote_counts(
+                                run.verdict.verdict == verify::VerdictKind::Supported,
+                                run.verdict.confidence,
+                                run.verdict.passes,
+                            )
+                        });
+                        votes.insert(outcome.claim_key, counted);
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "a label-pass task ended without an outcome");
+                    }
                 }
-                Err(e) => tracing::warn!(error = %e, "a label-pass task ended without an outcome"),
             }
+        })
+        .await;
+        if collected.is_err() {
+            let abandoned = tasks.len();
+            tracing::warn!(
+                abandoned,
+                "label passes still running at the 120 s wait were abandoned"
+            );
+            tasks.abort_all();
         }
+        drop(tasks);
         let started = std::mem::take(
             &mut *self
                 .started

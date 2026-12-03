@@ -177,16 +177,28 @@ fn label_of(rows: &[JevRecord], claim: &str) -> Value {
         .unwrap_or_else(|| panic!("no label on the row for {claim}"))
 }
 
-/// A model client whose calls never answer, counting them.
+/// A model client whose calls never answer, counting calls and calls
+/// dropped unanswered (an abandoned label pass).
 #[derive(Default)]
 struct HangingClient {
     calls: std::sync::atomic::AtomicUsize,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Counts a call dropped before it answered.
+struct DropCount(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for DropCount {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 #[async_trait::async_trait]
 impl crate::traits::client::ModelClient for HangingClient {
     async fn complete(&self, _prompt: &str, _schema: &Value) -> Result<Completion, AppError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _count = DropCount(Arc::clone(&self.dropped));
         std::future::pending().await
     }
 }
@@ -408,5 +420,60 @@ async fn a_cancelled_measuring_run_keeps_its_claim_rows() {
     for claim in CLAIMS {
         let label = label_of(&kept, claim);
         assert!(label.get("label_pass_version").is_none(), "{claim}");
+    }
+}
+
+// 074 T008 (plan D1): label passes still running 120 s after the live result
+// is ready are abandoned and aborted; the run returns, and each claim's row
+// records only its live votes (fewer than four).
+#[tokio::test(start_paused = true)]
+async fn label_passes_past_the_wait_limit_are_abandoned() {
+    let refuted: Refuted = Arc::default();
+    let client = label_client(1, Case::default(), &refuted);
+    let search = search_returning(&["https://example.com/a", "https://example.com/b"]);
+    let mut clock = MockTimeProvider::new();
+    clock.expect_now().return_const(
+        DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc),
+    );
+    let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
+    deps.jev = Some(claim_jev());
+    let hanging = Arc::new(HangingClient::default());
+    deps.label_verify_client = hanging.clone();
+    let rows = JevShadow::with_run_id("run-label-wait");
+    rows.set_claims_measuring();
+    let query = params("does it hold?", Some(Depth::Quick));
+    let (search_cost, pages, non_model) = (
+        SearchCost::default(),
+        PageCounts::default(),
+        NonModelUsage::default(),
+    );
+    let started = tokio::time::Instant::now();
+    let run = run_at(
+        &deps,
+        &query,
+        deps.concurrency,
+        &search_cost,
+        &pages,
+        &non_model,
+        &rows,
+    );
+    let returned = tokio::time::timeout(StdDuration::from_secs(600), run).await;
+    assert!(returned.is_ok(), "the run waited past its label-pass limit");
+    assert!(returned.unwrap().is_ok());
+    let waited = started.elapsed();
+    assert!(
+        waited >= StdDuration::from_secs(120) && waited < StdDuration::from_secs(130),
+        "{waited:?}"
+    );
+    tokio::task::yield_now().await;
+    assert_eq!(hanging.calls.load(std::sync::atomic::Ordering::SeqCst), 6);
+    assert_eq!(hanging.dropped.load(std::sync::atomic::Ordering::SeqCst), 6);
+    let kept = rows.take();
+    for claim in CLAIMS {
+        let label = label_of(&kept, claim);
+        assert_eq!(label["label_pass_version"], 1, "{claim}");
+        assert_eq!(label["label_votes_completed"], 1, "{claim}");
     }
 }
