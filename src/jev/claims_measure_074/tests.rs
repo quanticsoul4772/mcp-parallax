@@ -452,6 +452,8 @@ async fn a_pinned_version_records_one_look_with_a_depth_breakdown() {
     .await
     .unwrap();
     assert!(matches!(again.outcome, ConfirmOutcome::AlreadyLooked(_)));
+    // Review finding 6: a rerun shows the recorded look's depth breakdown.
+    assert_eq!(again.by_depth, report.by_depth);
 }
 
 // 074 T016 (FR-006, analyze C1): below the count gate nothing is written and
@@ -585,6 +587,7 @@ async fn closing_is_read_from_the_stored_look() {
     .unwrap();
     assert!(matches!(again.outcome, ConfirmOutcome::AlreadyLooked(_)));
     assert!(again.closing);
+    assert!(again.by_depth.is_empty(), "a closing look has no breakdown");
 }
 
 /// `items` marked as question version `version`.

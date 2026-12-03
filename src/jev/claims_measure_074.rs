@@ -532,6 +532,13 @@ pub async fn confirm_version(
                     None,
                     depth_rows(confirm.items, threshold, injection_threshold),
                 ),
+                // Review finding 6: the single look already happened, so a
+                // rerun shows its breakdown at the recorded threshold; a
+                // closing look read no confirmation data and has none.
+                ConfirmOutcome::AlreadyLooked(look) if !is_closing(&outcome) => (
+                    None,
+                    depth_rows(confirm.items, look.threshold, injection_threshold),
+                ),
                 ConfirmOutcome::AlreadyLooked(_) => (None, Vec::new()),
             };
             Ok(VersionReport {
