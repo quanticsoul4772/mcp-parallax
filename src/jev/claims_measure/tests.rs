@@ -355,3 +355,26 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
     .unwrap();
     assert_eq!(again, ConfirmOutcome::AlreadyLooked(look));
 }
+
+// 074 T012 (FR-009): with a version 2 entry on the row that says the opposite,
+// 073's measurement reads version 1's answers only.
+#[test]
+fn the_073_measurement_reads_only_version_1_answers() {
+    let mut r = claim_row("c-1", "run-1", 0, 0.97, "confirmed");
+    r.questions_json.as_array_mut().unwrap().push(
+        serde_json::json!({ "id": "relation2_1", "version": 2,
+        "option_order": ["says_nothing", "contradicts", "supports"], "answer": "contradicts",
+        "probabilities": { "says_nothing": 0.0, "contradicts": 1.0, "supports": 0.0 },
+        "band": null }),
+    );
+    let answers = row_answers(&r, JEV, "run-1", &std::collections::HashMap::new());
+    assert_eq!(
+        answers,
+        vec![SourceAnswer::Answered {
+            supports: 0.97,
+            contradicts: 0.0,
+            same_subject: 1.0,
+            injection: None,
+        }]
+    );
+}
