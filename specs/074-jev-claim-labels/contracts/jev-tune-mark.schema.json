@@ -12,6 +12,7 @@
     "verify_prompt_version",
     "label_pass_version",
     "tune_until",
+    "tune_runs_json",
     "tune_positives_v1",
     "tune_positives_v2"
   ],
@@ -43,6 +44,9 @@
     "tune_until": {
       "type": "string",
       "format": "date-time"
+    },
+    "tune_runs_json": {
+      "type": "string"
     },
     "tune_positives_v1": {
       "type": "integer",

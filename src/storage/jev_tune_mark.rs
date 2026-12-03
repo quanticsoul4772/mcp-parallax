@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS jev_tune_marks (
     verify_prompt_version INTEGER NOT NULL,
     label_pass_version INTEGER NOT NULL,
     tune_until         TEXT NOT NULL,
+    tune_runs_json     TEXT NOT NULL,
     tune_positives_v1  INTEGER NOT NULL,
     tune_positives_v2  INTEGER NOT NULL
 );
@@ -61,6 +62,8 @@ pub struct JevTuneMark {
     pub created_at: DateTime<Utc>,
     pub key: TuneMarkKey,
     pub tune_until: DateTime<Utc>,
+    /// The tune runs' ids: exactly these runs are tune runs (074 review).
+    pub tune_runs: Vec<String>,
     pub tune_positives_v1: u32,
     pub tune_positives_v2: u32,
 }
@@ -101,11 +104,13 @@ fn to_time(row: &SqliteRow, column: &str) -> Result<DateTime<Utc>, AppError> {
 /// [`AppError::Storage`] when the write or the read fails, or when the insert
 /// was refused (for example a reused id) and no mark exists for the key.
 pub async fn insert(pool: &SqlitePool, mark: &JevTuneMark) -> Result<MarkInsert, AppError> {
+    let tune_runs_json = serde_json::to_string(&mark.tune_runs)
+        .map_err(|e| AppError::Storage(format!("jev_tune_marks tune_runs: {e}")))?;
     let written = sqlx::query(
         "INSERT INTO jev_tune_marks (id, created_at, site, jev_model, big_model,
-            verify_prompt_version, label_pass_version, tune_until, tune_positives_v1,
-            tune_positives_v2)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            verify_prompt_version, label_pass_version, tune_until, tune_runs_json,
+            tune_positives_v1, tune_positives_v2)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING",
     )
     .bind(&mark.id)
@@ -116,6 +121,7 @@ pub async fn insert(pool: &SqlitePool, mark: &JevTuneMark) -> Result<MarkInsert,
     .bind(i64::from(mark.key.verify_prompt_version))
     .bind(i64::from(mark.key.label_pass_version))
     .bind(mark.tune_until.to_rfc3339())
+    .bind(tune_runs_json)
     .bind(i64::from(mark.tune_positives_v1))
     .bind(i64::from(mark.tune_positives_v2))
     .execute(pool)
@@ -174,6 +180,10 @@ pub async fn find(pool: &SqlitePool, key: &TuneMarkKey) -> Result<Option<JevTune
             label_pass_version: to_u32(&row, "label_pass_version")?,
         },
         tune_until: to_time(&row, "tune_until")?,
+        tune_runs: {
+            let json: String = row.get("tune_runs_json");
+            serde_json::from_str(&json).map_err(|_| bad("tune_runs_json", &json))?
+        },
         tune_positives_v1: to_u32(&row, "tune_positives_v1")?,
         tune_positives_v2: to_u32(&row, "tune_positives_v2")?,
     }))
@@ -271,6 +281,7 @@ mod tests {
             tune_until: Utc.with_ymd_and_hms(2026, 12, 9, 11, 30, 0).unwrap(),
             tune_positives_v1: 61,
             tune_positives_v2: 59,
+            tune_runs: vec!["run-a".into(), "run-b".into()],
         }
     }
 

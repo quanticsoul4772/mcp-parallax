@@ -252,6 +252,7 @@ fn the_tune_set_is_fixed_where_both_versions_reach_59() {
         TuneSet::Fixed {
             tune_until: at(20),
             positives: [70, 65],
+            tune_runs: vec!["r1".into(), "r2".into(), "r3".into()],
         }
     );
 }
@@ -308,7 +309,7 @@ fn whole_runs_split_at_the_mark() {
         run_items("r3", 30, 1, 1),
     ]
     .concat();
-    let (tune, confirm) = split_at_mark(&items, at(10));
+    let (tune, confirm) = split_at_mark(&items, &["r1".to_string()]);
     let runs = |side: &[VersionItem]| side.iter().map(|v| v.item.run.clone()).collect::<Vec<_>>();
     assert_eq!(runs(&tune), ["r1", "r1"]);
     assert_eq!(runs(&confirm), ["r2", "r2", "r3"]);
@@ -471,4 +472,61 @@ async fn an_unpinned_version_records_a_closing_look() {
         .await
         .unwrap()
         .is_some());
+}
+
+// 074 T016 review findings 1-2: the tune set is the mark's run list, so a run
+// is on the same side for both versions even when one version lacks its
+// latest claim, and a run stored after the mark is a confirmation run.
+#[test]
+fn both_versions_split_runs_by_the_marks_run_list() {
+    let tune_runs = ["r1".to_string(), "r2".to_string()];
+    let v1 = [
+        run_items("r1", 0, 1, 1),
+        run_items("r2", 5, 1, 0),
+        run_items("r2", 15, 1, 0),
+        run_items("r3", 1, 1, 1),
+    ]
+    .concat();
+    let v2 = [
+        run_items("r1", 0, 1, 1),
+        run_items("r2", 5, 1, 0),
+        run_items("r3", 1, 1, 1),
+    ]
+    .concat();
+    let runs = |side: &[VersionItem]| side.iter().map(|v| v.item.run.clone()).collect::<Vec<_>>();
+    let (t1, c1) = split_at_mark(&v1, &tune_runs);
+    let (t2, c2) = split_at_mark(&v2, &tune_runs);
+    assert_eq!(runs(&t1), ["r1", "r2", "r2"]);
+    assert_eq!(runs(&t2), ["r1", "r2"]);
+    assert_eq!(runs(&c1), ["r3"]);
+    assert_eq!(runs(&c2), ["r3"]);
+}
+
+// 074 T016 review finding 2: 'closing' is read from the stored look, so a
+// rerun with a pinned tune result still reports an earlier closing look.
+#[tokio::test]
+async fn closing_is_read_from_the_stored_look() {
+    let pool = pool().await;
+    let unpinned: Vec<VersionItem> = (0..60)
+        .map(|i| scored(&format!("t-{}", i / 10), true, true, None))
+        .collect();
+    let first = confirm_version(&pool, &unpinned, &[], 0.35, look_key(1), "look-1", at(60))
+        .await
+        .unwrap();
+    assert!(first.closing);
+    let pinned = scored_set("t", 60, 40, None);
+    let confirm = scored_set("c", 60, 140, None);
+    let again = confirm_version(
+        &pool,
+        &pinned,
+        &confirm,
+        0.35,
+        look_key(1),
+        "look-2",
+        at(61),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(again.outcome, ConfirmOutcome::AlreadyLooked(_)));
+    assert!(again.closing);
 }

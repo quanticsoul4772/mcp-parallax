@@ -9,7 +9,6 @@ use crate::jev::claims_measure::{
     confirm_look, injection_answers, never_sent, pad_unasked_sources, row_answers, settles,
     tune_threshold, ClaimItem, ConfirmOutcome, TuneResult, MIN_CONFIRM_POSITIVES,
 };
-use crate::jev::metrics::{split_by_cutoff, Split};
 use crate::jev::policy::settle::CLAIMS_074_LABEL_PASS_VERSION;
 use crate::jev::questions::RESEARCH_CLAIM_V2_VERSION;
 use crate::research::Depth;
@@ -211,6 +210,8 @@ pub enum TuneSet {
         tune_until: DateTime<Utc>,
         /// Tune positives for versions 1 and 2.
         positives: [u32; 2],
+        /// The tune runs: exactly these are tune runs (074 review).
+        tune_runs: Vec<String>,
     },
     /// Not yet; versions 1 and 2 in order.
     Short {
@@ -272,13 +273,17 @@ pub fn fix_tune_set(v1: &[VersionItem], v2: &[VersionItem]) -> TuneSet {
         newest.into_iter().map(|(run, t)| (t, run)).collect();
     order.sort_unstable();
     let mut positives = [0_u32, 0_u32];
-    for (t, run) in &order {
+    for (counted, (t, run)) in order.iter().enumerate() {
         positives[0] += positives_in(v1, run);
         positives[1] += positives_in(v2, run);
         if positives.iter().all(|p| *p >= MIN_CONFIRM_POSITIVES) {
             return TuneSet::Fixed {
                 tune_until: *t,
                 positives,
+                tune_runs: order[..=counted]
+                    .iter()
+                    .map(|(_, r)| (*r).to_string())
+                    .collect(),
             };
         }
     }
@@ -288,18 +293,17 @@ pub fn fix_tune_set(v1: &[VersionItem], v2: &[VersionItem]) -> TuneSet {
     }
 }
 
-/// Whole runs split at the tune mark: tune, then confirmation (FR-005).
+/// Whole runs split by the tune mark's run list: tune, then confirmation
+/// (FR-005); the same list for both versions keeps every run on one side.
 #[must_use]
 pub fn split_at_mark(
     items: &[VersionItem],
-    tune_until: DateTime<Utc>,
+    tune_runs: &[String],
 ) -> (Vec<VersionItem>, Vec<VersionItem>) {
-    let times = run_times(items);
-    items.iter().cloned().partition(|v| {
-        times
-            .get(v.item.run.as_str())
-            .is_none_or(|t| split_by_cutoff(t, &tune_until) == Split::Tune)
-    })
+    items
+        .iter()
+        .cloned()
+        .partition(|v| tune_runs.contains(&v.item.run))
 }
 
 /// One depth's confirmation counts at the version's threshold.
@@ -360,6 +364,17 @@ fn depth_rows(confirm: &[VersionItem], threshold: f64, injection_threshold: f64)
     rows
 }
 
+/// Whether the recorded look is a closing look (passed false, no
+/// confirmation runs), read from the stored look (074 review finding 2).
+fn is_closing(outcome: &ConfirmOutcome) -> bool {
+    match outcome {
+        ConfirmOutcome::Looked(look) | ConfirmOutcome::AlreadyLooked(look) => {
+            !look.passed && look.confirm_runs == 0
+        }
+        ConfirmOutcome::Refused { .. } => false,
+    }
+}
+
 /// One question version's tune rule and single look (074 D7).
 ///
 /// A pinned threshold goes through 073's count gate and confirmation terms;
@@ -411,9 +426,9 @@ pub async fn confirm_version(
                 LookInsert::AlreadyLooked(earlier) => ConfirmOutcome::AlreadyLooked(earlier),
             };
             Ok(VersionReport {
+                closing: is_closing(&outcome),
                 tune: result,
                 outcome,
-                closing: true,
                 runs_left: None,
                 by_depth: Vec::new(),
             })
@@ -443,9 +458,9 @@ pub async fn confirm_version(
                 ConfirmOutcome::AlreadyLooked(_) => (None, Vec::new()),
             };
             Ok(VersionReport {
+                closing: is_closing(&outcome),
                 tune: result,
                 outcome,
-                closing: false,
                 runs_left,
                 by_depth,
             })
