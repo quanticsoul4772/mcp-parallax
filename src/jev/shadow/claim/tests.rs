@@ -162,7 +162,7 @@ async fn version_2_is_sent_only_after_version_1_answered() {
     assert_eq!(row.input_tokens, Some(600));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_late_version_2_keeps_version_1s_answers() {
     let staged = Staged {
         fault: Fault::V2Hangs,
