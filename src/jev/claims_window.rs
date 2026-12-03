@@ -160,4 +160,52 @@ mod tests {
         rows.set_claims_measuring();
         assert!(rows.claims_measuring());
     }
+
+    // 074 T018 (FR-001a): against the real storage, the window stays open
+    // after one version's 074 look, closes after both, and a 073 look
+    // (label-pass version 0) does not count.
+    #[tokio::test]
+    async fn the_window_closes_only_after_both_074_looks_in_real_storage() {
+        use crate::storage::jev_confirm_look;
+        use crate::storage::SqliteStorage;
+        let storage = SqliteStorage::connect(":memory:").await.unwrap();
+        let measuring = || {
+            claims_measuring(
+                &storage,
+                true,
+                Some("jev-1.14.0"),
+                false,
+                "claude-sonnet-5-5",
+                1,
+            )
+        };
+        let key = |question_version: u32, label_pass_version: u32| LookKey {
+            confirm: ConfirmKey {
+                site: JevSite::ResearchClaims,
+                jev_model: "jev-1.14.0".into(),
+                big_model: "claude-sonnet-5-5".into(),
+                question_version,
+                verify_prompt_version: 1,
+            },
+            label_pass_version,
+        };
+        let stored = |question_version: u32, label_pass_version: u32| {
+            let mut stored = look(&key(question_version, label_pass_version));
+            stored.id = format!("look-{question_version}-{label_pass_version}");
+            stored
+        };
+        assert!(measuring().await);
+        jev_confirm_look::insert(storage.pool(), &stored(1, 0))
+            .await
+            .unwrap();
+        assert!(measuring().await, "a 073 look does not count");
+        jev_confirm_look::insert(storage.pool(), &stored(1, 1))
+            .await
+            .unwrap();
+        assert!(measuring().await, "one version's look keeps it open");
+        jev_confirm_look::insert(storage.pool(), &stored(2, 1))
+            .await
+            .unwrap();
+        assert!(!measuring().await, "both versions' looks close it");
+    }
 }
