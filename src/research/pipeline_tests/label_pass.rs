@@ -402,7 +402,7 @@ async fn a_cancelled_measuring_run_keeps_its_claim_rows() {
                 () = tokio::task::yield_now() => {}
             }
             let label_calls = hanging.calls.load(std::sync::atomic::Ordering::SeqCst);
-            if label_calls == 6 && client.count_containing("executive synthesis") > 0 {
+            if label_calls >= 1 && client.count_containing("executive synthesis") > 0 {
                 waiting = true;
                 break;
             }
@@ -468,8 +468,17 @@ async fn label_passes_past_the_wait_limit_are_abandoned() {
         "{waited:?}"
     );
     tokio::task::yield_now().await;
-    assert_eq!(hanging.calls.load(std::sync::atomic::Ordering::SeqCst), 6);
-    assert_eq!(hanging.dropped.load(std::sync::atomic::Ordering::SeqCst), 6);
+    // Review finding 2: up to LABEL_CALLS_WAIT label calls once the live
+    // result is ready; every one started is aborted at the limit.
+    let started_calls = crate::research::label_pass::LABEL_CALLS_WAIT;
+    assert_eq!(
+        hanging.calls.load(std::sync::atomic::Ordering::SeqCst),
+        started_calls
+    );
+    assert_eq!(
+        hanging.dropped.load(std::sync::atomic::Ordering::SeqCst),
+        started_calls
+    );
     let kept = rows.take();
     for claim in CLAIMS {
         let label = label_of(&kept, claim);
