@@ -214,6 +214,7 @@ pub async fn ask_beside<F: std::future::Future>(
                 // have been billed, so the row's cost is unknown.
                 let mut row = with_v2_unanswered(row, Some(&v2));
                 row.cost_usd = None;
+                row.error_class = Some(V2_CUT_OFF.into());
                 row
             });
             (verified, row)
@@ -276,8 +277,9 @@ async fn ask_v2(
     let mut request = v2.clone();
     request.timeout = timeout;
     let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
-    // 074 re-review finding 1: version 2's copy starts with no tokens or
-    // cost, so only what version 2 itself reported is added to the row.
+    // 074 re-review finding 1: version 2's copy starts with no tokens, so
+    // only what version 2 itself reported is added to the row; clearing its
+    // cost too only keeps the copy's billing fields consistent.
     let mut v2_row = row.clone();
     v2_row.input_tokens = None;
     v2_row.cost_usd = None;
@@ -328,6 +330,15 @@ fn merge_v2(row: &mut JevRecord, v2_row: &JevRecord, v2_request: &JevRequest) {
         .is_some_and(|class| class.contains("cost unknown"))
     {
         row.cost_usd = None;
+        row.error_class = Some(V2_CUT_OFF.into());
+    }
+    // 074 review nit A4: an answer that failed validation and reported no
+    // tokens may still have been billed; version 1 would leave the cost null.
+    if v2_row.outcome == JevOutcome::Call(Outcome::ValidationFailure)
+        && v2_row.input_tokens.is_none()
+    {
+        row.cost_usd = None;
+        row.error_class = Some(V2_COST_UNKNOWN.into());
     }
 }
 
@@ -345,6 +356,14 @@ pub async fn shadow_claim(
         PreparedClaim::Ask(row, request) => ask_claim(jev, *row, *request, time_left).await,
     }
 }
+
+/// The error class of a row whose version 2 call was cut off (074 review
+/// nit A3): its cost is unknown, version 1's answers stand.
+pub const V2_CUT_OFF: &str = "version 2 cut off; cost unknown";
+
+/// The error class of a row whose version 2 answer failed validation with no
+/// tokens reported (074 review nit A4): its cost is unknown.
+pub const V2_COST_UNKNOWN: &str = "version 2 cost unknown";
 
 /// The error class of a Jev call abandoned because verify finished first.
 pub const ABANDONED_ERROR: &str = "verify_finished; cost unknown";

@@ -26,6 +26,8 @@ enum Fault {
     V2Invalid,
     /// Version 2's call fails.
     V2Fails,
+    /// Version 2 answers as another model and reports no tokens.
+    V2InvalidNoTokens,
 }
 
 /// Answers each call after 10 ms, except as `fault` says. Logs each call's
@@ -63,7 +65,9 @@ impl Classifier for Staged {
             return Err(AppError::ClassifierProvider("jev down".into()));
         }
         Ok(JevResponse {
-            model_answered: if v2 && self.fault == Fault::V2Invalid {
+            model_answered: if v2
+                && matches!(self.fault, Fault::V2Invalid | Fault::V2InvalidNoTokens)
+            {
                 "jev-other"
             } else {
                 "jev-1.14.0"
@@ -87,7 +91,11 @@ impl Classifier for Staged {
                     (q.id.clone(), answer)
                 })
                 .collect(),
-            input_tokens: Some(300),
+            input_tokens: if v2 && self.fault == Fault::V2InvalidNoTokens {
+                None
+            } else {
+                Some(300)
+            },
             request_id: Some("req-s".into()),
             latency_ms: 10,
         })
@@ -162,7 +170,7 @@ async fn version_2_is_sent_only_after_version_1_answered() {
     assert_eq!(row.input_tokens, Some(600));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_late_version_2_keeps_version_1s_answers() {
     let staged = Staged {
         fault: Fault::V2Hangs,
@@ -181,6 +189,10 @@ async fn a_late_version_2_keeps_version_1s_answers() {
     assert_eq!(row.input_tokens, Some(300));
     // 074 re-review finding 2: version 2 was cut off, so its cost is unknown.
     assert_eq!(row.cost_usd, None);
+    assert_eq!(
+        row.error_class.as_deref(),
+        Some("version 2 cut off; cost unknown")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -257,4 +269,23 @@ async fn a_version_2_past_its_deadline_leaves_the_cost_unknown() {
     );
     assert_eq!(row.input_tokens, Some(300));
     assert_eq!(row.cost_usd, None);
+    assert_eq!(
+        row.error_class.as_deref(),
+        Some("version 2 cut off; cost unknown")
+    );
+}
+
+// 074 review nit A4: a version 2 answer that fails validation and reports no
+// tokens leaves the row's cost unknown, as the same answer on version 1 would.
+#[tokio::test(start_paused = true)]
+async fn an_invalid_version_2_without_tokens_leaves_the_cost_unknown() {
+    let staged = Staged {
+        fault: Fault::V2InvalidNoTokens,
+        ..Staged::default()
+    };
+    let (row, _) = ask(staged, 5_000).await.unwrap();
+    assert_eq!(row.outcome, JevOutcome::Call(Outcome::Success));
+    assert_eq!(row.input_tokens, Some(300));
+    assert_eq!(row.cost_usd, None);
+    assert_eq!(row.error_class.as_deref(), Some("version 2 cost unknown"));
 }
