@@ -31,11 +31,12 @@ New column `label_pass_version INTEGER NOT NULL DEFAULT 0`. The unique index cov
 | `created_at` | text | when the mark was written |
 | `site` | text | `research_claims` |
 | `jev_model`, `big_model` | text | the models the measurement is keyed to |
+| `verify_prompt_version` | integer | the verify prompt version the labels were made under |
 | `label_pass_version` | integer | 1 |
 | `tune_until` | text | the newest tune run's time; runs after it are confirmation runs |
 | `tune_positives_v1`, `tune_positives_v2` | integer | tune positives per version when the mark was written |
 
-A unique index on (site, jev_model, big_model, label_pass_version) allows one mark per measurement.
+A unique index on (site, jev_model, big_model, verify_prompt_version, label_pass_version) allows one mark per measurement.
 
 ## 5. Settle threshold entry (code table, extended)
 

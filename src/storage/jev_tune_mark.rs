@@ -14,13 +14,14 @@ CREATE TABLE IF NOT EXISTS jev_tune_marks (
     site               TEXT NOT NULL,
     jev_model          TEXT NOT NULL,
     big_model          TEXT NOT NULL,
+    verify_prompt_version INTEGER NOT NULL,
     label_pass_version INTEGER NOT NULL,
     tune_until         TEXT NOT NULL,
     tune_positives_v1  INTEGER NOT NULL,
     tune_positives_v2  INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS jev_tune_marks_key
-    ON jev_tune_marks (site, jev_model, big_model, label_pass_version);
+    ON jev_tune_marks (site, jev_model, big_model, verify_prompt_version, label_pass_version);
 ";
 
 /// Creates the table and its key index; idempotent, run at startup.
@@ -45,6 +46,9 @@ pub struct TuneMarkKey {
     pub jev_model: String,
     /// The verify ensemble's model.
     pub big_model: String,
+    /// The verify prompt version the labels were made under (074 review
+    /// finding 6).
+    pub verify_prompt_version: u32,
     /// The label construction measured against.
     pub label_pass_version: u32,
 }
@@ -99,8 +103,9 @@ fn to_time(row: &SqliteRow, column: &str) -> Result<DateTime<Utc>, AppError> {
 pub async fn insert(pool: &SqlitePool, mark: &JevTuneMark) -> Result<MarkInsert, AppError> {
     let written = sqlx::query(
         "INSERT INTO jev_tune_marks (id, created_at, site, jev_model, big_model,
-            label_pass_version, tune_until, tune_positives_v1, tune_positives_v2)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            verify_prompt_version, label_pass_version, tune_until, tune_positives_v1,
+            tune_positives_v2)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING",
     )
     .bind(&mark.id)
@@ -108,6 +113,7 @@ pub async fn insert(pool: &SqlitePool, mark: &JevTuneMark) -> Result<MarkInsert,
     .bind(mark.key.site.as_str())
     .bind(&mark.key.jev_model)
     .bind(&mark.key.big_model)
+    .bind(i64::from(mark.key.verify_prompt_version))
     .bind(i64::from(mark.key.label_pass_version))
     .bind(mark.tune_until.to_rfc3339())
     .bind(i64::from(mark.tune_positives_v1))
@@ -138,12 +144,14 @@ pub async fn insert(pool: &SqlitePool, mark: &JevTuneMark) -> Result<MarkInsert,
 pub async fn find(pool: &SqlitePool, key: &TuneMarkKey) -> Result<Option<JevTuneMark>, AppError> {
     let row = sqlx::query(
         "SELECT * FROM jev_tune_marks
-         WHERE site = ? AND jev_model = ? AND big_model = ? AND label_pass_version = ?
+         WHERE site = ? AND jev_model = ? AND big_model = ? AND verify_prompt_version = ?
+           AND label_pass_version = ?
          LIMIT 1",
     )
     .bind(key.site.as_str())
     .bind(&key.jev_model)
     .bind(&key.big_model)
+    .bind(i64::from(key.verify_prompt_version))
     .bind(i64::from(key.label_pass_version))
     .fetch_optional(pool)
     .await
@@ -162,6 +170,7 @@ pub async fn find(pool: &SqlitePool, key: &TuneMarkKey) -> Result<Option<JevTune
                 .ok_or_else(|| bad("site", &site))?,
             jev_model: row.get("jev_model"),
             big_model: row.get("big_model"),
+            verify_prompt_version: to_u32(&row, "verify_prompt_version")?,
             label_pass_version: to_u32(&row, "label_pass_version")?,
         },
         tune_until: to_time(&row, "tune_until")?,
@@ -249,6 +258,7 @@ mod tests {
             site: JevSite::ResearchClaims,
             jev_model: "jev-1.14.0".into(),
             big_model: "claude-sonnet-5-5".into(),
+            verify_prompt_version: 1,
             label_pass_version: 1,
         }
     }
@@ -297,6 +307,12 @@ mod tests {
             },
             TuneMarkKey {
                 label_pass_version: 2,
+                ..key()
+            },
+            // 074 review finding 6: another verify prompt version is another
+            // measurement.
+            TuneMarkKey {
+                verify_prompt_version: 2,
                 ..key()
             },
         ] {
