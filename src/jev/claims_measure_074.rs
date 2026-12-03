@@ -553,4 +553,6 @@ pub async fn confirm_version(
 }
 
 #[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 mod tests;
