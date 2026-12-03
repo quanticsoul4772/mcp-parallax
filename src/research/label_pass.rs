@@ -104,26 +104,7 @@ impl LabelPasses {
         self.calls.add_permits(LABEL_CALLS_WAIT - LABEL_CALLS_LIVE);
         let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
         let mut votes = std::collections::HashMap::new();
-        let collected = tokio::time::timeout(LABEL_WAIT, async {
-            while let Some(joined) = tasks.join_next().await {
-                match joined {
-                    Ok(outcome) => {
-                        let counted = outcome.run.ok().map(|run| {
-                            crate::jev::shadow::vote_counts(
-                                run.verdict.verdict == verify::VerdictKind::Supported,
-                                run.verdict.confidence,
-                                run.verdict.passes,
-                            )
-                        });
-                        votes.insert(outcome.claim_key, counted);
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "a label-pass task ended without an outcome");
-                    }
-                }
-            }
-        })
-        .await;
+        let collected = tokio::time::timeout(LABEL_WAIT, collect(&mut tasks, &mut votes)).await;
         if collected.is_err() {
             let abandoned = tasks.len();
             tracing::warn!(
@@ -133,6 +114,22 @@ impl LabelPasses {
             tasks.abort_all();
         }
         drop(tasks);
+        self.add_votes(&votes, jev_rows);
+    }
+
+    /// 074 review finding 4: the live run failed, so abort every outstanding
+    /// label pass at once and add the votes of passes that already finished.
+    pub async fn abandon(&self, jev_rows: &crate::telemetry::JevShadow) {
+        let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
+        tasks.abort_all();
+        let mut votes = std::collections::HashMap::new();
+        collect(&mut tasks, &mut votes).await;
+        self.add_votes(&votes, jev_rows);
+    }
+
+    /// Add each started claim's label votes (none when its passes produced
+    /// no verdict) to its row in `jev_rows`.
+    fn add_votes(&self, votes: &Votes, jev_rows: &crate::telemetry::JevShadow) {
         let started = std::mem::take(
             &mut *self
                 .started
@@ -144,6 +141,32 @@ impl LabelPasses {
             jev_rows.update_claim_label(&key, |label| {
                 crate::jev::shadow::add_label_votes(label, extra);
             });
+        }
+    }
+}
+
+/// Each finished claim's label `(supported, refuted)` votes, `None` when its
+/// passes produced no verdict.
+type Votes = std::collections::HashMap<String, Option<(u32, u32)>>;
+
+/// Drain `tasks` into `votes`; aborted tasks add nothing.
+async fn collect(tasks: &mut JoinSet<LabelOutcome>, votes: &mut Votes) {
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok(outcome) => {
+                let counted = outcome.run.ok().map(|run| {
+                    crate::jev::shadow::vote_counts(
+                        run.verdict.verdict == verify::VerdictKind::Supported,
+                        run.verdict.confidence,
+                        run.verdict.passes,
+                    )
+                });
+                votes.insert(outcome.claim_key, counted);
+            }
+            Err(e) if e.is_cancelled() => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "a label-pass task ended without an outcome");
+            }
         }
     }
 }

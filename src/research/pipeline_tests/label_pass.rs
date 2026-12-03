@@ -728,3 +728,85 @@ async fn version_2_is_asked_in_its_own_request() {
         assert_eq!(tokens(&measured_rows), Some(600), "{claim}");
     }
 }
+
+/// A model client whose every call fails (the synthesis call, here), once
+/// the hanging label client has started a call, so a label call is in flight
+/// when the run fails.
+struct FailingClient {
+    label: Arc<HangingClient>,
+}
+
+#[async_trait::async_trait]
+impl crate::traits::client::ModelClient for FailingClient {
+    async fn complete(&self, _prompt: &str, _schema: &Value) -> Result<Completion, AppError> {
+        for _ in 0..10_000 {
+            if self.label.calls.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Err(AppError::Client("synthesis down".into()))
+    }
+}
+
+// 074 review finding 4: a measuring run that fails returns its error at once,
+// aborting its label passes instead of waiting for them; its claim rows keep
+// their label fields with only the live votes.
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_returns_without_waiting_on_label_passes() {
+    let refuted: Refuted = Arc::default();
+    let client = label_client(1, Case::default(), &refuted);
+    let search = search_returning(&["https://example.com/a", "https://example.com/b"]);
+    let mut clock = MockTimeProvider::new();
+    clock.expect_now().return_const(
+        DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc),
+    );
+    let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
+    deps.jev = Some(claim_jev());
+    let hanging = Arc::new(HangingClient::default());
+    deps.label_verify_client = hanging.clone();
+    deps.synth_client = Arc::new(FailingClient {
+        label: hanging.clone(),
+    });
+    let rows = JevShadow::with_run_id("run-label-fail");
+    rows.set_claims_measuring();
+    let query = params("does it hold?", Some(Depth::Quick));
+    let (search_cost, pages, non_model) = (
+        SearchCost::default(),
+        PageCounts::default(),
+        NonModelUsage::default(),
+    );
+    let started = tokio::time::Instant::now();
+    let run = run_at(
+        &deps,
+        &query,
+        deps.concurrency,
+        &search_cost,
+        &pages,
+        &non_model,
+        &rows,
+    );
+    let returned = tokio::time::timeout(StdDuration::from_secs(600), run).await;
+    assert!(returned.is_ok(), "the failed run never returned");
+    assert!(
+        returned.unwrap().is_err(),
+        "the synthesis failure is the run's error"
+    );
+    let waited = started.elapsed();
+    assert!(waited < StdDuration::from_secs(120), "{waited:?}");
+    tokio::task::yield_now().await;
+    let calls = hanging.calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(calls >= 1);
+    assert_eq!(
+        hanging.dropped.load(std::sync::atomic::Ordering::SeqCst),
+        calls
+    );
+    let kept = rows.take();
+    for claim in CLAIMS {
+        let label = label_of(&kept, claim);
+        assert_eq!(label["label_pass_version"], 1, "{claim}");
+        assert_eq!(label["label_votes_completed"], 1, "{claim}");
+    }
+}
