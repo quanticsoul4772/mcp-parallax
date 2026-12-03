@@ -184,6 +184,43 @@ pub fn abandoned(mut row: JevRecord) -> JevRecord {
     row
 }
 
+/// `(supported, refuted)` votes from an ensemble's majority side, agreement
+/// and completed passes.
+#[must_use]
+pub fn vote_counts(majority_supported: bool, agreement: f64, passes: u32) -> (u32, u32) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )] // agreement is in 0..=1 and passes is a small count
+    let majority = ((agreement * f64::from(passes)).round() as u32).min(passes);
+    if majority_supported {
+        (majority, passes - majority)
+    } else {
+        (passes - majority, majority)
+    }
+}
+
+/// 074 T007 (data-model §1): add the four-vote fields to a claim label: its
+/// live votes plus the label passes' `(supported, refuted)` votes, `None`
+/// when the label passes produced no votes.
+pub fn add_label_votes(label: &mut Value, extra: Option<(u32, u32)>) {
+    let live = |field: &str| label.get(field).and_then(Value::as_u64).unwrap_or(0);
+    let (extra_supported, extra_refuted) = extra.unwrap_or((0, 0));
+    let supported = live("votes_supported") + u64::from(extra_supported);
+    let refuted = live("votes_refuted") + u64::from(extra_refuted);
+    let completed = live("votes_completed") + u64::from(extra_supported + extra_refuted);
+    if let Some(fields) = label.as_object_mut() {
+        fields.insert(
+            "label_pass_version".into(),
+            Value::from(crate::jev::policy::settle::CLAIMS_074_LABEL_PASS_VERSION),
+        );
+        fields.insert("label_votes_supported".into(), Value::from(supported));
+        fields.insert("label_votes_refuted".into(), Value::from(refuted));
+        fields.insert("label_votes_completed".into(), Value::from(completed));
+    }
+}
+
 /// The ensemble's label for a claim, enumerated fields only.
 #[must_use]
 pub fn claim_label(
@@ -193,17 +230,7 @@ pub fn claim_label(
     passes: u32,
     sources: usize,
 ) -> Value {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )] // agreement is in 0..=1 and passes is a small count
-    let majority = ((agreement * f64::from(passes)).round() as u32).min(passes);
-    let (supported, refuted) = if majority_supported {
-        (majority, passes - majority)
-    } else {
-        (passes - majority, majority)
-    };
+    let (supported, refuted) = vote_counts(majority_supported, agreement, passes);
     json!({
         "support": support,
         "votes_supported": supported,

@@ -11,7 +11,7 @@ Added while measuring:
 | `label_pass_version` | integer | 1 for 074's four-vote construction; absent on 073-era rows |
 | `label_votes_supported` | integer | supporting votes across live and label-only passes |
 | `label_votes_refuted` | integer | refuting votes across live and label-only passes |
-| `label_votes_completed` | integer | completed votes; 4 when every pass finished |
+| `label_votes_completed` | integer | live votes plus the votes of a label run that reached quorum (a label run below quorum adds none); 4 when every pass finished |
 
 The measurement label (D2) is derived from these, never stored.
 

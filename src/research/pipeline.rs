@@ -246,8 +246,9 @@ pub async fn run_at(
         non_model,
     )
     .await;
-    // 074 D1: the run's label passes finish before it returns.
-    let _label_outcomes = labels.finish().await;
+    // 074 D1, T007: the run's label passes finish, and their votes reach
+    // the claim rows, before it returns.
+    labels.finish(jev_rows).await;
     // 020: the pipeline can fail after most of its spend — synthesis is the
     // last phase and propagates. Without this the record would show only the
     // failing call's own tokens: a plausible few thousand in place of the

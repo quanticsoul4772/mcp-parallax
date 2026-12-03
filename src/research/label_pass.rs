@@ -34,6 +34,8 @@ pub struct LabelOutcome {
 pub struct LabelPasses {
     claims: Arc<Semaphore>,
     tasks: Mutex<JoinSet<LabelOutcome>>,
+    /// Claims whose label passes were started (T007).
+    started: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Default for LabelPasses {
@@ -41,6 +43,7 @@ impl Default for LabelPasses {
         Self {
             claims: Arc::new(Semaphore::new(LABEL_CLAIMS_AT_ONCE)),
             tasks: Mutex::new(JoinSet::new()),
+            started: std::sync::Mutex::default(),
         }
     }
 }
@@ -61,6 +64,10 @@ impl LabelPasses {
         if extra == 0 {
             return;
         }
+        self.started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(claim_key.clone());
         let mut mode = mode.clone();
         mode.ensemble_k = extra;
         let claims = Arc::clone(&self.claims);
@@ -73,16 +80,39 @@ impl LabelPasses {
         });
     }
 
-    /// Wait for every started claim's label passes.
-    pub async fn finish(&self) -> Vec<LabelOutcome> {
+    /// Wait for every started claim's label passes and add their votes to
+    /// the claims' rows already in `jev_rows`: rows reach the run's record as
+    /// soon as they are labeled, so a cancelled run keeps them (T007 review
+    /// finding 1).
+    pub async fn finish(&self, jev_rows: &crate::telemetry::JevShadow) {
         let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
-        let mut outcomes = Vec::new();
+        let mut votes = std::collections::HashMap::new();
         while let Some(joined) = tasks.join_next().await {
             match joined {
-                Ok(outcome) => outcomes.push(outcome),
+                Ok(outcome) => {
+                    let counted = outcome.run.ok().map(|run| {
+                        crate::jev::shadow::vote_counts(
+                            run.verdict.verdict == verify::VerdictKind::Supported,
+                            run.verdict.confidence,
+                            run.verdict.passes,
+                        )
+                    });
+                    votes.insert(outcome.claim_key, counted);
+                }
                 Err(e) => tracing::warn!(error = %e, "a label-pass task ended without an outcome"),
             }
         }
-        outcomes
+        let started = std::mem::take(
+            &mut *self
+                .started
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for key in started {
+            let extra = votes.get(&key).copied().flatten();
+            jev_rows.update_claim_label(&key, |label| {
+                crate::jev::shadow::add_label_votes(label, extra);
+            });
+        }
     }
 }
