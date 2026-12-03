@@ -78,6 +78,9 @@ impl LabelPasses {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(claim_key.clone());
+        // The research verify template has no <<lens>> slot, so label passes
+        // send the live passes' prompt, as pinned by
+        // the_research_verify_template_has_no_lens_slot (074 review finding 1).
         let mut mode = mode.clone();
         mode.ensemble_k = extra;
         let client: Arc<dyn ModelClient> = Arc::new(GatedClient {
