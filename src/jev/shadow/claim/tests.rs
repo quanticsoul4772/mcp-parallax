@@ -146,7 +146,7 @@ fn entries(row: &JevRecord) -> Vec<(String, bool)> {
         .collect()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn version_2_is_sent_only_after_version_1_answered() {
     let (row, events) = ask(Staged::default(), 5_000).await.unwrap();
     assert_eq!(events, ["start v1", "end v1", "start v2", "end v2"]);
@@ -183,7 +183,7 @@ async fn a_late_version_2_keeps_version_1s_answers() {
     assert_eq!(row.cost_usd, None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_version_1_sends_no_version_2() {
     let staged = Staged {
         fault: Fault::V1Fails,
@@ -204,7 +204,7 @@ async fn a_failed_version_1_sends_no_version_2() {
 
 // 074 review finding 4: a version 2 call billed but failing validation still
 // adds its tokens to the row, which covers both requests.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_billed_invalid_version_2_adds_its_tokens() {
     let staged = Staged {
         fault: Fault::V2Invalid,
@@ -225,7 +225,7 @@ async fn a_billed_invalid_version_2_adds_its_tokens() {
 
 // 074 re-review finding 1: a version 2 call that errors adds no tokens; the
 // row keeps version 1's 300, not version 1's counted twice.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_version_2_adds_no_tokens() {
     let staged = Staged {
         fault: Fault::V2Fails,
