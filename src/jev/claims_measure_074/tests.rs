@@ -1,0 +1,313 @@
+//! Tests for the 074 measurement.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::{
+    fix_tune_set, four_vote_label, label_rows, split_at_mark, version_items, LeftOut,
+    LeftOutCounts, Progress, TuneSet, VersionItem,
+};
+use crate::error::Outcome;
+use crate::jev::claims_measure::ClaimItem;
+use crate::jev::policy::settle::SourceAnswer;
+use crate::research::Depth;
+use crate::storage::jev::{JevOutcome, JevRecord};
+use crate::traits::classifier::{JevMode, JevSite};
+use chrono::DateTime;
+use chrono::{TimeZone, Utc};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+const JEV: &str = "jev-1.14.0";
+const ENSEMBLE: &str = "claude-sonnet-5-5";
+
+fn label(supported: u32, refuted: u32) -> Value {
+    json!({ "support": "confirmed", "votes_supported": 2, "votes_refuted": 0,
+        "votes_completed": 2, "sources": 1, "verify_prompt_version": 1,
+        "label_pass_version": 1, "label_votes_supported": supported,
+        "label_votes_refuted": refuted, "label_votes_completed": supported + refuted })
+}
+
+fn row(id: &str, label: Option<Value>) -> JevRecord {
+    JevRecord {
+        id: id.into(),
+        created_at: Utc.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap(),
+        server_session_id: "server-1".into(),
+        harness_session_id: None,
+        site: JevSite::ResearchClaims,
+        mode: JevMode::Shadow,
+        questions_json: json!([]),
+        model_requested: JEV.into(),
+        model_answered: Some(JEV.into()),
+        outcome: JevOutcome::Call(Outcome::Success),
+        error_class: None,
+        request_id: None,
+        latency_ms: Some(90),
+        input_tokens: Some(300),
+        cost_usd: None,
+        eval_id: None,
+        invocation_id: Some("run-1".into()),
+        claim_key: Some(id.into()),
+        source_ids: Some(vec!["s1".into()]),
+        label_json: label,
+        label_source: Some(format!("{ENSEMBLE}/research-verify")),
+        label_cost_usd: None,
+        cooldown_suppressed: None,
+        skip_decision: None,
+        state_json: None,
+        state_hash: None,
+        transcript_ref: None,
+        redaction_count: 0,
+        truncated: false,
+        applied: false,
+    }
+}
+
+// 074 T013 (FR-002): three or four refuting votes make a positive, three
+// or four supporting a negative, and a 2-2 split a positive.
+#[test]
+fn the_four_vote_label_follows_the_fixed_rule() {
+    for (supported, refuted, positive) in [
+        (4, 0, false),
+        (3, 1, false),
+        (2, 2, true),
+        (1, 3, true),
+        (0, 4, true),
+    ] {
+        assert_eq!(
+            four_vote_label(&label(supported, refuted)),
+            Ok(positive),
+            "{supported}-{refuted}"
+        );
+    }
+}
+
+// 074 T013 (FR-003, FR-005): fewer than four completed votes, or no
+// label-pass version (a 073-era row), leaves the row out.
+#[test]
+fn rows_without_four_votes_or_label_passes_are_left_out() {
+    assert_eq!(
+        four_vote_label(&label(2, 1)),
+        Err(LeftOut::FewerThanFourVotes)
+    );
+    let mut old = label(2, 2);
+    old.as_object_mut().unwrap().remove("label_pass_version");
+    assert_eq!(four_vote_label(&old), Err(LeftOut::NoLabelPasses));
+}
+
+// 074 T013 (FR-003): label_rows keeps the measured rows with their label
+// and counts every row left out by reason; another Jev model's rows are
+// not part of the measurement and are not counted.
+#[test]
+fn label_rows_keeps_measured_rows_and_counts_the_rest() {
+    let mut excluded = row("excluded", Some(label(2, 2)));
+    excluded.outcome = JevOutcome::Excluded;
+    let mut other_model = row("other", Some(label(2, 2)));
+    other_model.model_requested = "jev-1.15.0".into();
+    let mut old = row("old", Some(label(4, 0)));
+    old.label_json
+        .as_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("label_pass_version");
+    let rows = vec![
+        row("split", Some(label(2, 2))),
+        row("supported", Some(label(4, 0))),
+        row("short", Some(label(1, 1))),
+        old,
+        excluded,
+        other_model,
+    ];
+    let labeled = label_rows(&rows, JEV, ENSEMBLE);
+    let kept: Vec<(&str, bool)> = labeled
+        .rows
+        .iter()
+        .map(|l| (l.row.id.as_str(), l.positive))
+        .collect();
+    assert_eq!(kept, [("split", true), ("supported", false)]);
+    assert_eq!(
+        labeled.left_out,
+        LeftOutCounts {
+            never_sent: 1,
+            no_label_passes: 1,
+            fewer_than_four_votes: 1,
+        }
+    );
+}
+
+/// A measured row answering source `s1`: version 1 says `supports` with
+/// `v1`, version 2 with `v2` (`None` when version 2's call failed).
+fn answered_row(id: &str, run: &str, v1: f64, v2: Option<f64>, label: Value) -> JevRecord {
+    let mut r = row(id, Some(label));
+    r.invocation_id = Some(run.into());
+    let relation = |qid: &str, version: u32, p: Option<f64>| {
+        p.map_or_else(
+            || {
+                json!({ "id": qid, "version": version,
+                    "option_order": ["says_nothing", "contradicts", "supports"], "answer": null,
+                    "probabilities": null, "band": null })
+            },
+            |p| {
+                json!({ "id": qid, "version": version,
+                    "option_order": ["says_nothing", "contradicts", "supports"], "answer": "supports",
+                    "probabilities": { "says_nothing": 1.0 - p, "contradicts": 0.0, "supports": p },
+                    "band": null })
+            },
+        )
+    };
+    r.questions_json = json!([
+        relation("relation_1", 1, Some(v1)),
+        { "id": "same_subject_1", "version": 1, "option_order": [], "answer": 1.0,
+          "probabilities": null, "band": null },
+        relation("relation2_1", 2, v2),
+    ]);
+    r
+}
+
+/// The 065 injection row for source `s1` of `run`.
+fn injection_row(run: &str, p: f64) -> JevRecord {
+    let mut r = row(&format!("inj-{run}"), None);
+    r.site = JevSite::ResearchInjection;
+    r.invocation_id = Some(run.into());
+    r.label_source = None;
+    r.questions_json = json!([{ "id": "directs_ai", "version": 1, "option_order": [],
+        "answer": p, "probabilities": null, "band": null }]);
+    r
+}
+
+// 074 T014 (FR-004, FR-007, spec edge case): each question version's items
+// read that version's relation answers with the shared same_subject and
+// 065's injection answer, carry the run's research depth (unknown without
+// a record), and leave out, counted, a claim the version did not answer.
+#[test]
+fn version_items_read_each_versions_answers_with_the_runs_depth() {
+    let rows = vec![
+        answered_row("a", "run-1", 0.9, Some(0.4), label(2, 2)),
+        answered_row("b", "run-2", 0.8, None, label(4, 0)),
+        injection_row("run-1", 0.1),
+    ];
+    let labeled = label_rows(&rows, JEV, ENSEMBLE);
+    let depths = HashMap::from([("run-1".to_string(), Depth::Standard)]);
+    let answer = |supports: f64, injection: Option<f64>| SourceAnswer::Answered {
+        supports,
+        contradicts: 0.0,
+        same_subject: 1.0,
+        injection,
+    };
+    let (v1, v1_unanswered) = version_items(&labeled, &rows, JEV, 1, &depths);
+    assert_eq!(v1_unanswered, 0);
+    assert_eq!(v1.len(), 2);
+    assert_eq!(v1[0].item.answers, vec![answer(0.9, Some(0.1))]);
+    assert!(v1[0].item.positive);
+    assert_eq!(v1[0].depth, Some(Depth::Standard));
+    assert_eq!(v1[1].item.answers, vec![answer(0.8, None)]);
+    assert!(!v1[1].item.positive);
+    assert_eq!(v1[1].depth, None);
+    let (v2, v2_unanswered) = version_items(&labeled, &rows, JEV, 2, &depths);
+    assert_eq!(v2_unanswered, 1);
+    assert_eq!(v2.len(), 1);
+    assert_eq!(v2[0].item.answers, vec![answer(0.4, Some(0.1))]);
+    assert_eq!(v2[0].item.run, "run-1");
+}
+
+fn at(minutes: i64) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap() + chrono::Duration::minutes(minutes)
+}
+
+/// `count` items of `run` at `minutes`, the first `positives` of them positive.
+fn run_items(run: &str, minutes: i64, count: u32, positives: u32) -> Vec<VersionItem> {
+    (0..count)
+        .map(|i| VersionItem {
+            item: ClaimItem {
+                run: run.into(),
+                created_at: at(minutes),
+                positive: i < positives,
+                answers: vec![],
+            },
+            depth: None,
+        })
+        .collect()
+}
+
+// 074 T015 (FR-005): runs in time order are tune runs until both versions
+// have at least 59 positives; the mark is that run's newest row time.
+#[test]
+fn the_tune_set_is_fixed_where_both_versions_reach_59() {
+    let v1 = [
+        run_items("r1", 0, 40, 30),
+        run_items("r2", 10, 40, 30),
+        run_items("r3", 20, 20, 10),
+    ]
+    .concat();
+    let v2 = [
+        run_items("r1", 0, 40, 25),
+        run_items("r2", 10, 40, 30),
+        run_items("r3", 20, 20, 10),
+    ]
+    .concat();
+    assert_eq!(
+        fix_tune_set(&v1, &v2),
+        TuneSet::Fixed {
+            tune_until: at(20),
+            positives: [70, 65],
+        }
+    );
+}
+
+// 074 T015 (SC-004, analyze C1): short of 59, each version reports its
+// positives, the positives still needed and an estimate of the runs left at
+// the observed positives per run; with no run counted, no estimate.
+#[test]
+fn short_of_59_each_version_reports_its_progress() {
+    let v1 = run_items("r1", 0, 40, 30);
+    let v2 = run_items("r1", 0, 40, 25);
+    assert_eq!(
+        fix_tune_set(&v1, &v2),
+        TuneSet::Short {
+            progress: [
+                Progress {
+                    positives: 30,
+                    needed: 29,
+                    runs_counted: 1,
+                    runs_left: Some(1)
+                },
+                Progress {
+                    positives: 25,
+                    needed: 34,
+                    runs_counted: 1,
+                    runs_left: Some(2)
+                },
+            ],
+        }
+    );
+    let none = Progress {
+        positives: 0,
+        needed: 59,
+        runs_counted: 0,
+        runs_left: None,
+    };
+    assert_eq!(
+        fix_tune_set(&[], &[]),
+        TuneSet::Short {
+            progress: [none, none]
+        }
+    );
+}
+
+// 074 T015 (FR-005, US3 scenario 1): whole runs go to one side; a run with
+// rows on both sides of the mark is a confirmation run.
+#[test]
+fn whole_runs_split_at_the_mark() {
+    let mut straddling = run_items("r2", 5, 1, 0);
+    straddling.extend(run_items("r2", 15, 1, 0));
+    let items = [
+        run_items("r1", 0, 2, 1),
+        straddling,
+        run_items("r3", 30, 1, 1),
+    ]
+    .concat();
+    let (tune, confirm) = split_at_mark(&items, at(10));
+    let runs = |side: &[VersionItem]| side.iter().map(|v| v.item.run.clone()).collect::<Vec<_>>();
+    assert_eq!(runs(&tune), ["r1", "r1"]);
+    assert_eq!(runs(&confirm), ["r2", "r2", "r3"]);
+}
