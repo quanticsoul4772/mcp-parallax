@@ -304,7 +304,9 @@ fn merge_v2(row: &mut JevRecord, v2_row: &JevRecord, v2_request: &JevRequest) {
     if let (Some(v1), Some(v2)) = (row.questions_json.as_array_mut(), entries.as_array()) {
         v1.extend(v2.iter().cloned());
     }
-    if answered {
+    // 074 review finding 4: a billed version 2 call counts whether or not
+    // its answer was valid.
+    if v2_row.input_tokens.is_some() {
         row.input_tokens = row
             .input_tokens
             .zip(v2_row.input_tokens)

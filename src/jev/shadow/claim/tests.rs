@@ -14,12 +14,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Answers each call after 10 ms; with `v2_hangs` version 2 never answers,
-/// with `v1_fails` version 1 fails. Logs each call's start and end.
+/// with `v1_fails` version 1 fails, with `v2_invalid` version 2 answers as
+/// another model. Logs each call's start and end.
 #[derive(Default)]
 struct Staged {
     events: Mutex<Vec<String>>,
     v1_fails: bool,
     v2_hangs: bool,
+    v2_invalid: bool,
 }
 
 impl Staged {
@@ -46,7 +48,12 @@ impl Classifier for Staged {
             return Err(AppError::ClassifierProvider("jev down".into()));
         }
         Ok(JevResponse {
-            model_answered: "jev-1.14.0".into(),
+            model_answered: if v2 && self.v2_invalid {
+                "jev-other"
+            } else {
+                "jev-1.14.0"
+            }
+            .into(),
             answers: request
                 .questions
                 .iter()
@@ -176,4 +183,25 @@ async fn a_failed_version_1_sends_no_version_2() {
             ("relation2_1".to_string(), false),
         ]
     );
+}
+
+// 074 review finding 4: a version 2 call billed but failing validation still
+// adds its tokens to the row, which covers both requests.
+#[tokio::test]
+async fn a_billed_invalid_version_2_adds_its_tokens() {
+    let staged = Staged {
+        v2_invalid: true,
+        ..Staged::default()
+    };
+    let (row, _) = ask(staged, 5_000).await.unwrap();
+    assert_eq!(row.outcome, JevOutcome::Call(Outcome::Success));
+    assert_eq!(
+        entries(&row),
+        [
+            ("relation_1".to_string(), true),
+            ("same_subject_1".to_string(), true),
+            ("relation2_1".to_string(), false),
+        ]
+    );
+    assert_eq!(row.input_tokens, Some(600));
 }
