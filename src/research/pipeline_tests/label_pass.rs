@@ -622,3 +622,109 @@ async fn claims_without_an_answered_jev_row_get_no_label_passes() {
     let solo = label_of(&ran.rows, "a solo claim");
     assert!(solo.get("label_pass_version").is_none());
 }
+
+/// Every Jev request's `(state, [(question id, version)])`, in arrival order.
+type RequestLog = Arc<std::sync::Mutex<Vec<(String, Vec<(String, u32)>)>>>;
+
+/// A claim Jev answering every question and logging each request.
+fn logging_claim_jev(log: &RequestLog) -> ClaimJev {
+    let log = Arc::clone(log);
+    let mut jev = claim_jev();
+    let mut mock = MockClassifier::new();
+    mock.expect_model_id()
+        .return_const("jev-1.14.0".to_string());
+    let answering = Arc::clone(&jev.classifier);
+    mock.expect_classify().returning(move |request| {
+        let state = request
+            .state
+            .as_json()
+            .map(Value::to_string)
+            .unwrap_or_default();
+        let asked = request
+            .questions
+            .iter()
+            .map(|q| (q.id.clone(), q.version))
+            .collect();
+        log.lock().unwrap().push((state, asked));
+        futures::executor::block_on(answering.classify(request))
+    });
+    jev.classifier = Arc::new(mock);
+    jev
+}
+
+/// One quick run's Jev request log, measuring or not.
+async fn quick_requests(measuring: bool) -> (Vec<(String, Vec<(String, u32)>)>, Vec<JevRecord>) {
+    let refuted: Refuted = Arc::default();
+    let client = label_client(1, Case::default(), &refuted);
+    let search = search_returning(&["https://example.com/a", "https://example.com/b"]);
+    let mut clock = MockTimeProvider::new();
+    clock.expect_now().return_const(
+        DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc),
+    );
+    let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
+    let log: RequestLog = Arc::default();
+    deps.jev = Some(logging_claim_jev(&log));
+    let rows = JevShadow::with_run_id("run-label-1");
+    if measuring {
+        rows.set_claims_measuring();
+    }
+    let query = params("does it hold?", Some(Depth::Quick));
+    let (search_cost, pages, non_model) = (
+        SearchCost::default(),
+        PageCounts::default(),
+        NonModelUsage::default(),
+    );
+    run_at(
+        &deps,
+        &query,
+        deps.concurrency,
+        &search_cost,
+        &pages,
+        &non_model,
+        &rows,
+    )
+    .await
+    .unwrap();
+    let requests = log.lock().unwrap().clone();
+    (requests, rows.take())
+}
+
+// 074 review finding 10: while measuring, version 2 goes in its own Jev
+// request; version 1's request is exactly the one a non-measuring run sends,
+// and the row's input tokens cover both requests.
+#[tokio::test]
+async fn version_2_is_asked_in_its_own_request() {
+    let (measured, measured_rows) = quick_requests(true).await;
+    let (plain, plain_rows) = quick_requests(false).await;
+    for claim in CLAIMS {
+        let claim_json = format!("\"claim\":\"{claim}\"");
+        let of = |log: &[(String, Vec<(String, u32)>)]| -> Vec<(String, Vec<(String, u32)>)> {
+            log.iter()
+                .filter(|(s, _)| s.contains(&claim_json))
+                .cloned()
+                .collect()
+        };
+        let (m, p) = (of(&measured), of(&plain));
+        assert_eq!(p.len(), 1, "{claim}: one request outside the window");
+        assert_eq!(m.len(), 2, "{claim}: two requests while measuring");
+        let v1 = m
+            .iter()
+            .find(|(_, qs)| qs.iter().all(|(_, v)| *v == 1))
+            .unwrap();
+        let v2 = m
+            .iter()
+            .find(|(_, qs)| qs.iter().all(|(_, v)| *v == 2))
+            .unwrap();
+        assert_eq!(v1, &p[0], "{claim}: version 1's request is 073's");
+        assert!(
+            v2.1.iter().all(|(id, _)| id.starts_with("relation2_")),
+            "{claim}"
+        );
+        assert_eq!(v2.0, p[0].0, "{claim}: same redacted state");
+        let tokens = |rows: &[JevRecord]| rows_of(rows, claim)[0].input_tokens;
+        assert_eq!(tokens(&plain_rows), Some(300), "{claim}");
+        assert_eq!(tokens(&measured_rows), Some(600), "{claim}");
+    }
+}

@@ -4,7 +4,9 @@ use super::{questions_json, record_result};
 use crate::client::typesafe::JEV_CLAIM_DEADLINE_MS;
 use crate::error::Outcome;
 use crate::jev::exclusion::claim_exclusion;
-use crate::jev::questions::{research_claim_questions, research_claim_v2_questions};
+use crate::jev::questions::{
+    research_claim_questions, research_claim_v2_questions, RESEARCH_CLAIM_V2_VERSION,
+};
 use crate::jev::redact::{RedactError, Redactor};
 use crate::storage::jev::{JevOutcome, JevRecord};
 use crate::traits::classifier::{Classifier, JevMode, JevRequest, JevSite};
@@ -158,11 +160,54 @@ pub async fn ask_claim(
         return row;
     }
     request.timeout = timeout;
+    // 074 review finding 10: version 2's questions go in their own request
+    // over the same state, so version 1's request is exactly 073's.
+    let (v2, v1): (Vec<_>, Vec<_>) = std::mem::take(&mut request.questions)
+        .into_iter()
+        .partition(|q| q.version == RESEARCH_CLAIM_V2_VERSION);
+    request.questions = v1;
     let started = Instant::now();
-    let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
+    if v2.is_empty() {
+        let result = tokio::time::timeout(timeout, jev.classifier.classify(&request)).await;
+        row.latency_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        record_result(&mut row, result, &request, &jev.model);
+        return row;
+    }
+    let v2_request = JevRequest {
+        questions: v2,
+        ..request.clone()
+    };
+    let (result, v2_result) = tokio::join!(
+        tokio::time::timeout(timeout, jev.classifier.classify(&request)),
+        tokio::time::timeout(timeout, jev.classifier.classify(&v2_request)),
+    );
     row.latency_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    let mut v2_row = row.clone();
     record_result(&mut row, result, &request, &jev.model);
+    record_result(&mut v2_row, v2_result, &v2_request, &jev.model);
+    merge_v2(&mut row, &v2_row, &v2_request);
     row
+}
+
+/// Add version 2's answers, tokens and cost to version 1's row; when the
+/// version 2 call failed, its questions stay on the row unanswered.
+fn merge_v2(row: &mut JevRecord, v2_row: &JevRecord, v2_request: &JevRequest) {
+    let answered = v2_row.outcome == JevOutcome::Call(Outcome::Success);
+    let entries = if answered {
+        v2_row.questions_json.clone()
+    } else {
+        questions_json(&v2_request.questions, &[])
+    };
+    if let (Some(v1), Some(v2)) = (row.questions_json.as_array_mut(), entries.as_array()) {
+        v1.extend(v2.iter().cloned());
+    }
+    if answered {
+        row.input_tokens = row
+            .input_tokens
+            .zip(v2_row.input_tokens)
+            .map(|(a, b)| a + b);
+        row.cost_usd = row.cost_usd.zip(v2_row.cost_usd).map(|(a, b)| a + b);
+    }
 }
 
 /// [`prepare_claim`] then [`ask_claim`].
