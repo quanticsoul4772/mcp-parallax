@@ -13,6 +13,9 @@
     "pages_fetched": { "type": ["integer", "null"], "minimum": 0, "description": "061: research only - pages whose text came back; null for other tools." },
     "pages_kept": { "type": ["integer", "null"], "minimum": 0, "description": "061: research only - pages that reached extraction after the rerank; null for other tools." },
     "jev_cost_usd": { "type": ["number", "null"], "minimum": 0, "description": "064: cost of the Jev requests this invocation made; null when none. Kept apart from cost_usd. Calls abandoned or cut off at their deadline may still be billed but carry no cost here; their rows say cost unknown." },
+    "label_input_tokens": { "type": ["integer", "null"], "minimum": 0, "description": "074: input tokens of the run's label-only verify passes; null outside the measuring window and for other tools. Kept apart from input_tokens." },
+    "label_output_tokens": { "type": ["integer", "null"], "minimum": 0, "description": "074: output tokens of the run's label-only verify passes; null outside the measuring window and for other tools. Kept apart from output_tokens." },
+    "label_cost_usd": { "type": ["number", "null"], "minimum": 0, "description": "074: cost of the run's label-only verify passes: the CLI's figure where a call reported one, the research-verify model's price row otherwise; null outside the measuring window, for other tools, and when a cost is unknown. Kept apart from cost_usd." },
     "latency_ms": { "type": "integer", "minimum": 0 },
     "outcome": {
       "type": "string",

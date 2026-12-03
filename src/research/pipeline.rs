@@ -1253,7 +1253,13 @@ async fn label_passes(
     sinks
         .labels
         .start(
-            Arc::clone(&deps.label_verify_client),
+            crate::research::label_pass::metered(
+                Arc::clone(&deps.label_verify_client),
+                sinks.jev_rows.label_meter(),
+                deps.routing
+                    .model_for(crate::routing::CallSite::ResearchVerify)
+                    .to_string(),
+            ),
             mode,
             u8::try_from(live.verdict.passes).unwrap_or(u8::MAX),
             verify_params.clone(),

@@ -36,6 +36,8 @@ pub(super) struct Ran {
     pub(super) client: Arc<ScriptedClient>,
     pub(super) refuted: Refuted,
     pub(super) rows: Vec<JevRecord>,
+    /// The run's label-pass usage (T020).
+    pub(super) label_usage: Option<crate::telemetry::LabelUsage>,
 }
 
 /// A claim's first `live` verify calls (the live passes) answer supported and
@@ -167,6 +169,7 @@ pub(super) async fn run_with(depth: Depth, case: Case) -> Ran {
         value,
         client,
         refuted,
+        label_usage: rows.label_usage(),
         rows: rows.take(),
     }
 }

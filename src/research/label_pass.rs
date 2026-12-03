@@ -174,6 +174,40 @@ async fn collect(tasks: &mut JoinSet<LabelOutcome>, votes: &mut Votes) {
     }
 }
 
+/// A label client that records each completed call into the run's label
+/// meter, priced by `model` when the call reports no figure (074 T020).
+#[must_use]
+pub fn metered(
+    inner: Arc<dyn ModelClient>,
+    meter: Arc<crate::telemetry::LabelMeter>,
+    model: String,
+) -> Arc<dyn ModelClient> {
+    Arc::new(MeteredClient {
+        inner,
+        meter,
+        model,
+    })
+}
+
+struct MeteredClient {
+    inner: Arc<dyn ModelClient>,
+    meter: Arc<crate::telemetry::LabelMeter>,
+    model: String,
+}
+
+#[async_trait::async_trait]
+impl ModelClient for MeteredClient {
+    async fn complete(
+        &self,
+        prompt: &str,
+        schema: &serde_json::Value,
+    ) -> Result<Completion, AppError> {
+        let completion = self.inner.complete(prompt, schema).await?;
+        self.meter.record(&self.model, &completion);
+        Ok(completion)
+    }
+}
+
 /// A label pass's model client: each call holds one of the run's label-call
 /// permits (074 review finding 2).
 struct GatedClient {

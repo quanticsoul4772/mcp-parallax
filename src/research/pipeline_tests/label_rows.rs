@@ -320,3 +320,34 @@ async fn a_failed_run_returns_without_waiting_on_label_passes() {
         assert_eq!(label["label_votes_completed"], 1, "{claim}");
     }
 }
+
+// 074 T020 (plan D1): a measuring run meters its label passes apart from the
+// research totals: six label calls at quick depth (two claims, three passes
+// each), 10 input and 5 output tokens each, priced by the research-verify
+// model; outside the window there is no label usage.
+#[tokio::test]
+async fn label_passes_are_metered_apart_from_the_research_totals() {
+    let measured = run_depth(Depth::Quick, true).await;
+    let model = deps_with(
+        label_client(1, Case::default(), &Refuted::default()),
+        search_returning(&[]),
+        Arc::new(SystemClock),
+    )
+    .routing
+    .model_for(crate::routing::CallSite::ResearchVerify)
+    .to_string();
+    assert_eq!(
+        measured.label_usage,
+        Some(crate::telemetry::LabelUsage {
+            input_tokens: 60,
+            output_tokens: 30,
+            cost_usd: Some(crate::telemetry::cost_usd(&model, 60, 30)),
+        })
+    );
+    let plain = run_depth(Depth::Quick, false).await;
+    assert_eq!(plain.label_usage, None);
+    assert_eq!(
+        measured.value["stats"]["tokens"],
+        plain.value["stats"]["tokens"]
+    );
+}

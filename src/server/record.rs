@@ -173,7 +173,8 @@ impl RecordGuard {
             self.cli_cost.total()
         })
         .with_id(self.id.clone())
-        .with_jev_cost(jev_cost);
+        .with_jev_cost(jev_cost)
+        .with_label_usage(self.jev.as_ref().and_then(|shadow| shadow.label_usage()));
         // One measurement, two sinks (007 FR-009): tracing + telemetry, both
         // derived from this record value via the single publish() door.
         let jev_summary = self.jev.as_ref().map(|shadow| {
@@ -220,7 +221,8 @@ impl Drop for RecordGuard {
         .with_search_cost(self.search_cost.as_ref().and_then(|c| c.total()))
         .with_pages(self.pages.as_ref().and_then(|p| p.get()))
         .with_id(self.id.clone())
-        .with_jev_cost(jev_cost);
+        .with_jev_cost(jev_cost)
+        .with_label_usage(self.jev.as_ref().and_then(|shadow| shadow.label_usage()));
         let jev_summary = self.jev.as_ref().map(|shadow| {
             crate::observability::JevSpanSummary::from_rows(
                 &jev_rows,
@@ -537,5 +539,24 @@ mod tests {
             .find(|kv| kv.key.as_str() == "parallax.jev.critical_path_ms")
             .map(|kv| kv.value.to_string());
         assert_eq!(critical.as_deref(), Some("7"));
+    }
+
+    // 074 T020: the record carries the run's label-pass usage from its Jev
+    // accumulator, kept apart from its model tokens.
+    #[tokio::test]
+    async fn the_record_carries_the_runs_label_usage() {
+        let shadow = Arc::new(crate::telemetry::JevShadow::default());
+        shadow.add_label_usage(crate::telemetry::LabelUsage {
+            input_tokens: 60,
+            output_tokens: 30,
+            cost_usd: Some(0.002),
+        });
+        let (guard, (records, _)) = jev_guard(Some(shadow));
+        guard.finish(&ModelUsage::default(), Outcome::Success).await;
+        let record = records.lock().unwrap()[0].clone();
+        assert_eq!(record.label_input_tokens, Some(60));
+        assert_eq!(record.label_output_tokens, Some(30));
+        assert_eq!(record.label_cost_usd, Some(0.002));
+        assert_eq!((record.input_tokens, record.output_tokens), (0, 0));
     }
 }
