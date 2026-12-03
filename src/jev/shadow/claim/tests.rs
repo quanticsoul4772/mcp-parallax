@@ -181,6 +181,10 @@ async fn a_late_version_2_keeps_version_1s_answers() {
     assert_eq!(row.input_tokens, Some(300));
     // 074 re-review finding 2: version 2 was cut off, so its cost is unknown.
     assert_eq!(row.cost_usd, None);
+    assert_eq!(
+        row.error_class.as_deref(),
+        Some("version 2 cut off; cost unknown")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -257,4 +261,8 @@ async fn a_version_2_past_its_deadline_leaves_the_cost_unknown() {
     );
     assert_eq!(row.input_tokens, Some(300));
     assert_eq!(row.cost_usd, None);
+    assert_eq!(
+        row.error_class.as_deref(),
+        Some("version 2 cut off; cost unknown")
+    );
 }
