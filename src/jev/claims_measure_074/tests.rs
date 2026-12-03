@@ -218,7 +218,7 @@ fn version_items_read_each_versions_answers_with_the_runs_depth() {
         same_subject: 1.0,
         injection,
     };
-    let (v1, v1_unanswered) = version_items(&labeled, &rows, JEV, 1, &depths);
+    let (v1, v1_unanswered) = version_items(&labeled, &rows, JEV, 1, &depths).unwrap();
     assert_eq!(v1_unanswered, 0);
     assert_eq!(v1.len(), 2);
     assert_eq!(v1[0].item.answers, vec![answer(0.9, Some(0.1))]);
@@ -227,7 +227,7 @@ fn version_items_read_each_versions_answers_with_the_runs_depth() {
     assert_eq!(v1[1].item.answers, vec![answer(0.8, None)]);
     assert!(!v1[1].item.positive);
     assert_eq!(v1[1].depth, None);
-    let (v2, v2_unanswered) = version_items(&labeled, &rows, JEV, 2, &depths);
+    let (v2, v2_unanswered) = version_items(&labeled, &rows, JEV, 2, &depths).unwrap();
     assert_eq!(v2_unanswered, 1);
     assert_eq!(v2.len(), 1);
     assert_eq!(v2[0].item.answers, vec![answer(0.4, Some(0.1))]);
@@ -249,6 +249,7 @@ fn run_items(run: &str, minutes: i64, count: u32, positives: u32) -> Vec<Version
                 answers: vec![],
             },
             depth: None,
+            question_version: 1,
         })
         .collect()
 }
@@ -353,6 +354,7 @@ fn scored(run: &str, positive: bool, settles: bool, depth: Option<Depth>) -> Ver
             }],
         },
         depth,
+        question_version: 1,
     }
 }
 
@@ -413,8 +415,8 @@ async fn pool() -> sqlx::SqlitePool {
 #[tokio::test]
 async fn a_pinned_version_records_one_look_with_a_depth_breakdown() {
     let pool = pool().await;
-    let tune = scored_set("t", 60, 40, None);
-    let confirm = scored_set("c", 60, 140, Some(Depth::Standard));
+    let tune = as_version(scored_set("t", 60, 40, None), 2);
+    let confirm = as_version(scored_set("c", 60, 140, Some(Depth::Standard)), 2);
     let report = confirm_version(&pool, &tune, &confirm, 0.35, look_key(2), "look-1", at(60))
         .await
         .unwrap();
@@ -551,4 +553,62 @@ async fn closing_is_read_from_the_stored_look() {
     .unwrap();
     assert!(matches!(again.outcome, ConfirmOutcome::AlreadyLooked(_)));
     assert!(again.closing);
+}
+
+/// `items` marked as question version `version`.
+fn as_version(items: Vec<VersionItem>, version: u32) -> Vec<VersionItem> {
+    items
+        .into_iter()
+        .map(|v| VersionItem {
+            question_version: version,
+            ..v
+        })
+        .collect()
+}
+
+// 074 T016 review finding 4: only question versions 1 and 2 have items, each
+// item records its version, and confirm_version refuses, before writing, a
+// key whose label-pass version is not 1 or whose question version differs
+// from its items' (a 1/2 swap included).
+#[tokio::test]
+async fn versions_and_keys_must_match_before_anything_is_written() {
+    let rows = vec![answered_row("a", "run-1", 0.9, Some(0.4), label(2, 2))];
+    let labeled = label_rows(&rows, JEV, ENSEMBLE);
+    let depths: HashMap<String, Depth> = HashMap::new();
+    assert!(version_items(&labeled, &rows, JEV, 3, &depths).is_err());
+    let (v2, _) = version_items(&labeled, &rows, JEV, 2, &depths).unwrap();
+    assert!(v2.iter().all(|v| v.question_version == 2));
+    let pool = pool().await;
+    let tune = scored_set("t", 60, 40, None);
+    let confirm = scored_set("c", 60, 140, None);
+    let swapped =
+        confirm_version(&pool, &tune, &confirm, 0.35, look_key(2), "look-1", at(60)).await;
+    assert!(matches!(
+        swapped,
+        Err(crate::error::AppError::InvalidInput(_))
+    ));
+    let mut old_labels = look_key(1);
+    old_labels.label_pass_version = 0;
+    let wrong = confirm_version(
+        &pool,
+        &tune,
+        &confirm,
+        0.35,
+        old_labels.clone(),
+        "look-2",
+        at(61),
+    )
+    .await;
+    assert!(matches!(
+        wrong,
+        Err(crate::error::AppError::InvalidInput(_))
+    ));
+    assert_eq!(
+        jev_confirm_look::find(&pool, &look_key(2)).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        jev_confirm_look::find(&pool, &old_labels).await.unwrap(),
+        None
+    );
 }

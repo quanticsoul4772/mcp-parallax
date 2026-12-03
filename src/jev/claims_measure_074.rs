@@ -158,14 +158,16 @@ pub struct VersionItem {
     pub item: ClaimItem,
     /// The research run's depth; `None` when the run has no record.
     pub depth: Option<Depth>,
+    /// The claim question version the item reads (074 review finding 4).
+    pub question_version: u32,
 }
 
 /// The relation question id prefix of a claim question version.
-const fn relation_prefix(question_version: u32) -> &'static str {
-    if question_version == RESEARCH_CLAIM_V2_VERSION {
-        "relation2"
-    } else {
-        "relation"
+const fn relation_prefix(question_version: u32) -> Option<&'static str> {
+    match question_version {
+        1 => Some("relation"),
+        RESEARCH_CLAIM_V2_VERSION => Some("relation2"),
+        _ => None,
     }
 }
 
@@ -173,16 +175,23 @@ const fn relation_prefix(question_version: u32) -> &'static str {
 ///
 /// A claim the version left unanswered (its call failed) is left out and
 /// counted (spec edge case); the second value is that count.
-#[must_use]
+///
+/// # Errors
+///
+/// [`AppError::InvalidInput`] for a question version 074 does not measure.
 pub fn version_items<S: std::hash::BuildHasher>(
     labeled: &Labeled<'_>,
     rows: &[JevRecord],
     jev_model: &str,
     question_version: u32,
     depths: &HashMap<String, Depth, S>,
-) -> (Vec<VersionItem>, u32) {
+) -> Result<(Vec<VersionItem>, u32), AppError> {
+    let Some(relation) = relation_prefix(question_version) else {
+        return Err(AppError::InvalidInput(format!(
+            "074 measures claim question versions 1 and 2, not {question_version}"
+        )));
+    };
     let injection = injection_answers(rows);
-    let relation = relation_prefix(question_version);
     let asked_prefix = format!("{relation}_");
     let mut items = Vec::new();
     let mut unanswered = 0_u32;
@@ -206,6 +215,7 @@ pub fn version_items<S: std::hash::BuildHasher>(
         pad_unasked_sources(&mut answers, row, label);
         items.push(VersionItem {
             depth: depths.get(&run).copied(),
+            question_version,
             item: ClaimItem {
                 run,
                 created_at: row.created_at,
@@ -214,7 +224,7 @@ pub fn version_items<S: std::hash::BuildHasher>(
             },
         });
     }
-    (items, unanswered)
+    Ok((items, unanswered))
 }
 
 /// One version's collection progress before the tune set is fixed.
@@ -424,6 +434,24 @@ pub async fn confirm_version(
     id: &str,
     now: DateTime<Utc>,
 ) -> Result<VersionReport, AppError> {
+    // Review finding 4: a look cannot be undone, so a key that does not match
+    // what is measured is refused before anything is written.
+    if key.label_pass_version != CLAIMS_074_LABEL_PASS_VERSION {
+        return Err(AppError::InvalidInput(format!(
+            "a 074 look needs label-pass version {CLAIMS_074_LABEL_PASS_VERSION}, not {}",
+            key.label_pass_version
+        )));
+    }
+    let version = key.confirm.question_version;
+    if tune
+        .iter()
+        .chain(confirm)
+        .any(|v| v.question_version != version)
+    {
+        return Err(AppError::InvalidInput(format!(
+            "the items do not all read question version {version}, the look key's"
+        )));
+    }
     let tune_items: Vec<ClaimItem> = tune.iter().map(|v| v.item.clone()).collect();
     let tune_runs = run_count(tune);
     let result = tune_threshold(&tune_items, injection_threshold);
