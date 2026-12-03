@@ -144,6 +144,8 @@ pub struct Parallax {
     /// server-wide default (018 FR-007/FR-009).
     routing: RoutingTable,
     max_claim_chars: usize,
+    /// 074 FR-001a: false under `PARALLAX_JEV_074_MEASURE=off`.
+    measure_074: bool,
 }
 
 #[tool_router]
@@ -669,6 +671,7 @@ impl Parallax {
             session_id,
             routing: config.routing.clone(),
             max_claim_chars: config.input_max_chars,
+            measure_074: config.jev.measure_074,
         })
     }
 
@@ -1176,6 +1179,7 @@ impl Parallax {
         // looks are recorded; read once per run.
         if crate::jev::claims_window::claims_measuring(
             self.storage.as_ref(),
+            self.measure_074,
             deps.jev.as_ref().map(|jev| jev.model.as_str()),
             deps.claim_settle.is_some(),
             deps.routing.model_for(CallSite::ResearchVerify),

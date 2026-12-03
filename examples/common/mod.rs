@@ -87,6 +87,7 @@ pub fn config() -> Config {
         max_retries: 1,
         jev: mcp_parallax::config::JevSettings {
             model: mcp_parallax::config::DEFAULT_JEV_MODEL.into(),
+            measure_074: true,
             ..mcp_parallax::config::JevSettings::default()
         },
     }

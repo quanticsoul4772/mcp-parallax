@@ -69,6 +69,9 @@ const JEV_MODE_PREFIX: &str = "PARALLAX_JEV_MODE_";
 /// The switch that sends a turn's user text to Jev (068 plan D6, D9); on unless set to `false`.
 const SEND_USER_TEXT: &str = "PARALLAX_JEV_SEND_USER_TEXT";
 
+/// 074 FR-001a: an explicit `off` stops 074's measuring; unset measures.
+const MEASURE_074: &str = "PARALLAX_JEV_074_MEASURE";
+
 /// 066 FR-010: the reserved namespace holds only `PARALLAX_JEV_MODEL`, the
 /// `PARALLAX_JEV_MODE_<SITE>` switches and (068 plan D6) [`SEND_USER_TEXT`];
 /// any other name is a mistake.
@@ -77,11 +80,12 @@ fn reject_unknown_jev_names(vars: &[(String, String)]) -> Result<(), ConfigError
         name.starts_with("PARALLAX_JEV_")
             && name != "PARALLAX_JEV_MODEL"
             && name != SEND_USER_TEXT
+            && name != MEASURE_074
             && !name.starts_with(JEV_MODE_PREFIX)
     }) {
         Some((name, _)) => Err(ConfigError::Jev(format!(
             "unknown variable `{name}` in the reserved `PARALLAX_JEV_*` namespace; the known \
-             names are PARALLAX_JEV_MODEL, {SEND_USER_TEXT} and PARALLAX_JEV_MODE_<SITE>"
+             names are PARALLAX_JEV_MODEL, {SEND_USER_TEXT}, {MEASURE_074} and \n             PARALLAX_JEV_MODE_<SITE>"
         ))),
         None => Ok(()),
     }
@@ -123,6 +127,17 @@ fn parse_send_user_text(value: Option<&str>) -> Result<bool, ConfigError> {
     }
 }
 
+/// [`MEASURE_074`]: `off`, or unset to measure; anything else is an error.
+fn parse_measure_074(value: Option<&str>) -> Result<bool, ConfigError> {
+    match value {
+        None => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(ConfigError::Jev(format!(
+            "`{MEASURE_074}` may only be `off` (got `{other}`); leave it unset to measure"
+        ))),
+    }
+}
+
 /// Jev settings (064). Every site is off unless the operator sets its mode,
 /// and a mode needs `TYPESAFE_API_KEY`; with the key, every site is on by default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -150,6 +165,9 @@ pub struct JevSettings {
     /// `PARALLAX_JEV_SEND_USER_TEXT` (`true` | `false`), true unless set:
     /// the only path by which a turn's user text reaches Jev (068 plan D9).
     pub send_user_text: bool,
+    /// `PARALLAX_JEV_074_MEASURE`: `resolve` gives true unless it is `off`;
+    /// false stops 074's label passes and version 2 question (FR-001a).
+    pub measure_074: bool,
 }
 
 impl JevSettings {
@@ -212,6 +230,7 @@ impl JevSettings {
 
         reject_unknown_jev_names(&vars)?;
         let send_user_text = parse_send_user_text(lookup(SEND_USER_TEXT).as_deref())?;
+        let measure_074 = parse_measure_074(lookup(MEASURE_074).as_deref())?;
 
         let (shadow, injection, tool_risk) = default_modes(api_key.is_some(), &model);
         let mut settings = Self {
@@ -223,6 +242,7 @@ impl JevSettings {
             tool_risk,
             turn_signals: shadow,
             send_user_text,
+            measure_074,
         };
         for (name, value) in vars
             .iter()
@@ -1154,6 +1174,7 @@ pub(crate) fn test_config() -> Config {
         openai_structured_output: StructuredOutput::Auto,
         jev: JevSettings {
             model: DEFAULT_JEV_MODEL.into(),
+            measure_074: true,
             ..JevSettings::default()
         },
     }
@@ -1728,6 +1749,22 @@ mod tests {
                     err.contains("PARALLAX_JEV_SEND_USER_TEXT"),
                     "{value}: {err}"
                 );
+            }
+        }
+
+        // 074 T004a (FR-001a): unset measures; an explicit `off` stops 074's
+        // measuring; anything else is an error naming the variable.
+        #[test]
+        fn measure_074_is_on_unless_off_and_refuses_anything_else() {
+            assert!(JevSettings::resolve(vars(&[KEY])).unwrap().measure_074);
+            let s =
+                JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_074_MEASURE", "off")])).unwrap();
+            assert!(!s.measure_074);
+            for value in ["on", "false", "OFF", ""] {
+                let err = JevSettings::resolve(vars(&[KEY, ("PARALLAX_JEV_074_MEASURE", value)]))
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("PARALLAX_JEV_074_MEASURE"), "{value}: {err}");
             }
         }
 

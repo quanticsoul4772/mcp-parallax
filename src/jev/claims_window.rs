@@ -13,8 +13,10 @@ use crate::traits::storage::Storage;
 /// site is off or keyless; `claims_on` when it is on), and the 074 looks for
 /// both question versions are not both recorded for the configured models. A
 /// failed lookup counts as measuring, since the extra work only adds rows.
+/// `enabled` is false under `PARALLAX_JEV_074_MEASURE=off`.
 pub async fn claims_measuring(
     storage: &dyn Storage,
+    enabled: bool,
     jev_model: Option<&str>,
     claims_on: bool,
     big_model: &str,
@@ -23,7 +25,7 @@ pub async fn claims_measuring(
     let Some(jev_model) = jev_model else {
         return false;
     };
-    if claims_on {
+    if !enabled || claims_on {
         return false;
     }
     for question_version in CLAIMS_074_QUESTION_VERSIONS {
@@ -99,7 +101,7 @@ mod tests {
     }
 
     async fn measuring(storage: &MockStorage, jev_model: Option<&str>, claims_on: bool) -> bool {
-        claims_measuring(storage, jev_model, claims_on, "claude-sonnet-5-5", 1).await
+        claims_measuring(storage, true, jev_model, claims_on, "claude-sonnet-5-5", 1).await
     }
 
     // 074 T004 (FR-001a): in shadow with the key, a run measures until both
@@ -121,6 +123,23 @@ mod tests {
         assert!(!measuring(&storage, None, false).await);
         assert!(!measuring(&storage, None, true).await);
         assert!(!measuring(&storage, Some("jev-1.14.0"), true).await);
+    }
+
+    // 074 T004a (FR-001a): with `PARALLAX_JEV_074_MEASURE=off`, a shadow run
+    // with no looks recorded does not measure, and storage is not read.
+    #[tokio::test]
+    async fn the_off_switch_stops_measuring_and_reads_nothing() {
+        let mut storage = MockStorage::new();
+        storage.expect_confirm_look_for().times(0);
+        let off = claims_measuring(
+            &storage,
+            false,
+            Some("jev-1.14.0"),
+            false,
+            "claude-sonnet-5-5",
+            1,
+        );
+        assert!(!off.await);
     }
 
     // 074 T004 (D4): a failed lookup counts as measuring.

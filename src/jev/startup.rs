@@ -290,6 +290,7 @@ mod tests {
             tool_risk: JevMode::Off,
             turn_signals: JevMode::Off,
             send_user_text: false,
+            measure_074: true,
         }
     }
 
