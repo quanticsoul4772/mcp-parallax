@@ -3,14 +3,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::{
-    fix_tune_set, four_vote_label, label_rows, split_at_mark, version_items, LeftOut,
-    LeftOutCounts, Progress, TuneSet, VersionItem,
+    confirm_version, fix_tune_set, four_vote_label, label_rows, split_at_mark, version_items,
+    LeftOut, LeftOutCounts, Progress, TuneSet, VersionItem,
 };
 use crate::error::Outcome;
 use crate::jev::claims_measure::ClaimItem;
+use crate::jev::claims_measure::{ConfirmOutcome, TuneResult};
 use crate::jev::policy::settle::SourceAnswer;
 use crate::research::Depth;
 use crate::storage::jev::{JevOutcome, JevRecord};
+use crate::storage::jev_confirm_look::{self, ConfirmKey, JevConfirmLook, LookKey};
 use crate::traits::classifier::{JevMode, JevSite};
 use chrono::DateTime;
 use chrono::{TimeZone, Utc};
@@ -310,4 +312,163 @@ fn whole_runs_split_at_the_mark() {
     let runs = |side: &[VersionItem]| side.iter().map(|v| v.item.run.clone()).collect::<Vec<_>>();
     assert_eq!(runs(&tune), ["r1", "r1"]);
     assert_eq!(runs(&confirm), ["r2", "r2", "r3"]);
+}
+
+/// One item of `run`: positive or not, with an answer that settles at every
+/// grid value when `settles`, and at none otherwise.
+fn scored(run: &str, positive: bool, settles: bool, depth: Option<Depth>) -> VersionItem {
+    VersionItem {
+        item: ClaimItem {
+            run: run.into(),
+            created_at: at(0),
+            positive,
+            answers: vec![SourceAnswer::Answered {
+                supports: if settles { 1.0 } else { 0.0 },
+                contradicts: 0.0,
+                same_subject: 1.0,
+                injection: Some(0.0),
+            }],
+        },
+        depth,
+    }
+}
+
+/// `positives` unsettled positives and `negatives` settled negatives, spread
+/// over runs of ten items.
+fn scored_set(
+    prefix: &str,
+    positives: usize,
+    negatives: usize,
+    depth: Option<Depth>,
+) -> Vec<VersionItem> {
+    (0..positives + negatives)
+        .map(|i| {
+            scored(
+                &format!("{prefix}-{}", i / 10),
+                i < positives,
+                i >= positives,
+                depth,
+            )
+        })
+        .collect()
+}
+
+fn look_key(question_version: u32) -> LookKey {
+    LookKey {
+        confirm: ConfirmKey {
+            site: JevSite::ResearchClaims,
+            jev_model: JEV.into(),
+            big_model: ENSEMBLE.into(),
+            question_version,
+            verify_prompt_version: 1,
+        },
+        label_pass_version: 1,
+    }
+}
+
+/// The recorded look, when the confirm step wrote one.
+fn looked(outcome: &ConfirmOutcome) -> Option<&JevConfirmLook> {
+    match outcome {
+        ConfirmOutcome::Looked(look) => Some(look),
+        _ => None,
+    }
+}
+
+async fn pool() -> sqlx::SqlitePool {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    jev_confirm_look::migrate(&pool).await.unwrap();
+    pool
+}
+
+// 074 T016 (FR-006, FR-007): a version whose tune rule pins a threshold gets
+// one confirmation look at label-pass version 1, with a per-depth breakdown;
+// a second look at the same key is refused.
+#[tokio::test]
+async fn a_pinned_version_records_one_look_with_a_depth_breakdown() {
+    let pool = pool().await;
+    let tune = scored_set("t", 60, 40, None);
+    let confirm = scored_set("c", 60, 140, Some(Depth::Standard));
+    let report = confirm_version(&pool, &tune, &confirm, 0.35, look_key(2), "look-1", at(60))
+        .await
+        .unwrap();
+    assert!(
+        matches!(report.tune, TuneResult::Pinned { .. }),
+        "{:?}",
+        report.tune
+    );
+    let look = looked(&report.outcome).unwrap();
+    assert_eq!(look.key, look_key(2));
+    assert!(!report.closing);
+    assert_eq!(report.by_depth.len(), 1);
+    assert_eq!(report.by_depth[0].depth, Some(Depth::Standard));
+    assert_eq!(report.by_depth[0].positives, 60);
+    assert_eq!(report.by_depth[0].misses, 0);
+    let again = confirm_version(&pool, &tune, &confirm, 0.35, look_key(2), "look-2", at(61))
+        .await
+        .unwrap();
+    assert!(matches!(again.outcome, ConfirmOutcome::AlreadyLooked(_)));
+}
+
+// 074 T016 (FR-006, analyze C1): below the count gate nothing is written and
+// the report says how many positives and runs are still needed.
+#[tokio::test]
+async fn below_the_gate_nothing_is_written_and_runs_needed_are_reported() {
+    let pool = pool().await;
+    let tune = scored_set("t", 60, 40, None);
+    let confirm = scored_set("c", 58, 2, None);
+    let report = confirm_version(&pool, &tune, &confirm, 0.35, look_key(1), "look-1", at(60))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.outcome,
+        ConfirmOutcome::Refused {
+            positives: 58,
+            needed: 1
+        }
+    );
+    assert_eq!(report.runs_left, Some(1));
+    assert!(report.by_depth.is_empty());
+    assert_eq!(
+        jev_confirm_look::find(&pool, &look_key(1)).await.unwrap(),
+        None
+    );
+}
+
+// 074 T016 (owner decision 2026-12-02): a version whose tune rule pins
+// nothing gets a closing look, passed false with the tune numbers, without
+// reading confirmation data, so the measuring window can close.
+#[tokio::test]
+async fn an_unpinned_version_records_a_closing_look() {
+    let pool = pool().await;
+    let tune: Vec<VersionItem> = (0..60)
+        .map(|i| scored(&format!("t-{}", i / 10), true, true, None))
+        .collect();
+    let report = confirm_version(&pool, &tune, &[], 0.35, look_key(1), "look-1", at(60))
+        .await
+        .unwrap();
+    assert!(matches!(report.tune, TuneResult::Unpinned { .. }));
+    assert!(report.closing);
+    let look = looked(&report.outcome).unwrap();
+    assert!(!look.passed && !look.beats_baselines);
+    assert_eq!(
+        (
+            look.confirm_runs,
+            look.confirm_positives,
+            look.misses,
+            look.settled
+        ),
+        (0, 60, 60, 0)
+    );
+    assert!((look.wrong_settle_upper - 1.0).abs() < f64::EPSILON);
+    assert!(look.recall_boot_lower.abs() < f64::EPSILON);
+    assert!(look.skip_share_lower.abs() < f64::EPSILON);
+    assert_eq!(look.tune_runs, 6);
+    assert!(jev_confirm_look::find(&pool, &look_key(1))
+        .await
+        .unwrap()
+        .is_some());
 }

@@ -241,7 +241,7 @@ fn the_tune_rule_pins_the_lowest_passing_grid_value() {
             assert!((threshold - 0.85).abs() < 1e-9, "{threshold}");
             assert_eq!(misses, 0);
         }
-        TuneResult::Unpinned { reason } => panic!("unpinned: {reason}"),
+        TuneResult::Unpinned { reason, .. } => panic!("unpinned: {reason}"),
     }
 }
 
@@ -249,7 +249,7 @@ fn the_tune_rule_pins_the_lowest_passing_grid_value() {
 #[test]
 fn too_few_positives_leave_the_tune_rule_unpinned_with_a_reason() {
     match tune_threshold(&tune_set(30), 0.35) {
-        TuneResult::Unpinned { reason } => assert!(!reason.is_empty()),
+        TuneResult::Unpinned { reason, .. } => assert!(!reason.is_empty()),
         TuneResult::Pinned { threshold, .. } => panic!("pinned {threshold}"),
     }
 }
@@ -295,7 +295,10 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
         55,
         0.85,
         0.35,
-        key(),
+        LookKey {
+            confirm: key(),
+            label_pass_version: 0,
+        },
         "look-0",
         at(40),
     )
@@ -322,7 +325,10 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
         55,
         0.85,
         0.35,
-        key(),
+        LookKey {
+            confirm: key(),
+            label_pass_version: 0,
+        },
         "look-1",
         at(41),
     )
@@ -347,7 +353,10 @@ async fn the_confirm_step_gates_on_59_positives_and_looks_once() {
         55,
         0.85,
         0.35,
-        key(),
+        LookKey {
+            confirm: key(),
+            label_pass_version: 0,
+        },
         "look-2",
         at(42),
     )

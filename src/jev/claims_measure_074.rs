@@ -4,15 +4,17 @@
 //! they become positive or negative by the fixed rule, and every row the
 //! measurement leaves out is counted by reason.
 
+use crate::error::AppError;
 use crate::jev::claims_measure::{
-    injection_answers, never_sent, pad_unasked_sources, row_answers, ClaimItem,
-    MIN_CONFIRM_POSITIVES,
+    confirm_look, injection_answers, never_sent, pad_unasked_sources, row_answers, settles,
+    tune_threshold, ClaimItem, ConfirmOutcome, TuneResult, MIN_CONFIRM_POSITIVES,
 };
 use crate::jev::metrics::{split_by_cutoff, Split};
 use crate::jev::policy::settle::CLAIMS_074_LABEL_PASS_VERSION;
 use crate::jev::questions::RESEARCH_CLAIM_V2_VERSION;
 use crate::research::Depth;
 use crate::storage::jev::JevRecord;
+use crate::storage::jev_confirm_look::{self, JevConfirmLook, LookInsert, LookKey};
 use crate::traits::classifier::JevSite;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -298,6 +300,157 @@ pub fn split_at_mark(
             .get(v.item.run.as_str())
             .is_none_or(|t| split_by_cutoff(t, &tune_until) == Split::Tune)
     })
+}
+
+/// One depth's confirmation counts at the version's threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DepthRow {
+    /// The research depth; `None` for runs with no record.
+    pub depth: Option<Depth>,
+    /// Confirmation positives.
+    pub positives: u32,
+    /// Confirmation claims the rule would settle.
+    pub settled: u32,
+    /// Positives the rule would settle.
+    pub misses: u32,
+}
+
+/// One question version's measurement result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VersionReport {
+    /// The tune rule's result.
+    pub tune: TuneResult,
+    /// What the confirm step did.
+    pub outcome: ConfirmOutcome,
+    /// The look recorded is a closing look (the tune rule pinned nothing).
+    pub closing: bool,
+    /// Below the count gate: runs left at the observed positives per run.
+    pub runs_left: Option<u32>,
+    /// Per-depth counts, once the look is recorded.
+    pub by_depth: Vec<DepthRow>,
+}
+
+/// Research runs among `items`.
+fn run_count(items: &[VersionItem]) -> u32 {
+    u32::try_from(run_times(items).len()).unwrap_or(u32::MAX)
+}
+
+/// Per-depth counts of `confirm` at `threshold`, in order of first appearance.
+fn depth_rows(confirm: &[VersionItem], threshold: f64, injection_threshold: f64) -> Vec<DepthRow> {
+    let mut rows: Vec<DepthRow> = Vec::new();
+    for v in confirm {
+        let index = rows
+            .iter()
+            .position(|r| r.depth == v.depth)
+            .unwrap_or_else(|| {
+                rows.push(DepthRow {
+                    depth: v.depth,
+                    positives: 0,
+                    settled: 0,
+                    misses: 0,
+                });
+                rows.len() - 1
+            });
+        let settled = settles(&v.item, threshold, injection_threshold);
+        let row = &mut rows[index];
+        row.positives += u32::from(v.item.positive);
+        row.settled += u32::from(settled);
+        row.misses += u32::from(v.item.positive && settled);
+    }
+    rows
+}
+
+/// One question version's tune rule and single look (074 D7).
+///
+/// A pinned threshold goes through 073's count gate and confirmation terms;
+/// an unpinned version gets a closing look built from the tune result
+/// alone, so the measuring window can close (owner decision, 2026-12-02).
+///
+/// # Errors
+///
+/// [`AppError::Storage`] when the look cannot be read or written.
+pub async fn confirm_version(
+    pool: &sqlx::SqlitePool,
+    tune: &[VersionItem],
+    confirm: &[VersionItem],
+    injection_threshold: f64,
+    key: LookKey,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<VersionReport, AppError> {
+    let tune_items: Vec<ClaimItem> = tune.iter().map(|v| v.item.clone()).collect();
+    let tune_runs = run_count(tune);
+    let result = tune_threshold(&tune_items, injection_threshold);
+    match &result {
+        TuneResult::Unpinned {
+            best_threshold,
+            best_bound,
+            positives,
+            misses,
+            ..
+        } => {
+            let look = JevConfirmLook {
+                id: id.into(),
+                created_at: now,
+                key,
+                threshold: *best_threshold,
+                tune_runs,
+                confirm_runs: 0,
+                confirm_positives: *positives,
+                settled: 0,
+                misses: *misses,
+                recall_cp_lower: *best_bound,
+                recall_boot_lower: 0.0,
+                wrong_settle_upper: 1.0,
+                skip_share_lower: 0.0,
+                beats_baselines: false,
+                passed: false,
+            };
+            let outcome = match jev_confirm_look::insert(pool, &look).await? {
+                LookInsert::Inserted => ConfirmOutcome::Looked(Box::new(look)),
+                LookInsert::AlreadyLooked(earlier) => ConfirmOutcome::AlreadyLooked(earlier),
+            };
+            Ok(VersionReport {
+                tune: result,
+                outcome,
+                closing: true,
+                runs_left: None,
+                by_depth: Vec::new(),
+            })
+        }
+        TuneResult::Pinned { threshold, .. } => {
+            let threshold = *threshold;
+            let confirm_items: Vec<ClaimItem> = confirm.iter().map(|v| v.item.clone()).collect();
+            let outcome = confirm_look(
+                pool,
+                &confirm_items,
+                tune_runs,
+                threshold,
+                injection_threshold,
+                key,
+                id,
+                now,
+            )
+            .await?;
+            let (runs_left, by_depth) = match &outcome {
+                ConfirmOutcome::Refused { positives, .. } => (
+                    progress(*positives, run_count(confirm)).runs_left,
+                    Vec::new(),
+                ),
+                ConfirmOutcome::Looked(_) => {
+                    (None, depth_rows(confirm, threshold, injection_threshold))
+                }
+                ConfirmOutcome::AlreadyLooked(_) => (None, Vec::new()),
+            };
+            Ok(VersionReport {
+                tune: result,
+                outcome,
+                closing: false,
+                runs_left,
+                by_depth,
+            })
+        }
+    }
 }
 
 #[cfg(test)]

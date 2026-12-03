@@ -12,7 +12,7 @@ use crate::jev::policy::settle::{
     settle_decision, ClaimThresholdEntry, Failure, SettleDecision, SettleInput, SourceAnswer,
 };
 use crate::storage::jev::{JevOutcome, JevRecord};
-use crate::storage::jev_confirm_look::{self, ConfirmKey, JevConfirmLook, LookInsert, LookKey};
+use crate::storage::jev_confirm_look::{self, JevConfirmLook, LookInsert, LookKey};
 use crate::traits::classifier::JevSite;
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
@@ -215,7 +215,7 @@ pub fn split_items(items: &[ClaimItem], cutoff: DateTime<Utc>) -> (Vec<ClaimItem
 }
 
 /// Whether the rule at `threshold` settles one item.
-fn settles(item: &ClaimItem, threshold: f64, injection_threshold: f64) -> bool {
+pub(crate) fn settles(item: &ClaimItem, threshold: f64, injection_threshold: f64) -> bool {
     let entry = ClaimThresholdEntry {
         jev_model: "",
         ensemble_model: "",
@@ -252,6 +252,14 @@ pub enum TuneResult {
     Unpinned {
         /// Why.
         reason: String,
+        /// The grid value with the best recall bound (074's closing look).
+        best_threshold: f64,
+        /// That bound.
+        best_bound: f64,
+        /// Tune positives.
+        positives: u32,
+        /// Tune positives the best value would settle.
+        misses: u32,
     },
 }
 
@@ -264,9 +272,15 @@ pub fn tune_threshold(tune: &[ClaimItem], injection_threshold: f64) -> TuneResul
     if positives == 0 {
         return TuneResult::Unpinned {
             reason: "no positives in the tune set".into(),
+            best_threshold: TUNE_GRID[0],
+            best_bound: 0.0,
+            positives: 0,
+            misses: 0,
         };
     }
-    let mut best = (0.0_f64, TUNE_GRID[0]);
+    // A bound of 0 means every positive settles, so the first value's
+    // misses are all the positives until a better bound appears.
+    let mut best = (0.0_f64, TUNE_GRID[0], positives);
     for threshold in TUNE_GRID {
         let misses = u32::try_from(
             tune.iter()
@@ -285,7 +299,7 @@ pub fn tune_threshold(tune: &[ClaimItem], injection_threshold: f64) -> TuneResul
             };
         }
         if bound > best.0 {
-            best = (bound, threshold);
+            best = (bound, threshold, misses);
         }
     }
     TuneResult::Unpinned {
@@ -293,6 +307,10 @@ pub fn tune_threshold(tune: &[ClaimItem], injection_threshold: f64) -> TuneResul
             "no grid value reaches a recall lower bound of {TARGET_RECALL}; the best is {:.4} at {:.2} over {positives} positives",
             best.0, best.1
         ),
+        best_threshold: best.1,
+        best_bound: best.0,
+        positives,
+        misses: best.2,
     }
 }
 
@@ -325,7 +343,7 @@ pub async fn confirm_look(
     tune_runs: u32,
     threshold: f64,
     injection_threshold: f64,
-    key: ConfirmKey,
+    key: LookKey,
     id: &str,
     now: DateTime<Utc>,
 ) -> Result<ConfirmOutcome, AppError> {
@@ -353,10 +371,7 @@ pub async fn confirm_look(
     let look = JevConfirmLook {
         id: id.into(),
         created_at: now,
-        key: LookKey {
-            confirm: key,
-            label_pass_version: 0,
-        },
+        key,
         threshold,
         tune_runs,
         confirm_runs: u32::try_from(clusters.len()).unwrap_or(u32::MAX),

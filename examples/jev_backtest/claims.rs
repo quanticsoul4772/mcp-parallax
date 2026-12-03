@@ -51,7 +51,7 @@ pub async fn threshold(storage: &SqliteStorage, config: &Config) {
         } => println!(
             "pinned supports threshold {threshold:.2}: {misses} of {positives} positives settled; recall lower bound {recall_lower:.4}"
         ),
-        TuneResult::Unpinned { reason } => println!("unpinned: {reason}"),
+        TuneResult::Unpinned { reason, .. } => println!("unpinned: {reason}"),
     }
 }
 
@@ -61,7 +61,7 @@ pub async fn confirm(storage: &SqliteStorage, config: &Config) {
     let (tune, confirm, injection) = load(storage, config).await;
     let threshold = match tune_threshold(&tune, injection) {
         TuneResult::Pinned { threshold, .. } => threshold,
-        TuneResult::Unpinned { reason } => {
+        TuneResult::Unpinned { reason, .. } => {
             println!("no look: the tune rule is unpinned ({reason})");
             return;
         }
@@ -83,7 +83,10 @@ pub async fn confirm(storage: &SqliteStorage, config: &Config) {
         runs(&tune),
         threshold,
         injection,
-        key,
+        mcp_parallax::storage::jev_confirm_look::LookKey {
+            confirm: key,
+            label_pass_version: 0,
+        },
         &id,
         Utc::now(),
     )
