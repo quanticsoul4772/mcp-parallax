@@ -159,6 +159,48 @@ fn label_rows_keeps_measured_rows_and_counts_the_rest() {
     assert_eq!(labeled.runs, ["run-1".to_string()]);
 }
 
+// 074 review finding 8: a measuring run with no labeled row (Jev answered no
+// claim, or the run was cancelled before its label fields were added) still
+// counts as 074's by its rows' version 2 entries, so its claims appear in the
+// left-out counts; a 073 run (no version 2 entries) stays out.
+#[test]
+fn a_measuring_run_without_a_labeled_row_is_counted() {
+    let unlabeled = |id: &str, outcome: JevOutcome| {
+        let mut r = row(id, Some(label(2, 0)));
+        r.label_json
+            .as_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("label_pass_version");
+        r.invocation_id = Some("run-2".into());
+        r.questions_json = json!([{ "id": "relation2_1", "version": 2, "answer": null }]);
+        r.outcome = outcome;
+        r
+    };
+    let mut era_073 = unlabeled("era-073", JevOutcome::Excluded);
+    era_073.invocation_id = Some("run-0".into());
+    era_073.questions_json = json!([]);
+    let rows = vec![
+        unlabeled("excluded", JevOutcome::Excluded),
+        unlabeled("failed", JevOutcome::Call(Outcome::ClassifierProvider)),
+        unlabeled("cancelled", JevOutcome::Call(Outcome::Success)),
+        era_073,
+    ];
+    let labeled = label_rows(&rows, JEV, ENSEMBLE);
+    assert_eq!(labeled.runs, ["run-2".to_string()]);
+    assert!(labeled.rows.is_empty());
+    assert_eq!(
+        labeled.left_out,
+        LeftOutCounts {
+            never_sent: 1,
+            no_label_passes: 1,
+            fewer_than_four_votes: 0,
+            unanswered: 1,
+        }
+    );
+}
+
 /// A measured row answering source `s1`: version 1 says `supports` with
 /// `v1`, version 2 with `v2` (`None` when version 2's call failed).
 fn answered_row(id: &str, run: &str, v1: f64, v2: Option<f64>, label: Value) -> JevRecord {

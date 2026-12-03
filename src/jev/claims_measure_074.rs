@@ -110,7 +110,9 @@ pub fn label_rows<'a>(rows: &'a [JevRecord], jev_model: &str, ensemble_model: &s
         })
         .collect();
     // Review finding 3: 074's data starts at its label-pass rows (D5); a run
-    // without one is not part of the measurement and is not counted.
+    // without one is not part of the measurement and is not counted. 074
+    // review finding 8: version 2 entries, on every measuring row from the
+    // start, also mark a 074 run, so one with no labeled row is counted.
     let version = u64::from(CLAIMS_074_LABEL_PASS_VERSION);
     let runs: std::collections::BTreeSet<&str> = measured
         .iter()
@@ -118,6 +120,7 @@ pub fn label_rows<'a>(rows: &'a [JevRecord], jev_model: &str, ensemble_model: &s
             r.label_json
                 .as_ref()
                 .is_some_and(|l| l["label_pass_version"].as_u64() == Some(version))
+                || asks_v2(r)
         })
         .filter_map(|r| r.invocation_id.as_deref())
         .collect();
@@ -149,6 +152,15 @@ pub fn label_rows<'a>(rows: &'a [JevRecord], jev_model: &str, ensemble_model: &s
         }
     }
     labeled
+}
+
+/// Whether a row asks the version 2 relation question (074 measuring rows).
+fn asks_v2(row: &JevRecord) -> bool {
+    row.questions_json.as_array().is_some_and(|questions| {
+        questions
+            .iter()
+            .any(|q| q["version"].as_u64() == Some(u64::from(RESEARCH_CLAIM_V2_VERSION)))
+    })
 }
 
 /// One measured claim for one question version, with its run's depth.
