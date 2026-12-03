@@ -331,6 +331,14 @@ fn merge_v2(row: &mut JevRecord, v2_row: &JevRecord, v2_request: &JevRequest) {
         row.cost_usd = None;
         row.error_class = Some(V2_CUT_OFF.into());
     }
+    // 074 review nit A4: an answer that failed validation and reported no
+    // tokens may still have been billed; version 1 would leave the cost null.
+    if v2_row.outcome == JevOutcome::Call(Outcome::ValidationFailure)
+        && v2_row.input_tokens.is_none()
+    {
+        row.cost_usd = None;
+        row.error_class = Some(V2_COST_UNKNOWN.into());
+    }
 }
 
 /// [`prepare_claim`] then [`ask_claim`].
@@ -351,6 +359,10 @@ pub async fn shadow_claim(
 /// The error class of a row whose version 2 call was cut off (074 review
 /// nit A3): its cost is unknown, version 1's answers stand.
 pub const V2_CUT_OFF: &str = "version 2 cut off; cost unknown";
+
+/// The error class of a row whose version 2 answer failed validation with no
+/// tokens reported (074 review nit A4): its cost is unknown.
+pub const V2_COST_UNKNOWN: &str = "version 2 cost unknown";
 
 /// The error class of a Jev call abandoned because verify finished first.
 pub const ABANDONED_ERROR: &str = "verify_finished; cost unknown";
