@@ -17,6 +17,8 @@
 //! cargo run --release --example jev_backtest -- turn-signals-threshold
 //! cargo run --release --example jev_backtest -- research-claims-threshold
 //! cargo run --release --example jev_backtest -- research-claims-confirm
+//! cargo run --release --example jev_backtest -- research-claims-074-threshold
+//! cargo run --release --example jev_backtest -- research-claims-074-confirm
 //! cargo run --release --example jev_backtest -- turn-signals-compare <model> (live, model calls)
 //! cargo run --release --example jev_backtest -- turn-signals-report <from> <to>
 //! cargo run --release --example jev_backtest -- turn-signals-order [rows] [cutoff] (live, Jev)
@@ -48,6 +50,7 @@
 
 mod candidates;
 mod claims;
+mod claims_074;
 mod labels;
 mod live;
 mod offline;
@@ -67,7 +70,8 @@ fn usage() {
          turn-signals-threshold | turn-signals-compare <model> | \
          turn-signals-report <from> <to> | \
          turn-signals-order [rows] [cutoff] | \
-         research-claims-threshold | research-claims-confirm>"
+         research-claims-threshold | research-claims-confirm | \
+         research-claims-074-threshold | research-claims-074-confirm>"
     );
 }
 
@@ -94,7 +98,9 @@ async fn main() {
         | "turn-signals-report"
         | "turn-signals-order"
         | "research-claims-threshold"
-        | "research-claims-confirm" => {
+        | "research-claims-confirm"
+        | "research-claims-074-threshold"
+        | "research-claims-074-confirm" => {
             let storage = SqliteStorage::connect(&config.database_path)
                 .await
                 .expect("database");
@@ -114,6 +120,9 @@ async fn main() {
                 // 073: the research-claims settle measurement.
                 "research-claims-threshold" => claims::threshold(&storage, &config).await,
                 "research-claims-confirm" => claims::confirm(&storage, &config).await,
+                // 074: the four-vote measurement of both claim question versions.
+                "research-claims-074-threshold" => claims_074::threshold(&storage, &config).await,
+                "research-claims-074-confirm" => claims_074::confirm(&storage, &config).await,
                 "turn-signals-compare" => {
                     let model = args.get(1).expect("a model to compare");
                     labels::compare(&storage, &config, model).await;
