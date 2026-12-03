@@ -72,7 +72,7 @@ The owner wants a clean yes or no: fresh research runs recorded by the 074 build
 
 - A claim with fewer than four completed label passes (a pass failed or ran out of time): it is left out of the measurement, and the count is reported.
 - A claim excluded in code or never sent to Jev: left out, as in 073 after #210.
-- Jev answers one question version but not the other for a claim: each version is scored on the claims it answered; the report shows both counts.
+- Jev answers one question version but not the other for a claim: the claim is measured only when version 1 answered, since its label passes start only then (plan D1); version 2 is scored on those claims where it also answered, and the report counts the claims each version left unanswered.
 - The live research result must not change because of the extra label passes: what the caller sees comes from the normal ensemble.
 - Both versions pass: version 2 is pinned, since its criterion matches the verifier's; version 1 is pinned only if it alone passes.
 
