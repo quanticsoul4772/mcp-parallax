@@ -398,7 +398,8 @@ pub fn resolve_research_claims(
             Err(ConfigError::Jev(format!(
                 "`PARALLAX_JEV_MODE_RESEARCH_CLAIMS` is `on`, but no {missing} exists for Jev \
                  model `{jev_model}`, ensemble model `{ensemble_model}`, question version \
-                 {VERSION}, verify prompt version {verify_prompt_version}; use `shadow` or `off`"
+                 {VERSION}, verify prompt version {verify_prompt_version}, label-pass version \
+                 {RESEARCH_CLAIM_LABEL_PASS_VERSION}; use `shadow` or `off`"
             )))
         }
         Some(mode) => Ok(mode),

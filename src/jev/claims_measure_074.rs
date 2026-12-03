@@ -309,9 +309,9 @@ fn progress(positives: u32, runs: u32) -> Progress {
     }
 }
 
-/// Fix the tune set by time (074 D5).
+/// Fix the tune set (074 D5).
 ///
-/// Runs in order of their newest row are tune runs until both versions
+/// Runs taken in order of their newest row are tune runs until both versions
 /// have at least 59 positives; until then, each version's progress, whose
 /// run count also includes `runs` (074's runs, items or not: review
 /// finding 5).

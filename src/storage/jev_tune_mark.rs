@@ -1,5 +1,6 @@
 //! The `jev_tune_marks` table (074 D5): one row per measurement, written when
-//! the tune set is fixed; runs after `tune_until` are confirmation runs.
+//! the tune set is fixed; the runs it lists are tune runs, and every other 074
+//! run is a confirmation run.
 
 use crate::error::AppError;
 use crate::traits::classifier::JevSite;
