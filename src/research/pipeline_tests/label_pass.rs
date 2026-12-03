@@ -25,6 +25,9 @@ struct Case {
     /// Every label pass is an invalid refutation, so the label run fails
     /// (T007).
     fail_labels: bool,
+    /// Jev's call fails for the claim whose text contains this (review
+    /// finding 3).
+    jev_fails_on: Option<&'static str>,
 }
 
 /// What a run left: the result without its elapsed time, the client that saw
@@ -69,10 +72,23 @@ fn label_client(live: usize, case: Case, refuted_log: &Refuted) -> Arc<ScriptedC
 
 /// A shadow claim Jev answering every question (the rows need one).
 fn claim_jev() -> ClaimJev {
+    claim_jev_with(None)
+}
+
+/// [`claim_jev`], failing the call for the claim containing `fails_on`.
+fn claim_jev_with(fails_on: Option<&'static str>) -> ClaimJev {
     let mut mock = MockClassifier::new();
     mock.expect_model_id()
         .return_const("jev-1.14.0".to_string());
-    mock.expect_classify().returning(|request| {
+    mock.expect_classify().returning(move |request| {
+        let state = request
+            .state
+            .as_json()
+            .map(Value::to_string)
+            .unwrap_or_default();
+        if fails_on.is_some_and(|text| state.contains(text)) {
+            return Err(AppError::ClassifierProvider("jev down".into()));
+        }
         Ok(JevResponse {
             model_answered: "jev-1.14.0".into(),
             answers: request
@@ -130,7 +146,7 @@ async fn run_with(depth: Depth, case: Case) -> Ran {
             .with_timezone(&Utc),
     );
     let mut deps = deps_with(Arc::clone(&client), search, Arc::new(clock));
-    deps.jev = Some(claim_jev());
+    deps.jev = Some(claim_jev_with(case.jev_fails_on));
     let rows = JevShadow::with_run_id("run-label-1");
     if case.measuring {
         rows.set_claims_measuring();
@@ -589,4 +605,20 @@ async fn measuring_requests_ask_both_question_versions() {
         assert_eq!(m.state_json, p.state_json, "{claim}: state");
         assert_eq!(m.redaction_count, p.redaction_count, "{claim}: redaction");
     }
+}
+
+// 074 review finding 3: label passes start only for claims whose Jev row is
+// an answered call; a claim whose Jev call failed keeps its live votes only.
+#[tokio::test]
+async fn claims_without_an_answered_jev_row_get_no_label_passes() {
+    let case = Case {
+        measuring: true,
+        jev_fails_on: Some("a solo claim"),
+        ..Case::default()
+    };
+    let ran = run_with(Depth::Quick, case).await;
+    assert_eq!(verify_calls(&ran.client, "the shared claim holds"), 4);
+    assert_eq!(verify_calls(&ran.client, "a solo claim"), 1);
+    let solo = label_of(&ran.rows, "a solo claim");
+    assert!(solo.get("label_pass_version").is_none());
 }

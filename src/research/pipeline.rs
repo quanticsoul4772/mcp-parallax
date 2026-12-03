@@ -1196,8 +1196,6 @@ async fn verify_claim(
         run.input_tokens,
         run.output_tokens,
     );
-    label_passes(deps, sinks, mode, &run, &verify_params, &claim).await;
-
     let mean_credibility = mean_credibility(&claim, source_meta);
     let support = verdict::support(
         run.verdict.passes,
@@ -1220,6 +1218,7 @@ async fn verify_claim(
             claim.source_ids.len(),
         );
     }
+    label_passes(deps, sinks, mode, &run, &verify_params, &claim).await;
     ClaimOutcome::Verified(Box::new(VerifiedClaim {
         claim,
         support,
@@ -1240,7 +1239,10 @@ async fn label_passes(
     verify_params: &VerifyParams,
     claim: &Claim,
 ) {
-    if !sinks.jev_rows.claims_measuring() {
+    // Review finding 3: only a claim whose Jev row is an answered call can
+    // be measured; its row was recorded just before this.
+    let key = claim_key(&claim.text);
+    if !sinks.jev_rows.claims_measuring() || !sinks.jev_rows.claim_answered(&key) {
         return;
     }
     sinks
@@ -1250,7 +1252,7 @@ async fn label_passes(
             mode,
             u8::try_from(live.verdict.passes).unwrap_or(u8::MAX),
             verify_params.clone(),
-            claim_key(&claim.text),
+            key,
             deps.input_max_chars,
         )
         .await;

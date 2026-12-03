@@ -359,6 +359,22 @@ impl JevShadow {
         self.prep_count.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// 074 review finding 3: whether this run's research-claims row for
+    /// `claim_key` is an answered call.
+    #[must_use]
+    pub fn claim_answered(&self, claim_key: &str) -> bool {
+        self.rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|r| {
+                r.site == crate::traits::classifier::JevSite::ResearchClaims
+                    && r.claim_key.as_deref() == Some(claim_key)
+                    && r.outcome
+                        == crate::storage::jev::JevOutcome::Call(crate::error::Outcome::Success)
+            })
+    }
+
     /// 074 T007: apply `update` to the label of this run's research-claims
     /// row for `claim_key`, when it has one.
     pub fn update_claim_label(&self, claim_key: &str, update: impl FnOnce(&mut serde_json::Value)) {
