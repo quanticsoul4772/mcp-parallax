@@ -300,9 +300,11 @@ fn progress(positives: u32, runs: u32) -> Progress {
 /// Fix the tune set by time (074 D5).
 ///
 /// Runs in order of their newest row are tune runs until both versions
-/// have at least 59 positives; until then, each version's progress.
+/// have at least 59 positives; until then, each version's progress, whose
+/// run count also includes `runs` (074's runs, items or not: review
+/// finding 5).
 #[must_use]
-pub fn fix_tune_set(v1: &[VersionItem], v2: &[VersionItem]) -> TuneSet {
+pub fn fix_tune_set(v1: &[VersionItem], v2: &[VersionItem], runs: &[String]) -> TuneSet {
     let mut newest: BTreeMap<&str, DateTime<Utc>> = BTreeMap::new();
     for (run, times) in run_times(v1).into_iter().chain(run_times(v2)) {
         if let Some(last) = times.into_iter().max() {
@@ -328,7 +330,12 @@ pub fn fix_tune_set(v1: &[VersionItem], v2: &[VersionItem]) -> TuneSet {
             };
         }
     }
-    let runs = u32::try_from(order.len()).unwrap_or(u32::MAX);
+    let counted: std::collections::BTreeSet<&str> = order
+        .iter()
+        .map(|(_, r)| *r)
+        .chain(runs.iter().map(String::as_str))
+        .collect();
+    let runs = u32::try_from(counted.len()).unwrap_or(u32::MAX);
     TuneSet::Short {
         progress: [progress(positives[0], runs), progress(positives[1], runs)],
     }
@@ -345,6 +352,16 @@ pub fn split_at_mark(
         .iter()
         .cloned()
         .partition(|v| tune_runs.contains(&v.item.run))
+}
+
+/// A version's confirmation items and the number of confirmation runs,
+/// including runs whose claims were all left out (074 review finding 5).
+#[derive(Debug, Clone, Copy)]
+pub struct ConfirmSet<'a> {
+    /// The confirmation items.
+    pub items: &'a [VersionItem],
+    /// Confirmation runs, items or not.
+    pub runs: u32,
 }
 
 /// One depth's confirmation counts at the version's threshold.
@@ -428,7 +445,7 @@ fn is_closing(outcome: &ConfirmOutcome) -> bool {
 pub async fn confirm_version(
     pool: &sqlx::SqlitePool,
     tune: &[VersionItem],
-    confirm: &[VersionItem],
+    confirm: &ConfirmSet<'_>,
     injection_threshold: f64,
     key: LookKey,
     id: &str,
@@ -445,7 +462,7 @@ pub async fn confirm_version(
     let version = key.confirm.question_version;
     if tune
         .iter()
-        .chain(confirm)
+        .chain(confirm.items)
         .any(|v| v.question_version != version)
     {
         return Err(AppError::InvalidInput(format!(
@@ -494,7 +511,8 @@ pub async fn confirm_version(
         }
         TuneResult::Pinned { threshold, .. } => {
             let threshold = *threshold;
-            let confirm_items: Vec<ClaimItem> = confirm.iter().map(|v| v.item.clone()).collect();
+            let confirm_items: Vec<ClaimItem> =
+                confirm.items.iter().map(|v| v.item.clone()).collect();
             let outcome = confirm_look(
                 pool,
                 &confirm_items,
@@ -507,13 +525,13 @@ pub async fn confirm_version(
             )
             .await?;
             let (runs_left, by_depth) = match &outcome {
-                ConfirmOutcome::Refused { positives, .. } => (
-                    progress(*positives, run_count(confirm)).runs_left,
-                    Vec::new(),
-                ),
-                ConfirmOutcome::Looked(_) => {
-                    (None, depth_rows(confirm, threshold, injection_threshold))
+                ConfirmOutcome::Refused { positives, .. } => {
+                    (progress(*positives, confirm.runs).runs_left, Vec::new())
                 }
+                ConfirmOutcome::Looked(_) => (
+                    None,
+                    depth_rows(confirm.items, threshold, injection_threshold),
+                ),
                 ConfirmOutcome::AlreadyLooked(_) => (None, Vec::new()),
             };
             Ok(VersionReport {

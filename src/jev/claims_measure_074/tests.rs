@@ -4,7 +4,7 @@
 
 use super::{
     confirm_version, fix_tune_set, four_vote_label, label_rows, split_at_mark, version_items,
-    LeftOut, LeftOutCounts, Progress, TuneSet, VersionItem,
+    ConfirmSet, LeftOut, LeftOutCounts, Progress, TuneSet, VersionItem,
 };
 use crate::error::Outcome;
 use crate::jev::claims_measure::ClaimItem;
@@ -271,7 +271,7 @@ fn the_tune_set_is_fixed_where_both_versions_reach_59() {
     ]
     .concat();
     assert_eq!(
-        fix_tune_set(&v1, &v2),
+        fix_tune_set(&v1, &v2, &[]),
         TuneSet::Fixed {
             tune_until: at(20),
             positives: [70, 65],
@@ -288,7 +288,7 @@ fn short_of_59_each_version_reports_its_progress() {
     let v1 = run_items("r1", 0, 40, 30);
     let v2 = run_items("r1", 0, 40, 25);
     assert_eq!(
-        fix_tune_set(&v1, &v2),
+        fix_tune_set(&v1, &v2, &[]),
         TuneSet::Short {
             progress: [
                 Progress {
@@ -313,7 +313,7 @@ fn short_of_59_each_version_reports_its_progress() {
         runs_left: None,
     };
     assert_eq!(
-        fix_tune_set(&[], &[]),
+        fix_tune_set(&[], &[], &[]),
         TuneSet::Short {
             progress: [none, none]
         }
@@ -417,9 +417,17 @@ async fn a_pinned_version_records_one_look_with_a_depth_breakdown() {
     let pool = pool().await;
     let tune = as_version(scored_set("t", 60, 40, None), 2);
     let confirm = as_version(scored_set("c", 60, 140, Some(Depth::Standard)), 2);
-    let report = confirm_version(&pool, &tune, &confirm, 0.35, look_key(2), "look-1", at(60))
-        .await
-        .unwrap();
+    let report = confirm_version(
+        &pool,
+        &tune,
+        &set(&confirm),
+        0.35,
+        look_key(2),
+        "look-1",
+        at(60),
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(report.tune, TuneResult::Pinned { .. }),
         "{:?}",
@@ -432,9 +440,17 @@ async fn a_pinned_version_records_one_look_with_a_depth_breakdown() {
     assert_eq!(report.by_depth[0].depth, Some(Depth::Standard));
     assert_eq!(report.by_depth[0].positives, 60);
     assert_eq!(report.by_depth[0].misses, 0);
-    let again = confirm_version(&pool, &tune, &confirm, 0.35, look_key(2), "look-2", at(61))
-        .await
-        .unwrap();
+    let again = confirm_version(
+        &pool,
+        &tune,
+        &set(&confirm),
+        0.35,
+        look_key(2),
+        "look-2",
+        at(61),
+    )
+    .await
+    .unwrap();
     assert!(matches!(again.outcome, ConfirmOutcome::AlreadyLooked(_)));
 }
 
@@ -445,9 +461,17 @@ async fn below_the_gate_nothing_is_written_and_runs_needed_are_reported() {
     let pool = pool().await;
     let tune = scored_set("t", 60, 40, None);
     let confirm = scored_set("c", 58, 2, None);
-    let report = confirm_version(&pool, &tune, &confirm, 0.35, look_key(1), "look-1", at(60))
-        .await
-        .unwrap();
+    let report = confirm_version(
+        &pool,
+        &tune,
+        &set(&confirm),
+        0.35,
+        look_key(1),
+        "look-1",
+        at(60),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         report.outcome,
         ConfirmOutcome::Refused {
@@ -472,7 +496,7 @@ async fn an_unpinned_version_records_a_closing_look() {
     let tune: Vec<VersionItem> = (0..60)
         .map(|i| scored(&format!("t-{}", i / 10), true, true, None))
         .collect();
-    let report = confirm_version(&pool, &tune, &[], 0.35, look_key(1), "look-1", at(60))
+    let report = confirm_version(&pool, &tune, &set(&[]), 0.35, look_key(1), "look-1", at(60))
         .await
         .unwrap();
     assert!(matches!(report.tune, TuneResult::Unpinned { .. }));
@@ -534,16 +558,24 @@ async fn closing_is_read_from_the_stored_look() {
     let unpinned: Vec<VersionItem> = (0..60)
         .map(|i| scored(&format!("t-{}", i / 10), true, true, None))
         .collect();
-    let first = confirm_version(&pool, &unpinned, &[], 0.35, look_key(1), "look-1", at(60))
-        .await
-        .unwrap();
+    let first = confirm_version(
+        &pool,
+        &unpinned,
+        &set(&[]),
+        0.35,
+        look_key(1),
+        "look-1",
+        at(60),
+    )
+    .await
+    .unwrap();
     assert!(first.closing);
     let pinned = scored_set("t", 60, 40, None);
     let confirm = scored_set("c", 60, 140, None);
     let again = confirm_version(
         &pool,
         &pinned,
-        &confirm,
+        &set(&confirm),
         0.35,
         look_key(1),
         "look-2",
@@ -581,8 +613,16 @@ async fn versions_and_keys_must_match_before_anything_is_written() {
     let pool = pool().await;
     let tune = scored_set("t", 60, 40, None);
     let confirm = scored_set("c", 60, 140, None);
-    let swapped =
-        confirm_version(&pool, &tune, &confirm, 0.35, look_key(2), "look-1", at(60)).await;
+    let swapped = confirm_version(
+        &pool,
+        &tune,
+        &set(&confirm),
+        0.35,
+        look_key(2),
+        "look-1",
+        at(60),
+    )
+    .await;
     assert!(matches!(
         swapped,
         Err(crate::error::AppError::InvalidInput(_))
@@ -592,7 +632,7 @@ async fn versions_and_keys_must_match_before_anything_is_written() {
     let wrong = confirm_version(
         &pool,
         &tune,
-        &confirm,
+        &set(&confirm),
         0.35,
         old_labels.clone(),
         "look-2",
@@ -611,4 +651,65 @@ async fn versions_and_keys_must_match_before_anything_is_written() {
         jev_confirm_look::find(&pool, &old_labels).await.unwrap(),
         None
     );
+}
+
+/// A confirmation set counting exactly the runs its items come from.
+fn set(items: &[VersionItem]) -> ConfirmSet<'_> {
+    let runs: std::collections::BTreeSet<&str> =
+        items.iter().map(|v| v.item.run.as_str()).collect();
+    ConfirmSet {
+        items,
+        runs: u32::try_from(runs.len()).unwrap(),
+    }
+}
+
+// 074 T016 review finding 5: runs where every claim was left out still count
+// in the runs-left estimate, before the tune set is fixed and below the gate.
+#[tokio::test]
+async fn runs_with_only_left_out_claims_count_in_the_estimate() {
+    let v = run_items("r1", 0, 40, 30);
+    let runs = ["r1".to_string(), "r2".to_string()];
+    let progress = Progress {
+        positives: 30,
+        needed: 29,
+        runs_counted: 2,
+        runs_left: Some(2),
+    };
+    assert_eq!(
+        fix_tune_set(&v, &v, &runs),
+        TuneSet::Short {
+            progress: [progress, progress]
+        }
+    );
+    let pool = pool().await;
+    let tune = scored_set("t", 60, 40, None);
+    let confirm = scored_set("c", 30, 0, None);
+    let measured = confirm_version(
+        &pool,
+        &tune,
+        &set(&confirm),
+        0.35,
+        look_key(1),
+        "look-1",
+        at(60),
+    )
+    .await
+    .unwrap();
+    assert_eq!(measured.runs_left, Some(3));
+    let with_empty_runs = ConfirmSet {
+        items: &confirm,
+        runs: 6,
+    };
+    let counted = confirm_version(
+        &pool,
+        &tune,
+        &with_empty_runs,
+        0.35,
+        look_key(1),
+        "look-2",
+        at(61),
+    )
+    .await
+    .unwrap();
+    assert_eq!(counted.runs_left, Some(6));
 }
