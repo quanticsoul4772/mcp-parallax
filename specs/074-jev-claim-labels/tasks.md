@@ -46,7 +46,7 @@
 - [X] T019 [P] Bind the row contract additions and the extended look key with tests against contracts/jev-record-research-claims-074.md and contracts/jev-confirm-look-074.md
 - [X] T020 [P] Record label-pass tokens and cost separately on the invocation record and telemetry, kept out of the research token totals, in src/telemetry.rs and src/observability.rs, with the telemetry contract updated
 - [X] T021 [P] Update README, CLAUDE.md (074 status) and CHANGELOG
-- [ ] T022 Extend examples/acceptance_jev.rs: a live shadow research run has four label votes and version 2 answers on its rows and an unchanged result shape; run it live; the run's live research time stays unchanged within noise, compared with a run outside the measuring window
+- [X] T022 Extend examples/acceptance_jev.rs: a live shadow research run has four label votes and version 2 answers on its rows and an unchanged result shape; run it live; the run's live research time stays unchanged within noise, compared with a run outside the measuring window
 - [ ] T023 Full gate (fmt, clippy, all tests)
 - [ ] T024 Independent review of the diff by a fresh general-purpose subagent told to trace every caller; each finding asked before any fix
 - [ ] T025 After merge and rebuild: collect runs until the tune command writes the tune mark, then until the confirm gate passes; run `research-claims-074-confirm`; a pin PR only for a version that passes every term (version 2 if both pass)

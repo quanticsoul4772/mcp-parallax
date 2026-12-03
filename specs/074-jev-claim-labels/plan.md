@@ -45,3 +45,7 @@ While 074 is measuring, every research run in shadow with the Jev key set record
 ## 6. Process
 
 Test first for every change; the full gate before each commit; an independent review of the diff; the live acceptance example; the PR. Collecting runs, fixing the tune set, the confirmation looks and any pin are later steps, each asked first.
+
+## 7. Live acceptance (2026-12-03)
+
+T022 ran one standard question on claude_cli inside and outside the measuring window. Every assertion passed: live time was 359.7 s measuring against 351.3 s plain (limit 1.25x plus 60 s), and all 126 answered measuring claims with a label carry the 074 fields and version 2 answers. Only 45 of the 126 reached four votes. A claim's label passes run as one verify run and finish together, so a claim gets both label votes or none: 81 claims had not finished by the 120 s wait (or failed; the run's warnings were not kept), and none reached three. The label passes used 263,430 input and 31,381 output tokens ($0.34 estimated). At this rate about 36% of answered claims count per run, so collecting 59 positives per version takes roughly three times the runs that full completion would. The owner kept the pace (2026-12-03) to protect live time and reply time.
