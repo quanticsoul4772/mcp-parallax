@@ -43,6 +43,8 @@ pub struct LeftOutCounts {
     pub no_label_passes: u32,
     /// Fewer than four completed votes.
     pub fewer_than_four_votes: u32,
+    /// Sent to Jev, but the call was not answered (no label passes started).
+    pub unanswered: u32,
 }
 
 /// A measured row and its label.
@@ -59,8 +61,10 @@ pub struct LabeledRow<'a> {
 pub struct Labeled<'a> {
     /// Rows with a four-vote label, in input order.
     pub rows: Vec<LabeledRow<'a>>,
-    /// Rows left out, by reason.
+    /// Rows left out, by reason, counted in 074's runs only.
     pub left_out: LeftOutCounts,
+    /// 074's runs: those with at least one label-pass row, sorted.
+    pub runs: Vec<String>,
 }
 
 /// The four-vote label of a claim row's label (spec FR-002).
@@ -91,20 +95,47 @@ pub fn four_vote_label(label: &Value) -> Result<bool, LeftOut> {
 pub fn label_rows<'a>(rows: &'a [JevRecord], jev_model: &str, ensemble_model: &str) -> Labeled<'a> {
     let prefix = format!("{ensemble_model}/");
     let prompt = u64::from(crate::research::prompts::RESEARCH_VERIFY_PROMPT_VERSION);
-    let mut labeled = Labeled::default();
-    for row in rows.iter().filter(|r| {
-        r.site == JevSite::ResearchClaims
-            && r.model_requested == jev_model
-            && r.label_source
-                .as_deref()
-                .is_some_and(|s| s.starts_with(&prefix))
-            && r.label_json
+    let measured: Vec<&JevRecord> = rows
+        .iter()
+        .filter(|r| {
+            r.site == JevSite::ResearchClaims
+                && r.model_requested == jev_model
+                && r.label_source
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with(&prefix))
+                && r.label_json
+                    .as_ref()
+                    .map_or(1, |l| l["verify_prompt_version"].as_u64().unwrap_or(1))
+                    == prompt
+        })
+        .collect();
+    // Review finding 3: 074's data starts at its label-pass rows (D5); a run
+    // without one is not part of the measurement and is not counted.
+    let version = u64::from(CLAIMS_074_LABEL_PASS_VERSION);
+    let runs: std::collections::BTreeSet<&str> = measured
+        .iter()
+        .filter(|r| {
+            r.label_json
                 .as_ref()
-                .map_or(1, |l| l["verify_prompt_version"].as_u64().unwrap_or(1))
-                == prompt
+                .is_some_and(|l| l["label_pass_version"].as_u64() == Some(version))
+        })
+        .filter_map(|r| r.invocation_id.as_deref())
+        .collect();
+    let mut labeled = Labeled {
+        runs: runs.iter().map(|r| (*r).to_string()).collect(),
+        ..Labeled::default()
+    };
+    for row in measured.into_iter().filter(|r| {
+        r.invocation_id
+            .as_deref()
+            .is_some_and(|run| runs.contains(run))
     }) {
         if never_sent(row) {
             labeled.left_out.never_sent += 1;
+            continue;
+        }
+        if row.outcome != crate::storage::jev::JevOutcome::Call(crate::error::Outcome::Success) {
+            labeled.left_out.unanswered += 1;
             continue;
         }
         let label = row

@@ -112,6 +112,23 @@ fn label_rows_keeps_measured_rows_and_counts_the_rest() {
         .as_object_mut()
         .unwrap()
         .remove("label_pass_version");
+    // Review finding 3: a run with no label-pass row is not 074's and is not
+    // counted; a measuring-run claim whose Jev call failed is 'unanswered'.
+    let mut era_073 = old.clone();
+    era_073.id = "era-073".into();
+    era_073.invocation_id = Some("run-0".into());
+    let mut era_073_excluded = excluded.clone();
+    era_073_excluded.id = "era-073-excluded".into();
+    era_073_excluded.invocation_id = Some("run-0".into());
+    era_073_excluded
+        .label_json
+        .as_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("label_pass_version");
+    let mut unanswered = row("unanswered", Some(label(2, 0)));
+    unanswered.outcome = JevOutcome::Call(Outcome::ClassifierProvider);
     let rows = vec![
         row("split", Some(label(2, 2))),
         row("supported", Some(label(4, 0))),
@@ -119,6 +136,9 @@ fn label_rows_keeps_measured_rows_and_counts_the_rest() {
         old,
         excluded,
         other_model,
+        era_073,
+        era_073_excluded,
+        unanswered,
     ];
     let labeled = label_rows(&rows, JEV, ENSEMBLE);
     let kept: Vec<(&str, bool)> = labeled
@@ -133,8 +153,10 @@ fn label_rows_keeps_measured_rows_and_counts_the_rest() {
             never_sent: 1,
             no_label_passes: 1,
             fewer_than_four_votes: 1,
+            unanswered: 1,
         }
     );
+    assert_eq!(labeled.runs, ["run-1".to_string()]);
 }
 
 /// A measured row answering source `s1`: version 1 says `supports` with
