@@ -119,7 +119,7 @@ pub fn claim_items(rows: &[JevRecord], jev_model: &str, ensemble_model: &str) ->
 
 /// Whether a claim row was never sent to Jev: excluded in code, redaction
 /// failed, or the run had no time left. A sent call that failed is not.
-fn never_sent(row: &JevRecord) -> bool {
+pub(crate) fn never_sent(row: &JevRecord) -> bool {
     let class = row.error_class.as_deref().unwrap_or("");
     match row.outcome {
         JevOutcome::Excluded => true,
