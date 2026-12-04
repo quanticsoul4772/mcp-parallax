@@ -130,7 +130,9 @@ $env:DATABASE_PATH = "$env:USERPROFILE\.parallax-http\parallax.db"
 
 ### Access control
 
-- Every request to `/mcp` must carry `Authorization: Bearer <token>`. The token is compared in constant time (a token of a different length is rejected before the comparison). A missing or wrong token gets `401` with no `WWW-Authenticate` header, because Claude reads a `WWW-Authenticate` `resource_metadata` header as the start of an OAuth sign-in.
+- Every request to `/mcp` and the paths under it must carry the token, as `Authorization: Bearer <token>` or as `x-api-key: <token>`. A claude.ai custom connector does not send a custom `Authorization` header when it reconnects, so the connector uses `x-api-key`. When a Bearer token is present it is the one checked. The token is compared in constant time (a token of a different length is rejected before the comparison). A missing or wrong token gets `401` with no `WWW-Authenticate` header, because Claude reads a `WWW-Authenticate` `resource_metadata` header as the start of an OAuth sign-in. Any other path answers `404` without a token, so claude.ai's sign-in discovery finds no OAuth setup.
+- Each request is logged to stderr as one line with its method, path and status, and whether `Authorization`, `x-api-key` and `mcp-session-id` headers came. No header value is logged.
+- rmcp passes every request header, including the one carrying the token, to each tool call. Tool handlers must not log request headers.
 - A Cloudflare rule blocks requests to the hostname from outside `160.79.104.0/21`, the range Anthropic's connector traffic comes from. That range is shared by every claude.ai user, so the token is what limits callers to one connector.
 - The server binds only to a loopback address, so it is reachable only through the local tunnel.
 - rmcp's `Host` check stays on: `localhost`, `127.0.0.1`, `::1` and each `PARALLAX_HTTP_ALLOWED_HOSTS` entry are accepted; any other `Host` gets `403`.

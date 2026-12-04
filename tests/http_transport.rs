@@ -92,6 +92,38 @@ async fn a_lowercase_bearer_scheme_is_accepted() {
     assert_eq!(response.status(), 200);
 }
 
+/// claude.ai sends standard header names on every request; the token is
+/// also accepted as `x-api-key: <token>`, and a wrong one is refused.
+#[tokio::test]
+async fn an_x_api_key_header_is_accepted() {
+    let url = start().await;
+    let send = |key: String| {
+        reqwest::Client::new()
+            .post(&url)
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .header("x-api-key", key)
+            .json(&initialize())
+            .send()
+    };
+    assert_eq!(send(TOKEN.to_string()).await.unwrap().status(), 200);
+    assert_eq!(send("f".repeat(64)).await.unwrap().status(), 401);
+}
+
+/// A Bearer token, when present, is the one checked: a wrong Bearer fails
+/// even beside the right x-api-key.
+#[tokio::test]
+async fn a_bearer_token_takes_precedence_over_x_api_key() {
+    let url = start().await;
+    let wrong = "f".repeat(64);
+    let response = post(&url, Some(&wrong), None, &initialize())
+        .header("x-api-key", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+}
+
 /// Review finding 8: an HTTP session's instructions name only tools it has.
 #[tokio::test]
 async fn http_instructions_name_no_tool_the_session_lacks() {
@@ -132,6 +164,27 @@ async fn a_wrong_token_gets_401() {
         .await
         .unwrap();
     assert_eq!(response.status(), 401);
+}
+
+/// claude.ai's sign-in discovery at Continue: addresses outside /mcp answer
+/// 404 without a token, so no sign-in is detected; /mcp keeps its 401.
+#[tokio::test]
+async fn paths_outside_mcp_get_404_without_a_token() {
+    let url = start().await;
+    let base = url.trim_end_matches("/mcp");
+    for path in [
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        let response = reqwest::get(format!("{base}{path}")).await.unwrap();
+        assert_eq!(response.status(), 404, "{path}");
+    }
+    let response = post(&format!("{url}/x"), None, None, &initialize())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401, "/mcp/x without a token");
 }
 
 /// Review finding 4: a tool left out of the HTTP catalog is refused when

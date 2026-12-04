@@ -15,9 +15,11 @@ arc.
 
 * **Streamable HTTP transport** — `PARALLAX_TRANSPORT=http` serves MCP over Streamable HTTP at `/mcp` on
   `PARALLAX_HTTP_BIND` (default `127.0.0.1:8787`, loopback only), so a claude.ai custom connector can reach
-  the server through a tunnel. Every request must carry `Authorization: Bearer <PARALLAX_HTTP_TOKEN>`
-  (required for `http`, at least 32 characters, never logged); a missing or wrong token gets 401 with no
-  `WWW-Authenticate` header. rmcp's Host check stays on, with `PARALLAX_HTTP_ALLOWED_HOSTS` added to
+  the server through a tunnel. Every request to `/mcp` must carry the token as
+  `Authorization: Bearer <PARALLAX_HTTP_TOKEN>` or `x-api-key: <PARALLAX_HTTP_TOKEN>` (required for `http`, at least
+  32 characters, never logged); a claude.ai connector reconnects without a custom `Authorization` header, so it uses
+  `x-api-key`. A missing or wrong token gets 401 with no `WWW-Authenticate` header; other paths answer 404 without a
+  token. Each request is logged as one line (method, path, status, which auth headers came; never a value). rmcp's Host check stays on, with `PARALLAX_HTTP_ALLOWED_HOSTS` added to
   `localhost`, `127.0.0.1` and `::1`. Each HTTP session gets its own session id and a catalog of
   `verify`, `check`, `decide`, `unstick`, `diverge` and `elicit` only. stdio stays the default and is
   unchanged. Decisions and their Parallax scores: `docs/decisions/http-transport.md`.

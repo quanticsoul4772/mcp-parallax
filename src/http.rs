@@ -32,10 +32,24 @@ pub fn router(server: Parallax, token: HttpToken, allowed_hosts: &[String]) -> a
     );
     axum::Router::new()
         .nest_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             Arc::new(token),
             require_token,
         ))
+        .layer(middleware::from_fn(log_request))
+}
+
+/// One line per request: method, path, status, and whether an Authorization
+/// header, an x-api-key header and a session id came. Never a header's value.
+async fn log_request(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let has_auth = request.headers().contains_key(header::AUTHORIZATION);
+    let has_api_key = request.headers().contains_key("x-api-key");
+    let has_session = request.headers().contains_key("mcp-session-id");
+    let response = next.run(request).await;
+    tracing::info!(%method, %path, status = response.status().as_u16(), has_auth, has_api_key, has_session, "http request");
+    response
 }
 
 /// Serve `server` over HTTP on `settings.bind` until Ctrl+C or a listener
@@ -68,11 +82,18 @@ async fn require_token(
     request: Request,
     next: Next,
 ) -> Response {
-    let presented = request
-        .headers()
+    let headers = request.headers();
+    let presented = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(bearer_token);
+        .and_then(bearer_token)
+        // A Bearer token, when present, is the one checked; x-api-key is read
+        // only without one, so a wrong Bearer fails beside the right key.
+        .or_else(|| {
+            headers
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok())
+        });
     match presented {
         Some(presented) if same_bytes(presented.as_bytes(), token.as_str().as_bytes()) => {
             next.run(request).await

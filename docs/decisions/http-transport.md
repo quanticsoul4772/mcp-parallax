@@ -67,6 +67,15 @@ Supported; confidence 0.67; 3 passes. Findings:
 **Conditions.** `PARALLAX_HTTP_BIND` refuses non-loopback addresses. The 401 carries no `WWW-Authenticate`
 `resource_metadata`. The token is at least 32 characters and never logged.
 
+**Amendment (2026-12-04, Stage D).** Live testing contradicted two assumptions. (1) At Continue, claude.ai's sign-in
+detection requests `/mcp` and three `/.well-known/oauth-*` paths without credentials; a 401 on all four made it report
+"Couldn't reach parallax". The token check now covers only `/mcp` and the paths under it; other paths answer 404
+(decide: 404-off-/mcp 82, open initialize 52, ask support 30, stop 8). (2) With the connector added using a custom
+`Authorization` header, claude.ai's reconnects carried no `Authorization` header (request log: `has_auth=false`, 401).
+The token is now also accepted as `x-api-key`; a Bearer token, when present, is the one checked (decide: keep and
+document 82, accept either 58, leave 38). The context's statement that connectors accept a fixed `Authorization` header
+does not hold for reconnects.
+
 ## D3: grounded_verify on the HTTP instance
 
 **Question.** "Should mcp-parallax's HTTP instance, reachable from claude.ai chats, expose grounded_verify, a tool that
