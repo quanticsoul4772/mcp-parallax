@@ -58,6 +58,137 @@ pub const DEFAULT_GROUNDED_VERIFY_MAX_BYTES: usize = 262_144;
 /// `GROUNDED_VERIFY_MAX_LOCATORS`.
 pub const DEFAULT_GROUNDED_VERIFY_MAX_LOCATORS: usize = 64;
 
+/// Default listen address for `PARALLAX_TRANSPORT=http`. `PARALLAX_HTTP_BIND`.
+pub const DEFAULT_HTTP_BIND: &str = "127.0.0.1:8787";
+
+/// Shortest `PARALLAX_HTTP_TOKEN` accepted.
+pub const HTTP_TOKEN_MIN_CHARS: usize = 32;
+
+/// How clients reach the server (`PARALLAX_TRANSPORT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// MCP over stdin/stdout, one client per process.
+    #[default]
+    Stdio,
+    /// MCP over Streamable HTTP at `/mcp` (docs/decisions/http-transport.md).
+    Http,
+}
+
+impl Transport {
+    /// Parse an operator-supplied value, case-insensitively.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_lowercase().as_str() {
+            "stdio" => Some(Self::Stdio),
+            "http" => Some(Self::Http),
+            _ => None,
+        }
+    }
+}
+
+/// The bearer token the HTTP transport requires. Its `Debug` form never shows
+/// the value, so a logged `Config` cannot carry it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HttpToken(String);
+
+impl HttpToken {
+    /// Wrap a token value.
+    #[must_use]
+    pub const fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// The token value, for the request check only.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for HttpToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HttpToken(<redacted>)")
+    }
+}
+
+/// HTTP transport settings (docs/decisions/http-transport.md D2, D5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpSettings {
+    /// `PARALLAX_TRANSPORT`, default `stdio`.
+    pub transport: Transport,
+    /// `PARALLAX_HTTP_BIND`, default [`DEFAULT_HTTP_BIND`]; loopback only.
+    pub bind: std::net::SocketAddr,
+    /// `PARALLAX_HTTP_TOKEN`; required when `transport` is `http`.
+    pub token: Option<HttpToken>,
+    /// `PARALLAX_HTTP_ALLOWED_HOSTS`: Host values allowed besides
+    /// `localhost`, `127.0.0.1` and `::1`.
+    pub allowed_hosts: Vec<String>,
+}
+
+impl Default for HttpSettings {
+    fn default() -> Self {
+        Self {
+            transport: Transport::Stdio,
+            bind: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 8787)),
+            token: None,
+            allowed_hosts: Vec::new(),
+        }
+    }
+}
+
+/// Validate the HTTP transport variables. A non-loopback bind, a missing token
+/// under `http`, a token shorter than [`HTTP_TOKEN_MIN_CHARS`] or an empty
+/// host entry is an error naming its variable.
+fn http_settings(
+    transport: &str,
+    bind: &str,
+    token: Option<String>,
+    allowed_hosts: Option<&str>,
+) -> Result<HttpSettings, ConfigError> {
+    let transport =
+        Transport::parse(transport).ok_or(ConfigError::Invalid("PARALLAX_TRANSPORT"))?;
+    let bind: std::net::SocketAddr = bind
+        .trim()
+        .parse()
+        .map_err(|_| ConfigError::Invalid("PARALLAX_HTTP_BIND"))?;
+    // D2: reachable only through the local tunnel, never directly.
+    if !bind.ip().is_loopback() {
+        return Err(ConfigError::Invalid("PARALLAX_HTTP_BIND"));
+    }
+    // Trimmed: a token file written with a trailing newline must still match
+    // the header value, which cannot carry one (review finding 1).
+    let token = token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let token = match (transport, token) {
+        (Transport::Http, None) => return Err(ConfigError::MissingRequired("PARALLAX_HTTP_TOKEN")),
+        (_, Some(t)) if t.chars().count() < HTTP_TOKEN_MIN_CHARS => {
+            return Err(ConfigError::Invalid("PARALLAX_HTTP_TOKEN"))
+        }
+        (_, t) => t.map(HttpToken::new),
+    };
+    let allowed_hosts = match allowed_hosts {
+        None => Vec::new(),
+        Some(raw) => {
+            let hosts: Vec<String> = raw.split(',').map(|h| h.trim().to_string()).collect();
+            // A URL or a path can never equal a Host header (review finding 6).
+            if hosts
+                .iter()
+                .any(|h| h.is_empty() || h.contains("://") || h.contains('/'))
+            {
+                return Err(ConfigError::Invalid("PARALLAX_HTTP_ALLOWED_HOSTS"));
+            }
+            hosts
+        }
+    };
+    Ok(HttpSettings {
+        transport,
+        bind,
+        token,
+        allowed_hosts,
+    })
+}
+
 /// The pinned Jev model (064): a versioned id, never a moving alias, so
 /// recorded answers and later thresholds stay comparable.
 /// `PARALLAX_JEV_MODEL`.
@@ -686,6 +817,8 @@ pub struct Config {
     pub max_retries: u32,
     /// Jev settings (064); with the key, every site is on by default.
     pub jev: JevSettings,
+    /// Transport settings: stdio by default, Streamable HTTP when set.
+    pub http: HttpSettings,
 }
 
 impl Config {
@@ -880,6 +1013,12 @@ impl Config {
             jev.research_injection,
             crate::jev::policy::injection_threshold(&jev.model).is_some(),
         )?;
+        let http = http_settings(
+            &std::env::var("PARALLAX_TRANSPORT").unwrap_or_else(|_| "stdio".to_string()),
+            &std::env::var("PARALLAX_HTTP_BIND").unwrap_or_else(|_| DEFAULT_HTTP_BIND.to_string()),
+            std::env::var("PARALLAX_HTTP_TOKEN").ok(),
+            std::env::var("PARALLAX_HTTP_ALLOWED_HOSTS").ok().as_deref(),
+        )?;
 
         Ok(Self {
             backend,
@@ -911,6 +1050,7 @@ impl Config {
             request_timeout_ms,
             max_retries,
             jev,
+            http,
         })
     }
 
@@ -1177,6 +1317,7 @@ pub(crate) fn test_config() -> Config {
             measure_074: true,
             ..JevSettings::default()
         },
+        http: HttpSettings::default(),
     }
 }
 
@@ -1184,6 +1325,105 @@ pub(crate) fn test_config() -> Config {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_settings_default_to_stdio_on_the_loopback_port() {
+        let s = super::http_settings("stdio", DEFAULT_HTTP_BIND, None, None).unwrap();
+        assert_eq!(s, HttpSettings::default());
+    }
+
+    /// Review finding 6: an entry that can never match a Host header (a URL
+    /// or a path) stops startup instead of 403-ing every tunnelled request.
+    #[test]
+    fn an_allowed_host_written_as_a_url_or_path_stops_startup() {
+        for bad in ["https://parallax.example.com", "parallax.example.com/mcp"] {
+            assert!(
+                matches!(
+                    super::http_settings("stdio", DEFAULT_HTTP_BIND, None, Some(bad)),
+                    Err(ConfigError::Invalid("PARALLAX_HTTP_ALLOWED_HOSTS"))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(super::http_settings(
+            "stdio",
+            DEFAULT_HTTP_BIND,
+            None,
+            Some("parallax.example.com:443")
+        )
+        .is_ok());
+    }
+
+    /// Review finding 1: a token file written with a trailing newline must
+    /// not make every request fail.
+    #[test]
+    fn http_token_surrounding_whitespace_is_trimmed() {
+        let raw = format!("{}\r\n", "x".repeat(32));
+        let s = super::http_settings("http", DEFAULT_HTTP_BIND, Some(raw), None).unwrap();
+        assert_eq!(s.token.unwrap().as_str(), "x".repeat(32));
+        assert!(matches!(
+            super::http_settings("http", DEFAULT_HTTP_BIND, Some(" \r\n ".into()), None),
+            Err(ConfigError::MissingRequired("PARALLAX_HTTP_TOKEN"))
+        ));
+    }
+
+    #[test]
+    fn http_needs_a_token_of_at_least_32_characters() {
+        assert!(matches!(
+            super::http_settings("http", DEFAULT_HTTP_BIND, None, None),
+            Err(ConfigError::MissingRequired("PARALLAX_HTTP_TOKEN"))
+        ));
+        assert!(matches!(
+            super::http_settings("http", DEFAULT_HTTP_BIND, Some("x".repeat(31)), None),
+            Err(ConfigError::Invalid("PARALLAX_HTTP_TOKEN"))
+        ));
+        let ok =
+            super::http_settings("http", DEFAULT_HTTP_BIND, Some("x".repeat(32)), None).unwrap();
+        assert_eq!(ok.transport, Transport::Http);
+        assert!(
+            !format!("{ok:?}").contains(&"x".repeat(32)),
+            "Debug must not show the token"
+        );
+    }
+
+    #[test]
+    fn http_bind_must_parse_and_be_loopback() {
+        for bad in ["0.0.0.0:8787", "192.168.1.5:8787", "not-an-address"] {
+            assert!(
+                matches!(
+                    super::http_settings("stdio", bad, None, None),
+                    Err(ConfigError::Invalid("PARALLAX_HTTP_BIND"))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(super::http_settings("stdio", "[::1]:9000", None, None).is_ok());
+    }
+
+    #[test]
+    fn transport_and_allowed_hosts_are_checked_by_name() {
+        assert!(matches!(
+            super::http_settings("ftp", DEFAULT_HTTP_BIND, None, None),
+            Err(ConfigError::Invalid("PARALLAX_TRANSPORT"))
+        ));
+        assert!(matches!(
+            super::http_settings(
+                "stdio",
+                DEFAULT_HTTP_BIND,
+                None,
+                Some("a.example,,b.example")
+            ),
+            Err(ConfigError::Invalid("PARALLAX_HTTP_ALLOWED_HOSTS"))
+        ));
+        let s = super::http_settings(
+            "stdio",
+            DEFAULT_HTTP_BIND,
+            None,
+            Some(" a.example , b.example"),
+        )
+        .unwrap();
+        assert_eq!(s.allowed_hosts, vec!["a.example", "b.example"]);
+    }
 
     #[test]
     fn parse_env_returns_default_when_unset() {

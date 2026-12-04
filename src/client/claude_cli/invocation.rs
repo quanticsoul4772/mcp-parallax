@@ -14,7 +14,7 @@ pub const SYSTEM_PROMPT: &str =
 /// Variables removed from the child's environment, by name only (D3): the
 /// ones that would bill an API key or a cloud account, and any inherited
 /// effort level, which Parallax then sets itself (D6).
-const ENV_REMOVE: [&str; 7] = [
+pub(super) const ENV_REMOVE: [&str; 8] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_USE_BEDROCK",
@@ -23,6 +23,8 @@ const ENV_REMOVE: [&str; 7] = [
     "CLAUDE_CODE_EFFORT_LEVEL",
     // 064: the TypeSafe key never reaches a `claude -p` child.
     "TYPESAFE_API_KEY",
+    // The HTTP transport's bearer token never reaches one either.
+    "PARALLAX_HTTP_TOKEN",
 ];
 
 /// The effort variable the CLI reads ahead of `--effort` and its settings.
@@ -174,6 +176,18 @@ mod tests {
         );
     }
 
+    /// The HTTP transport's bearer token never reaches a `claude -p` child
+    /// (docs/decisions/http-transport.md D2: never logged or passed on).
+    #[test]
+    fn the_http_token_is_removed_from_the_child_environment() {
+        let req = build_for(None);
+        assert!(
+            req.env_remove.iter().any(|v| v == "PARALLAX_HTTP_TOKEN"),
+            "{:?}",
+            req.env_remove
+        );
+    }
+
     /// 060 T006 (D3, FR-004): every variable that could bill an API key or a
     /// cloud account, and any inherited effort level, is removed by name.
     #[test]
@@ -189,6 +203,7 @@ mod tests {
                 "CLAUDE_CODE_USE_FOUNDRY",
                 "CLAUDE_CODE_EFFORT_LEVEL",
                 "TYPESAFE_API_KEY",
+                "PARALLAX_HTTP_TOKEN",
             ]
         );
     }

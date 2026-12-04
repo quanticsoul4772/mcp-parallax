@@ -13,6 +13,15 @@ arc.
 
 ### Added
 
+* **Streamable HTTP transport** — `PARALLAX_TRANSPORT=http` serves MCP over Streamable HTTP at `/mcp` on
+  `PARALLAX_HTTP_BIND` (default `127.0.0.1:8787`, loopback only), so a claude.ai custom connector can reach
+  the server through a tunnel. Every request must carry `Authorization: Bearer <PARALLAX_HTTP_TOKEN>`
+  (required for `http`, at least 32 characters, never logged); a missing or wrong token gets 401 with no
+  `WWW-Authenticate` header. rmcp's Host check stays on, with `PARALLAX_HTTP_ALLOWED_HOSTS` added to
+  `localhost`, `127.0.0.1` and `::1`. Each HTTP session gets its own session id and a catalog of
+  `verify`, `check`, `decide`, `unstick`, `diverge` and `elicit` only. stdio stays the default and is
+  unchanged. Decisions and their Parallax scores: `docs/decisions/http-transport.md`.
+  `PARALLAX_HTTP_TOKEN` is also removed from the environment of `claude -p` children on the `claude_cli` backend.
 * **Firmer claim labels and a version 2 claim question** (074) — while research claims are in `shadow` with
   `TYPESAFE_API_KEY` set and 074's two confirmation looks are not both recorded, every research run adds label-only
   verify passes so each Jev-answered claim has four votes (outside the run's deadline and token ceiling) and asks Jev a

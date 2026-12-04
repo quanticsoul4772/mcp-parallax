@@ -143,6 +143,10 @@ All configuration is environment variables, read once at startup by `Config::fro
 | `GROUNDED_VERIFY_MAX_LOCATORS` | no | `64` | Maximum locators accepted per `grounded_verify` call |
 | `CHECKPOINT_GATE_PATTERNS` | no | empty | Comma-separated substrings extending the pre-action gate's built-in risk patterns; an empty entry (`a,,b`) is an error |
 | `DATABASE_PATH` | no | `./data/parallax.db` | SQLite path (sessions, memories, invocation + checkpoint records) |
+| `PARALLAX_TRANSPORT` | no | `stdio` | `stdio`, or `http` for Streamable HTTP at `/mcp` with a six-tool catalog (`verify`, `check`, `decide`, `unstick`, `diverge`, `elicit`); see [`docs/decisions/http-transport.md`](docs/decisions/http-transport.md) |
+| `PARALLAX_HTTP_BIND` | no | `127.0.0.1:8787` | Listen address for `http`; a non-loopback address is a startup error |
+| `PARALLAX_HTTP_TOKEN` | for `http` | — | Bearer token every `http` request must carry in `Authorization`; at least 32 characters; never logged |
+| `PARALLAX_HTTP_ALLOWED_HOSTS` | no | — | Comma-separated `Host` values allowed besides `localhost`, `127.0.0.1` and `::1` (the tunnel's public hostname) |
 | `LOG_LEVEL` | no | `info` | `error\|warn\|info\|debug\|trace` |
 | `REQUEST_TIMEOUT_MS` | no | `120000` | Per-request timeout (ms). Long enough that a model which reasons before answering on a large output budget is not cut off by the timeout |
 | `MAX_RETRIES` | no | `3` | Maximum API retry attempts |

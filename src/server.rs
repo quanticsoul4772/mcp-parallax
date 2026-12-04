@@ -109,6 +109,10 @@ impl RecordDims {
     }
 }
 
+/// The tools an HTTP session lists and dispatches (docs/decisions/
+/// http-transport.md D7): the correctives that read no local files.
+pub const HTTP_TOOLS: [&str; 6] = ["verify", "check", "decide", "unstick", "diverge", "elicit"];
+
 /// The Parallax MCP server: the seams it composes plus the mode registry.
 #[derive(Clone)]
 pub struct Parallax {
@@ -137,7 +141,8 @@ pub struct Parallax {
     /// default because nothing invokes the tools until the sensor plane
     /// (hooks) is installed (006 FR-007).
     checkpoint: Arc<CheckpointDeps>,
-    /// Per-process session UUID (one stdio connection per process).
+    /// Session UUID: one per process on stdio (one connection per process),
+    /// one per MCP session over HTTP ([`Self::for_http_session`]).
     session_id: String,
     /// The resolved routing table. Record attribution reads from here: a call
     /// site's record must name the model that actually served it, not the
@@ -1049,6 +1054,27 @@ impl Parallax {
         &self.session_id
     }
 
+    /// A copy for one HTTP session: a fresh session id (docs/decisions/
+    /// http-transport.md D6) and a catalog of [`HTTP_TOOLS`] only (D7). A tool
+    /// left out is neither listed nor dispatched.
+    #[must_use]
+    pub fn for_http_session(&self) -> Self {
+        let mut session = self.clone();
+        session.session_id = uuid::Uuid::new_v4().to_string();
+        let names: Vec<String> = session
+            .tool_router
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        for name in names {
+            if !HTTP_TOOLS.contains(&name.as_str()) {
+                session.tool_router.remove_route(&name);
+            }
+        }
+        session
+    }
+
     /// The memory deps, or the internal error for a tool that should not have
     /// been reachable — the catalog omits memory tools when disabled (FR-007),
     /// so a call without deps is a client ignoring the catalog.
@@ -1474,31 +1500,36 @@ impl ServerHandler for Parallax {
              engine decides, not a judge. Call `unstick` when you are stuck or looping \
              and need to commit to one concrete next step.",
         );
-        if self.memory.is_some() {
+        // Each sentence follows this instance's own routes, so an HTTP session,
+        // whose catalog is HTTP_TOOLS, names no tool it lacks (review finding
+        // 8). On stdio the routes match the capabilities, so the text is as before.
+        if self.tool_router.has_route("recall") {
             instructions.push_str(
                 " Call `recall` before re-deriving prior work, `save` to keep a skill, \
                  lesson, or fact for future sessions, and `forget` to delete a stored \
                  memory by id.",
             );
         }
-        if self.research.is_some() {
+        if self.tool_router.has_route("research") {
             instructions.push_str(
                 " Call `research` to offload a web research question to a separate \
                  budget and get back a short, cited, adversarially-verified answer.",
             );
         }
-        if self.grounded.is_some() {
+        if self.tool_router.has_route(GROUNDED_VERIFY_ID) {
             instructions.push_str(
                 " Call `grounded_verify` to verify a claim against verbatim source you name \
                  (file paths or line ranges) - the server reads the exact text, so you cannot \
                  paraphrase the evidence. Files whose names mark them as secrets are refused.",
             );
         }
-        instructions.push_str(
-            " The `checkpoint_*` tools are trajectory checkpoints triggered by the \
-             harness's hooks when the checkpoint integration is installed - they are \
-             not for routine self-invocation.",
-        );
+        if self.tool_router.has_route("checkpoint_turn") {
+            instructions.push_str(
+                " The `checkpoint_*` tools are trajectory checkpoints triggered by the \
+                 harness's hooks when the checkpoint integration is installed - they are \
+                 not for routine self-invocation.",
+            );
+        }
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(instructions)
     }

@@ -90,6 +90,7 @@ pub fn config() -> Config {
             measure_074: true,
             ..mcp_parallax::config::JevSettings::default()
         },
+        http: mcp_parallax::config::HttpSettings::default(),
     }
 }
 

@@ -100,3 +100,41 @@ SELECT tool, model, effort, cost_usd FROM invocation_records ORDER BY cost_usd D
 ## Cost recording
 
 Every invocation is recorded in SQLite (tool, model, tokens, cost, latency, outcome). The console line carries the same facts plus `cost.estimated`: `false` means the figure is priced from the catalog, `true` that it is the conservative Opus-tier fallback for an unknown model id (local models such as Ollama's hit this fallback — their real spend is $0.00, the figure is an over-estimate, and tokens are the resource actually consumed). When an OTLP endpoint is set, spans and metrics are derived from the same records (the flag exports as `parallax.cost_estimated`), so the surfaces cannot disagree; telemetry failures never affect the server. Research records carry summed model tokens. Three costs sit outside the token totals: Voyage reranking is billed per token and included in `cost_usd`; each run's Exa cost is recorded separately as `search_cost_usd`, only when every Exa call reported a cost; and Jev requests are recorded separately as `jev_cost_usd` (empty when none was made).
+
+## Remote (HTTP) transport
+
+`PARALLAX_TRANSPORT=http` serves MCP over Streamable HTTP at `/mcp`, so a claude.ai custom connector can reach the server through a tunnel. stdio stays the default; with PARALLAX_TRANSPORT unset and no PARALLAX_HTTP_* variable set, the stdio server behaves as before. A present but invalid PARALLAX_HTTP_* value stops startup under either transport. The decisions behind this section, with their Parallax scores, are in [`docs/decisions/http-transport.md`](decisions/http-transport.md).
+
+### Variables
+
+| Variable | Default | Rule |
+|---|---|---|
+| `PARALLAX_TRANSPORT` | `stdio` | `stdio` or `http`; any other value stops startup |
+| `PARALLAX_HTTP_BIND` | `127.0.0.1:8787` | Listen address; a non-loopback address stops startup |
+| `PARALLAX_HTTP_TOKEN` | none | Required for `http`; at least 32 characters; never logged |
+| `PARALLAX_HTTP_ALLOWED_HOSTS` | none | Comma-separated `Host` values allowed besides `localhost`, `127.0.0.1` and `::1`; an empty entry stops startup |
+
+### Running it
+
+The token is kept in a file outside the repository and read into the process environment:
+
+```powershell
+$env:PARALLAX_TRANSPORT = "http"
+$env:PARALLAX_HTTP_TOKEN = Get-Content "$env:USERPROFILE\.parallax-http\token" -Raw
+$env:PARALLAX_HTTP_ALLOWED_HOSTS = "parallax.example.com"
+$env:DATABASE_PATH = "$env:USERPROFILE\.parallax-http\parallax.db"
+.\target\release\mcp-parallax.exe
+```
+
+`GROUNDED_VERIFY_ROOT` and `VOYAGE_API_KEY` are left unset for this process.
+
+### Access control
+
+- Every request to `/mcp` must carry `Authorization: Bearer <token>`. The token is compared in constant time (a token of a different length is rejected before the comparison). A missing or wrong token gets `401` with no `WWW-Authenticate` header, because Claude reads a `WWW-Authenticate` `resource_metadata` header as the start of an OAuth sign-in.
+- A Cloudflare rule blocks requests to the hostname from outside `160.79.104.0/21`, the range Anthropic's connector traffic comes from. That range is shared by every claude.ai user, so the token is what limits callers to one connector.
+- The server binds only to a loopback address, so it is reachable only through the local tunnel.
+- rmcp's `Host` check stays on: `localhost`, `127.0.0.1`, `::1` and each `PARALLAX_HTTP_ALLOWED_HOSTS` entry are accepted; any other `Host` gets `403`.
+- Each HTTP session gets its own session id and lists and dispatches six tools only: `verify`, `check`, `decide`, `unstick`, `diverge` and `elicit`. These read no local files. A call to any other tool name is refused.
+- The HTTP instance uses its own `DATABASE_PATH`, an absolute path in its own folder, so its tools cannot read, add to or delete the stdio instance's memories or records.
+- `grounded_verify` is off for the HTTP instance (`GROUNDED_VERIFY_ROOT` unset).
+- On the `claude_cli` backend, `PARALLAX_HTTP_TOKEN` is removed from the environment of every `claude -p` child.

@@ -119,6 +119,20 @@ async fn main() {
     };
     log_signal_reverts_at_startup(storage.as_ref(), &config).await;
 
+    if config.http.transport == mcp_parallax::config::Transport::Http {
+        serve_http(server, &config, telemetry).await;
+    } else {
+        serve_stdio(server, &config, telemetry).await;
+    }
+}
+
+/// The default transport: MCP over stdio until the client disconnects, then
+/// flush telemetry, and exit 1 on a transport error.
+async fn serve_stdio(
+    server: Parallax,
+    config: &Config,
+    telemetry: Option<mcp_parallax::observability::Guard>,
+) {
     tracing::info!(
         database = %config.database_path,
         backend = config.backend.as_str(),
@@ -145,6 +159,33 @@ async fn main() {
     }
     if let Err(e) = result {
         tracing::error!("server terminated with error: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// `PARALLAX_TRANSPORT=http` (docs/decisions/http-transport.md): serve until
+/// Ctrl+C or a listener failure, then flush telemetry; exit 1 on a transport
+/// error. A logoff or a killed process skips the flush.
+async fn serve_http(
+    server: Parallax,
+    config: &Config,
+    telemetry: Option<mcp_parallax::observability::Guard>,
+) {
+    tracing::info!(
+        database = %config.database_path,
+        backend = config.backend.as_str(),
+        model = %config.default_model(),
+        bind = %config.http.bind,
+        allowed_hosts = ?config.http.allowed_hosts,
+        telemetry = telemetry.is_some(),
+        "parallax: serving MCP over HTTP at /mcp"
+    );
+    let result = mcp_parallax::http::serve(server, &config.http).await;
+    if let Some(guard) = telemetry {
+        guard.shutdown();
+    }
+    if let Err(e) = result {
+        tracing::error!("HTTP transport failed: {e}");
         std::process::exit(1);
     }
 }
@@ -288,6 +329,18 @@ CORE (always read):
     LOG_LEVEL                     error|warn|info|debug|trace (default: info)
     REQUEST_TIMEOUT_MS            Per-request timeout in ms (default: 120000)
     MAX_RETRIES                   Maximum API retry attempts (default: 3)
+
+TRANSPORT:
+    PARALLAX_TRANSPORT            stdio or http (default: stdio). http serves
+                                  Streamable HTTP at /mcp with a six-tool catalog:
+                                  verify, check, decide, unstick, diverge, elicit
+    PARALLAX_HTTP_BIND            Listen address for http, loopback only
+                                  (default: 127.0.0.1:8787)
+    PARALLAX_HTTP_TOKEN           Bearer token every http request must carry;
+                                  REQUIRED for http, at least 32 characters,
+                                  never logged
+    PARALLAX_HTTP_ALLOWED_HOSTS   Comma-separated Host values allowed besides
+                                  localhost, 127.0.0.1 and ::1
 
 CAPABILITY GATES (absent = the tools are not in the catalog at all):
     VOYAGE_API_KEY                Enables the memory tools (save/recall/forget/surface)

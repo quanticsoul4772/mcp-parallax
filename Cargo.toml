@@ -30,7 +30,7 @@ test = true
 
 [dependencies]
 # Async runtime
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time", "process", "signal"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -51,7 +51,10 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Validated by examples/spike_roundtrip.rs (first on 1.7.0): Json<T> emits outputSchema +
 # structured_content (T005/T006). Re-run the spike before any major bump.
-rmcp = { version = "3.11.0", features = ["server", "macros", "transport-io", "schemars"] }
+rmcp = { version = "3.11.0", features = ["server", "macros", "transport-io", "schemars", "transport-streamable-http-server"] }
+# Hosts rmcp's StreamableHttpService for PARALLAX_TRANSPORT=http
+# (docs/decisions/http-transport.md D1).
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 schemars = "1.2.1"
 jsonschema = "0.63.1"
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }

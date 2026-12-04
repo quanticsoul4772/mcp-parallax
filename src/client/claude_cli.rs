@@ -358,7 +358,11 @@ pub async fn check_cli(config: &Config, runner: &dyn CliRunner) -> Result<String
         program: config.claude_cli_path.clone(),
         args: vec!["--version".into()],
         stdin: String::new(),
-        env_remove: Vec::new(),
+        // The same names every `claude -p` call removes (review finding 5).
+        env_remove: invocation::ENV_REMOVE
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
         env_set: Vec::new(),
         cwd: std::env::temp_dir(),
         timeout: Duration::from_secs(10),
@@ -1022,6 +1026,33 @@ mod tests {
             });
         let version = check_cli(&version_config(), &runner).await.unwrap();
         assert_eq!(version, "2.1.330 (Claude Code)");
+    }
+
+    /// Review finding 5: the `--version` child gets the same variables
+    /// removed as every `claude -p` call, the HTTP token among them.
+    #[tokio::test]
+    async fn the_startup_check_removes_the_same_variables_as_a_call() {
+        let mut runner = crate::traits::runner::MockCliRunner::new();
+        runner
+            .expect_run()
+            .withf(|req| {
+                [
+                    "PARALLAX_HTTP_TOKEN",
+                    "TYPESAFE_API_KEY",
+                    "ANTHROPIC_API_KEY",
+                ]
+                .iter()
+                .all(|name| req.env_remove.iter().any(|v| v == name))
+            })
+            .times(1)
+            .returning(|_| {
+                Ok(crate::traits::runner::CliOutput {
+                    exit_code: Some(0),
+                    stdout: "2.1.330 (Claude Code)\n".into(),
+                    stderr: String::new(),
+                })
+            });
+        check_cli(&version_config(), &runner).await.unwrap();
     }
 
     /// 060 T023 (US4 scenario 1, FR-007): a CLI that cannot start, or exits
