@@ -410,6 +410,18 @@
             "type": "integer",
             "minimum": 0
           },
+          "claims_ranked_out": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Claims left unverified because they ranked below the depth's verification cap; not counted in claims_dropped."
+          },
+          "claim_rerank_skipped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a needed claim ranking did not run, so every claim went to verification, or null."
+          },
           "claims_verified": {
             "type": "integer",
             "minimum": 0
@@ -453,6 +465,8 @@
           "flagged_pages",
           "claims_extracted",
           "claims_after_dedup",
+          "claims_ranked_out",
+          "claim_rerank_skipped",
           "claims_verified",
           "claims_dropped",
           "tokens",

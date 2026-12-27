@@ -338,7 +338,9 @@ runs use about 80% of the 5.5 M token budget.
 research reranks the fetched pages against the question with Voyage
 `rerank-3` and extracts claims only from the top 5 / 15 / 35 by depth; a
 failed or late rerank reads every page and records why in
-`stats.rerank_skipped`. Records gain `pages_fetched`/`pages_kept`; rerank
+`stats.rerank_skipped`. Since 2026-12-27 the claims are ranked too
+(`src/research/claim_rank.rs`): at most 20 / 60 / 140 are verified, multi-source
+claims first, and extraction sees the question. Records gain `pages_fetched`/`pages_kept`; rerank
 tokens are priced but kept out of the model-token totals. A live run on
 claude_cli read 40% fewer pages (141 → 85), all answers grounded; the
 standard-depth time limit fails with or without the reranker (claude_cli

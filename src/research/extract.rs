@@ -22,14 +22,25 @@ pub fn capped_text(text: &str) -> String {
     text.trim().chars().take(EXTRACT_TEXT_MAX_CHARS).collect()
 }
 
-/// The extraction mode's prompt template (placeholders: title, text).
+/// The extraction mode's prompt template (placeholders: `max_claims`,
+/// question, title, text).
+///
+/// It carries the question so that off-topic claims are not extracted and
+/// then paid for again at verification, and asks for the most useful first
+/// because [`crate::research::claim_rank`] orders by that position when no
+/// reranker is configured.
 pub const EXTRACT_PROMPT_TEMPLATE: &str = "\
-You extract falsifiable claims from one web page. A falsifiable claim is a \
-single, self-contained factual statement that could in principle be proven \
-wrong — not an opinion, recommendation, or vague generality. Rewrite each \
-claim to stand alone without the page context. Extract only claims the page \
-actually asserts. If the page asserts nothing falsifiable, return an empty \
-list.\n\nPage title: <<title>>\n\nPage text:\n<<text>>";
+You extract falsifiable claims from one web page, for a research run on the \
+question below. A falsifiable claim is a single, self-contained factual \
+statement that could in principle be proven wrong — not an opinion, \
+recommendation, or vague generality. Rewrite each claim to stand alone \
+without the page context. Extract only claims the page actually asserts, and \
+only those that bear on the question: a direct answer, evidence, needed \
+background, or anything that contradicts the question's premise. Never \
+answer the question yourself or bend a claim to fit it. List the most useful \
+claims first, at most <<max_claims>>. If the page asserts nothing that bears \
+on the question, return an empty list.\n\nQuestion: <<question>>\n\n\
+Page title: <<title>>\n\nPage text:\n<<text>>";
 
 /// One source's page: title (provider metadata or URL fallback) + text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +58,8 @@ pub struct ExtractOut {
     pub claims: Vec<String>,
 }
 
-/// Extract falsifiable claims from one readable page: one model call,
+/// Extract the falsifiable claims in one readable page that bear on
+/// `question`, most useful first: one model call,
 /// constrained to `{claims: [string]}`, capped at
 /// [`MAX_CLAIMS_PER_SOURCE`], blank entries dropped.
 ///
@@ -58,10 +70,14 @@ pub struct ExtractOut {
 pub async fn extract_claims(
     client: &dyn ModelClient,
     mode: &CorrectiveMode,
+    question: &str,
     page: &ReadablePage,
 ) -> Result<(Vec<String>, u64, u64), AppError> {
     let prompt = mode
         .prompt_template
+        .replace("<<max_claims>>", &MAX_CLAIMS_PER_SOURCE.to_string())
+        // Before the page's own text, so a page cannot carry the placeholder.
+        .replace("<<question>>", question.trim())
         .replace("<<title>>", &page.title)
         .replace("<<text>>", &page.text);
 
@@ -103,6 +119,10 @@ mod tests {
         let mut client = MockModelClient::new();
         client.expect_complete().times(1).returning(|prompt, _| {
             assert!(prompt.contains("Page title: T"));
+            assert!(prompt.contains("Question: does it hold?"));
+            assert!(prompt.contains("at most 12."));
+            // The page's own placeholder is left as text.
+            assert!(prompt.ends_with("body <<question>>"), "{prompt}");
             let many: Vec<String> = (0..20).map(|i| format!("claim {i}")).collect();
             let mut claims = vec![" padded ".to_string(), "  ".to_string()];
             claims.extend(many);
@@ -116,9 +136,9 @@ mod tests {
 
         let page = ReadablePage {
             title: "T".into(),
-            text: "body".into(),
+            text: "body <<question>>".into(),
         };
-        let (claims, inp, out) = extract_claims(&client, &extract_mode(), &page)
+        let (claims, inp, out) = extract_claims(&client, &extract_mode(), " does it hold? ", &page)
             .await
             .unwrap();
         assert_eq!(claims.len(), MAX_CLAIMS_PER_SOURCE);

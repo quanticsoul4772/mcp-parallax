@@ -234,6 +234,12 @@ pub struct Stats {
     pub claims_extracted: u32,
     /// Claims after semantic dedup.
     pub claims_after_dedup: u32,
+    /// Claims left unverified because they ranked below the depth's
+    /// verification cap; not counted in `claims_dropped`.
+    pub claims_ranked_out: u32,
+    /// Why a needed claim ranking did not run, so every claim went to
+    /// verification, or null.
+    pub claim_rerank_skipped: Option<String>,
     /// Claims that completed verification.
     pub claims_verified: u32,
     /// Claims dropped (refuted, failed verification calls, or unprocessed at
