@@ -22,6 +22,9 @@
 //! cargo run --release --example jev_backtest -- turn-signals-compare <model> (live, model calls)
 //! cargo run --release --example jev_backtest -- turn-signals-report <from> <to>
 //! cargo run --release --example jev_backtest -- turn-signals-order [rows] [cutoff] (live, Jev)
+//! cargo run --release --example jev_backtest -- work-report-plan <turns>
+//! cargo run --release --example jev_backtest -- work-report-run <turns> <max-usd> (live, model calls)
+//! cargo run --release --example jev_backtest -- work-report-score
 //! ```
 //!
 //! The database is `DATABASE_PATH` (default `./data/parallax.db`). Noise,
@@ -56,6 +59,7 @@ mod live;
 mod offline;
 mod order_check;
 mod rebuild;
+mod report_probe;
 
 use mcp_parallax::config::Config;
 use mcp_parallax::storage::SqliteStorage;
@@ -71,7 +75,9 @@ fn usage() {
          turn-signals-report <from> <to> | \
          turn-signals-order [rows] [cutoff] | \
          research-claims-threshold | research-claims-confirm | \
-         research-claims-074-threshold | research-claims-074-confirm>"
+         research-claims-074-threshold | research-claims-074-confirm | \
+         work-report-plan <turns> | work-report-run <turns> <max-usd> | \
+         work-report-score>"
     );
 }
 
@@ -100,7 +106,9 @@ async fn main() {
         | "research-claims-threshold"
         | "research-claims-confirm"
         | "research-claims-074-threshold"
-        | "research-claims-074-confirm" => {
+        | "research-claims-074-confirm"
+        | "work-report-plan"
+        | "work-report-run" => {
             let storage = SqliteStorage::connect(&config.database_path)
                 .await
                 .expect("database");
@@ -136,6 +144,10 @@ async fn main() {
                     let to = args.get(2).expect("a to date (YYYY-MM-DD)");
                     labels::report(&storage, from, to).await;
                 }
+                // The work report check's first measurement.
+                "work-report-plan" | "work-report-run" => {
+                    report_probe::live(command, &args, &storage, &config).await;
+                }
                 "report" => offline::report(&storage).await,
                 "noise" => live::noise(&config, &storage, rows(1)).await,
                 "order" => live::order(&config, &storage, rows(1)).await,
@@ -143,6 +155,7 @@ async fn main() {
                 _ => live::self_agreement(&config, &storage, rows(1)).await,
             }
         }
+        "work-report-score" => report_probe::score(),
         "reproduce" => {
             let path = args.get(1).map_or(rebuild::RESULTS_FILE, String::as_str);
             match mcp_parallax::jev::measure::read_results(std::path::Path::new(path), true) {

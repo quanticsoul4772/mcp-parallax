@@ -13,6 +13,12 @@ arc.
 
 ### Added
 
+* **Work report check, first measurement** — an experiment, not a feature: nothing in the server changes. The design
+  (`claudedocs/experiments/work-report-check/design.md`) fixes the questions and the bar before any data. Three
+  `jev_backtest` subcommands run it on stored turn ends: `work-report-plan` (sizes and a price estimate, no model call),
+  `work-report-run` (one call lists the final message's claims about the session, a second gives each a verdict against
+  a ledger of the session's tool calls and results; capped in dollars, resumable) and `work-report-score`. The ledger
+  and the verdict rules are in `src/checkpoint/ledger.rs` and `src/checkpoint/report_check.rs`. Not yet run.
 * **Research joins claims that say the same thing in different words** — a claim is `confirmed` only when two sources
   state it, but claims were joined only when their wording was identical, and in a live check after the claim ranking
   below none matched and none was confirmed. Pairs of claims from different sources that share enough distinctive words
