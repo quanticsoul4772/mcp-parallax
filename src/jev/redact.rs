@@ -1,8 +1,10 @@
-//! The mandatory redactor in front of every Jev request (064, research D2).
+//! The mandatory redactor in front of every Jev request (064, research D2)
+//! and every Voyage request.
 //!
-//! The client accepts only a [`RedactedState`], and the only way to make one
-//! is through [`Redactor`], so no request can skip redaction. If redaction
-//! fails, there is no state and nothing is sent.
+//! The Jev client accepts only a [`RedactedState`], and the only way to make
+//! one is through [`Redactor`], so no request can skip redaction. The Voyage
+//! client redacts every text itself, just before sending. If redaction fails,
+//! there is no state and nothing is sent.
 
 use fancy_regex::Regex;
 use std::collections::BTreeMap;
@@ -14,6 +16,11 @@ pub const MARKER: &str = "[REDACTED]";
 /// The largest state redacted, in characters. Larger input is refused before
 /// any matching; it would exceed Jev's 64k-token request limit anyway.
 pub const MAX_INPUT_CHARS: usize = 200_000;
+
+/// How much of the end of clipped text [`Redactor::redact_clipped`] drops: a
+/// secret cut in two by the clip no longer looks like one, so its first part
+/// would be left in.
+const CLIP_MARGIN_CHARS: usize = 4_096;
 
 /// Secret values shorter than this are not matched: a short value such as
 /// `1` would redact ordinary text.
@@ -39,6 +46,14 @@ pub enum RedactError {
     /// A pattern failed to compile or to run.
     #[error("redaction pattern failed: {0}")]
     Pattern(String),
+}
+
+impl RedactError {
+    /// The error a Voyage call ends with when its text could not be redacted.
+    #[must_use]
+    pub fn unsent(self) -> crate::error::AppError {
+        crate::error::AppError::EmbeddingProvider(format!("nothing sent: {self}"))
+    }
 }
 
 /// Text that has been through the redactor. Its fields are private, so it
@@ -190,27 +205,61 @@ impl Redactor {
         })
     }
 
+    /// Redact plain text, shortening it instead of refusing it when it is over
+    /// [`MAX_INPUT_CHARS`]. For the Voyage requests, where Voyage drops what
+    /// is past the model's own limit anyway and an error would switch the
+    /// pre-action memory check off for large inputs.
+    ///
+    /// # Errors
+    ///
+    /// [`RedactError::Pattern`] when a pattern fails.
+    pub fn redact_clipped(&self, text: &str) -> Result<RedactedState, RedactError> {
+        let mut redactions = 0;
+        let text = self.redact_text_clipped(text, &mut redactions)?;
+        Ok(RedactedState {
+            text,
+            json: None,
+            redactions,
+        })
+    }
+
+    /// [`Redactor::redact_json`] with each string shortened as
+    /// [`Redactor::redact_clipped`] does, so size is never an error.
+    ///
+    /// # Errors
+    ///
+    /// [`RedactError::Pattern`] when a pattern fails.
+    pub fn redact_json_clipped(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<RedactedState, RedactError> {
+        let mut redactions = 0;
+        let value = map_strings(value, &mut |s| self.redact_text_clipped(s, &mut redactions))?;
+        Ok(RedactedState {
+            text: value.to_string(),
+            json: Some(value),
+            redactions,
+        })
+    }
+
+    fn redact_text_clipped(&self, text: &str, count: &mut usize) -> Result<String, RedactError> {
+        let Some((end, _)) = text.char_indices().nth(MAX_INPUT_CHARS) else {
+            return self.redact_text(text, count);
+        };
+        let mut clipped = self.redact_text(&text[..end], count)?;
+        let keep = clipped.chars().count().saturating_sub(CLIP_MARGIN_CHARS);
+        if let Some((at, _)) = clipped.char_indices().nth(keep) {
+            clipped.truncate(at);
+        }
+        Ok(clipped)
+    }
+
     fn redact_value(
         &self,
         value: &serde_json::Value,
         count: &mut usize,
     ) -> Result<serde_json::Value, RedactError> {
-        use serde_json::Value;
-        Ok(match value {
-            Value::String(s) => Value::String(self.redact_text(s, count)?),
-            Value::Array(items) => Value::Array(
-                items
-                    .iter()
-                    .map(|v| self.redact_value(v, count))
-                    .collect::<Result<_, _>>()?,
-            ),
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(k, v)| Ok((k.clone(), self.redact_value(v, count)?)))
-                    .collect::<Result<_, RedactError>>()?,
-            ),
-            other => other.clone(),
-        })
+        map_strings(value, &mut |s| self.redact_text(s, count))
     }
 
     fn redact_text(&self, text: &str, count: &mut usize) -> Result<String, RedactError> {
@@ -232,6 +281,29 @@ impl Redactor {
         }
         replace(&rules.entropy, &text, count, is_high_entropy)
     }
+}
+
+/// `value` with every string value passed through `f`; keys are kept.
+fn map_strings(
+    value: &serde_json::Value,
+    f: &mut dyn FnMut(&str) -> Result<String, RedactError>,
+) -> Result<serde_json::Value, RedactError> {
+    use serde_json::Value;
+    Ok(match value {
+        Value::String(s) => Value::String(f(s)?),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| map_strings(v, f))
+                .collect::<Result<_, _>>()?,
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| Ok((k.clone(), map_strings(v, f)?)))
+                .collect::<Result<_, RedactError>>()?,
+        ),
+        other => other.clone(),
+    })
 }
 
 fn check_size(text: &str) -> Result<(), RedactError> {
@@ -471,6 +543,39 @@ mod tests {
             redactor().redact(&over),
             Err(RedactError::TooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn clipped_text_under_the_cap_is_redacted_and_kept_whole() {
+        let secret = cat(&["sk-", "test", "Env", "Value", "123"]);
+        let out = redactor()
+            .redact_clipped(&format!("the key is {secret} here"))
+            .unwrap();
+        assert_eq!(out.as_str(), format!("the key is {MARKER} here"));
+    }
+
+    /// A secret that straddles the clip is not recognized as one, so the
+    /// clipped end must go with it.
+    #[test]
+    fn a_secret_cut_by_the_clip_leaves_no_part_behind() {
+        let secret = cat(&["sk-", "test", "Env", "Value", "123"]);
+        let filler = "a ".repeat((MAX_INPUT_CHARS - 10) / 2);
+        let text = format!("{filler}{secret} and more");
+        let out = redactor().redact_clipped(&text).unwrap();
+        assert!(!out.as_str().contains("sk-"));
+        assert!(out.as_str().len() > MAX_INPUT_CHARS - 5_000);
+        assert!(out.as_str().len() < MAX_INPUT_CHARS);
+    }
+
+    #[test]
+    fn oversized_json_strings_are_clipped_and_redacted_not_refused() {
+        let secret = cat(&["sk-", "test", "Env", "Value", "123"]);
+        let content = format!("{secret} {}", "a ".repeat(MAX_INPUT_CHARS));
+        let state = serde_json::json!({ "file_path": "x.txt", "content": content });
+        let out = redactor().redact_json_clipped(&state).unwrap();
+        assert!(!out.as_str().contains(&secret));
+        assert!(out.as_str().contains("x.txt"));
+        assert_eq!(out.redactions(), 1);
     }
 
     #[test]

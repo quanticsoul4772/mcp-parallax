@@ -5,6 +5,9 @@
 //! `input_type` (document vs query) is the only knob retrieval quality hangs
 //! on (research.md 003 D2).
 //!
+//! Every text is redacted here, just before it is sent, so no caller can skip
+//! it. What the caller stores or compares locally is not changed.
+//!
 //! Retry policy mirrors [`crate::client::AnthropicClient`]: HTTP 429/5xx and
 //! transport errors retry with exponential backoff up to `MAX_RETRIES`; a
 //! per-request timeout is terminal (`Timeout`); other 4xx are terminal
@@ -12,6 +15,7 @@
 
 use crate::config::Config;
 use crate::error::AppError;
+use crate::jev::redact::{RedactError, Redactor};
 use crate::traits::embedder::{Embedder, Embedding};
 use crate::traits::rerank::{RerankResult, Reranker};
 use serde::de::DeserializeOwned;
@@ -34,6 +38,7 @@ pub struct VoyageClient {
     timeout_ms: u64,
     max_retries: u32,
     backoff_base_ms: u64,
+    redactor: Redactor,
 }
 
 impl VoyageClient {
@@ -68,6 +73,7 @@ impl VoyageClient {
             timeout_ms: config.request_timeout_ms,
             max_retries: config.max_retries,
             backoff_base_ms: 200,
+            redactor: Redactor::from_env(),
         })
     }
 
@@ -77,6 +83,14 @@ impl VoyageClient {
     pub const fn with_backoff_base_ms(mut self, ms: u64) -> Self {
         self.backoff_base_ms = ms;
         self
+    }
+
+    /// `text` as it may leave the machine. A failure means nothing is sent.
+    fn redacted(&self, text: &str) -> Result<String, AppError> {
+        self.redactor
+            .redact_clipped(text)
+            .map(|state| state.as_str().to_string())
+            .map_err(RedactError::unsent)
     }
 
     async fn send_once(&self, endpoint: &str, body: &Value) -> Result<reqwest::Response, AppError> {
@@ -102,7 +116,7 @@ impl VoyageClient {
 
     async fn embed(&self, text: &str, input_type: &str) -> Result<Embedding, AppError> {
         let body = json!({
-            "input": [text],
+            "input": [self.redacted(text)?],
             "model": self.model,
             "input_type": input_type,
         });
@@ -184,9 +198,13 @@ impl Embedder for VoyageClient {
 #[async_trait::async_trait]
 impl Reranker for VoyageClient {
     async fn rerank(&self, query: &str, documents: &[String]) -> Result<RerankResult, AppError> {
+        let sent: Vec<String> = documents
+            .iter()
+            .map(|d| self.redacted(d))
+            .collect::<Result<_, _>>()?;
         let body = json!({
-            "query": query,
-            "documents": documents,
+            "query": self.redacted(query)?,
+            "documents": sent,
             "model": RERANK_MODEL,
             "truncation": true,
         });
@@ -449,6 +467,50 @@ mod tests {
         let query = client.embed_query("some text").await.unwrap();
         assert_eq!(query.vector, vec![2.0]);
         assert_eq!(Embedder::model_id(&client), "voyage-4");
+    }
+
+    /// Secrets never reach Voyage: every text in every request is redacted.
+    /// The request count proves each call was sent, not refused.
+    #[tokio::test]
+    async fn every_text_is_redacted_before_it_is_sent() {
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(&[1.0], 1)))
+            .mount(&mock)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/rerank"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [
+                    {"index": 0, "relevance_score": 0.9},
+                    {"index": 1, "relevance_score": 0.1}
+                ],
+                "usage": {"total_tokens": 1}
+            })))
+            .mount(&mock)
+            .await;
+
+        // By pattern, and by exact value from the environment.
+        let by_name = ["hun", "ter", "2x"].concat();
+        let by_value = ["plain", "secret", "value"].concat();
+        let text = format!("connect with password={by_name} or {by_value} today");
+        let mut client = client_for(&mock);
+        client.redactor = Redactor::new(vec![by_value.clone()]);
+
+        client.embed_document(&text).await.unwrap();
+        client.embed_query(&text).await.unwrap();
+        let documents = vec!["clean".to_string(), text.clone()];
+        client.rerank(&text, &documents).await.unwrap();
+
+        let requests = mock.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        for request in requests {
+            let body = String::from_utf8(request.body).unwrap();
+            assert!(!body.contains(&by_name), "{body}");
+            assert!(!body.contains(&by_value), "{body}");
+            assert!(body.contains("connect with password=[REDACTED] or [REDACTED] today"));
+        }
     }
 
     #[tokio::test]
