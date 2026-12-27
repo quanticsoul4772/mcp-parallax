@@ -188,7 +188,9 @@ async fn main() {
                 println!(
                     "[{elapsed}ms]{} {question}\n   confidence {:.2}; {} findings, {} sources, \
                      {} gaps; stopped_early={} ({:?}); Exa cost {exa_cost}\n   \
-                     pages kept {kept} of {fetched} fetched; rerank_skipped {:?}\n   -> {}\n",
+                     pages kept {kept} of {fetched} fetched; rerank_skipped {:?}\n   \
+                     claims verified {} of {} distinct ({} ranked out; claim_rerank_skipped \
+                     {:?}); {} confirmed; {} tokens\n   -> {}\n",
                     if ok { "" } else { " ** UNGROUNDED **" },
                     result.confidence,
                     result.key_findings.len(),
@@ -197,6 +199,16 @@ async fn main() {
                     result.stats.stopped_early,
                     result.stats.stop_reason,
                     result.stats.rerank_skipped,
+                    result.stats.claims_verified,
+                    result.stats.claims_after_dedup,
+                    result.stats.claims_ranked_out,
+                    result.stats.claim_rerank_skipped,
+                    result
+                        .key_findings
+                        .iter()
+                        .filter(|f| f.support == mcp_parallax::research::Support::Confirmed)
+                        .count(),
+                    result.stats.tokens,
                     result.answer.chars().take(220).collect::<String>()
                 );
                 for flagged in &result.stats.flagged_pages {

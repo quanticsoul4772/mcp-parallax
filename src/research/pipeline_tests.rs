@@ -3595,6 +3595,8 @@ mod jev_shadow {
 
 // ---- 065 T013: the injection screen in the pipeline --------------------------
 
+#[path = "pipeline_tests/claim_ranking.rs"]
+mod claim_ranking;
 #[path = "pipeline_tests/jev_injection.rs"]
 mod jev_injection;
 #[path = "pipeline_tests/jev_settle.rs"]

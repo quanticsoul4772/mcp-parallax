@@ -170,6 +170,19 @@ B is still fetching — the parent note's "pipeline by default"):
    can't.
 3. **Verdict + confidence** (§4.1).
 
+> **Amendment 2026-12-27: rank, then verify.** Extraction now receives the
+> question and returns only claims that bear on it, most useful first. When a
+> run has more unique claims than its depth's cap (20 quick, 60 standard, 140
+> deep: four per page kept after the page rerank) and a reranker is configured,
+> the claims are reranked against the question and its sub-questions and only
+> the top ones are verified. Claims with two or more sources rank first: only
+> they can be `confirmed`. Claims left out are counted in
+> `stats.claims_ranked_out`; a failed ranking verifies every claim and says why
+> in `stats.claim_rerank_skipped`. Without a reranker there is no cap. Nine
+> recorded standard runs verified about 165 claims each and confirmed 1.5% of
+> them. The caps are chosen from those counts; their effect on answers is not
+> yet measured.
+
 > **Amendment 2026-12-02 (feature 073): Jev first.** With research claims `on`
 > and a pinned threshold, each claim not excluded in code asks Jev first
 > (500 ms, capped by the run's time left). When every source answers

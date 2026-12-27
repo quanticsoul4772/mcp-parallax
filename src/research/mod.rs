@@ -6,6 +6,7 @@
 //! [`verdict`] and [`grounding`], never by the model — the model writes only
 //! the answer prose (research.md 004 D7).
 
+pub(crate) mod claim_rank;
 pub mod contract;
 pub mod evidence;
 pub mod extract;
@@ -59,6 +60,9 @@ pub struct DepthTier {
     /// Pages kept for extraction after a rerank (061 D3); always below
     /// `max_sources`.
     pub keep_sources: usize,
+    /// Claims verified after a claim rerank: four per kept page, a third of
+    /// what those pages may yield. Applies only when the ranking ran.
+    pub verify_claims: usize,
     /// Verification votes per claim.
     pub verify_k: u8,
     /// Default wall-clock ceiling.
@@ -154,6 +158,7 @@ impl Depth {
                 angles: 3,
                 max_sources: 8,
                 keep_sources: 5,
+                verify_claims: 20,
                 verify_k: 1,
                 default_deadline_ms: 120_000,
                 // Raised 150k -> 350k (2026-07-24), derived from this tier's
@@ -193,6 +198,7 @@ impl Depth {
                 angles: 5,
                 max_sources: 25,
                 keep_sources: 15,
+                verify_claims: 60,
                 verify_k: 2,
                 default_deadline_ms: 240_000,
                 // 450_000 -> 1_600_000 (033). The tier's own structural
@@ -218,6 +224,7 @@ impl Depth {
                 angles: 8,
                 max_sources: 60,
                 keep_sources: 35,
+                verify_claims: 140,
                 verify_k: 3,
                 default_deadline_ms: 480_000,
                 // 1_000_000 -> 5_500_000 (033): 60 x 12 x 3 x 2_508 =
@@ -439,6 +446,17 @@ mod tests {
                 depth.tier().keep_sources < depth.tier().max_sources,
                 "{depth:?}"
             );
+        }
+    }
+
+    /// Each depth verifies at most four claims per kept page.
+    #[test]
+    fn claim_caps_are_four_per_kept_page() {
+        let caps = [Depth::Quick, Depth::Standard, Depth::Deep].map(|d| d.tier().verify_claims);
+        assert_eq!(caps, [20, 60, 140]);
+        for depth in [Depth::Quick, Depth::Standard, Depth::Deep] {
+            let tier = depth.tier();
+            assert_eq!(tier.verify_claims, tier.keep_sources * 4, "{depth:?}");
         }
     }
 

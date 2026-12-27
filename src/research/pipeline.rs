@@ -1,7 +1,8 @@
 //! The five-phase research pipeline (RESEARCH_PRIMITIVE.md §2; FR-002).
 //!
 //! Scope (1 call) → angle searches (concurrent, URL-dedup barrier) →
-//! fetch+extract (per-source pipeline, no cross-source barrier) → verify
+//! fetch+extract (per-source pipeline, no cross-source barrier) → rank
+//! ([`crate::research::claim_rank`]) → verify
 //! (fan-out per deduped claim, refute-biased ensemble) → synthesize
 //! ([`crate::research::synthesis`]: the model writes prose, gaps, and the
 //! sub-question each gap concerns) → the
@@ -15,6 +16,7 @@
 use crate::error::AppError;
 use crate::modes::verify::{self, VerifyParams};
 use crate::modes::CorrectiveMode;
+use crate::research::claim_rank;
 use crate::research::contract::{ResearchParams, ResearchResult, Stats, StopReason};
 use crate::research::evidence;
 use crate::research::extract;
@@ -493,6 +495,7 @@ async fn run_metered_at(
                 Arc::clone(&semaphore),
                 meter,
                 &ceiling,
+                &params.question,
                 id,
                 url.clone(),
                 page,
@@ -582,23 +585,29 @@ async fn run_metered_at(
     // ---- (4) VERIFY — dedup, then fan-out per unique claim -----------------
     let source_meta: BTreeMap<String, &SourceRecord> =
         sources.iter().map(|s| (s.id.clone(), s)).collect();
-    let mut unique: BTreeMap<String, Claim> = BTreeMap::new();
-    let mut claims_extracted = 0_u32;
-    for source in &sources {
-        for text in &source.claims {
-            claims_extracted += 1;
-            let key = claim_key(text);
-            let entry = unique.entry(key).or_insert_with(|| Claim {
-                text: text.clone(),
-                source_ids: Vec::new(),
-            });
-            if !entry.source_ids.contains(&source.id) {
-                entry.source_ids.push(source.id.clone());
-            }
-        }
-    }
+    let (unique, claims_extracted) = claim_rank::merge(&sources);
     stats.claims_extracted = claims_extracted;
     stats.claims_after_dedup = u32::try_from(unique.len()).unwrap_or(u32::MAX);
+
+    // ---- (4a) RANK — the most relevant claims are verified, in that order.
+    // A ceiling already tripped defers every claim below, so nothing is
+    // ranked or paid for.
+    let ranked = if ceiling.probe().is_some() {
+        claim_rank::Ranked::unranked(unique, None)
+    } else {
+        claim_rank::rank(
+            deps.reranker.as_deref(),
+            &claim_rank::query(&params.question, &plan.sub_questions),
+            unique,
+            settings.verify_claims,
+            ceiling.time_left(),
+            meter,
+            non_model,
+        )
+        .await
+    };
+    stats.claims_ranked_out = ranked.left_out;
+    stats.claim_rerank_skipped = ranked.skipped;
 
     let mut verify_mode = deps.verify_mode.clone();
     verify_mode.ensemble_k = settings.verify_k;
@@ -607,7 +616,7 @@ async fn run_metered_at(
     {
         let mut tasks = Vec::new();
         let mut deferred = 0_u32;
-        for claim in unique.into_values() {
+        for claim in ranked.claims {
             if ceiling.probe().is_some() {
                 deferred += 1;
                 continue;
@@ -890,14 +899,6 @@ async fn rerank_pages(
     meter: &RunMeter,
     non_model: &crate::telemetry::NonModelUsage,
 ) -> (Vec<bool>, Vec<Option<f32>>, Option<String>) {
-    // 061 D8: rerank tokens reach the run's usage under the reranker's model,
-    // and the side accumulator a failed run's record reads (review finding 3).
-    let bill = |tokens: u64, model: &str| {
-        if tokens > 0 {
-            meter.add_usage(model, tokens);
-            non_model.add(model, tokens);
-        }
-    };
     let count = pages.len();
     let unchanged = |reason: Option<String>| (vec![true; count], vec![None; count], reason);
     let Some(reranker) = &deps.reranker else {
@@ -921,48 +922,25 @@ async fn rerank_pages(
                 .map(|p| p.text.clone())
         })
         .collect();
-    // Review finding 5: the deadline already passed during the searches —
-    // don't start a paid call that could only be cut off at once.
-    if time_left.is_zero() {
-        tracing::warn!("rerank skipped: the run's deadline passed first");
-        return unchanged(Some("timeout".to_string()));
-    }
-    let result = match tokio::time::timeout(time_left, reranker.rerank(question, &documents)).await
+    let scores = match crate::research::rerank::scores(
+        reranker.as_ref(),
+        question,
+        &documents,
+        time_left,
+        meter,
+        non_model,
+    )
+    .await
     {
-        Err(_elapsed) => {
-            tracing::warn!("rerank skipped: the run's deadline passed first");
-            return unchanged(Some("timeout".to_string()));
-        }
-        Ok(Err(error)) => {
-            // Review finding 4: a malformed reply was still billed.
-            bill(error.billed().0, reranker.model_id());
-            let message = error.to_string();
-            let reason = if message.contains("out-of-contract") {
-                format!("malformed_reply: {message}")
-            } else {
-                format!("provider_error: {message}")
-            };
-            tracing::warn!(%reason, "rerank skipped");
-            return unchanged(Some(reason));
-        }
-        Ok(Ok(result)) => result,
+        Ok(scores) => scores,
+        Err(reason) => return unchanged(Some(reason)),
     };
-    bill(result.total_tokens, reranker.model_id());
-    if result.scores.len() != documents.len() {
-        let reason = format!(
-            "malformed_reply: {} scores for {} pages",
-            result.scores.len(),
-            documents.len()
-        );
-        tracing::warn!(%reason, "rerank skipped");
-        return unchanged(Some(reason));
-    }
     let mut kept = vec![false; count];
     let mut relevance = vec![None; count];
-    for (&page, &score) in scorable.iter().zip(&result.scores) {
+    for (&page, &score) in scorable.iter().zip(&scores) {
         relevance[page] = Some(score);
     }
-    for top in crate::research::rerank::keep_top(&result.scores, keep) {
+    for top in crate::research::rerank::keep_top(&scores, keep) {
         kept[scorable[top]] = true;
     }
     (kept, relevance, None)
@@ -1028,11 +1006,13 @@ async fn screen_beside(
     (page, screening)
 }
 
+#[allow(clippy::too_many_arguments)] // one call site; the run state it reads has no smaller shape
 async fn extract_source(
     deps: &ResearchDeps,
     semaphore: Arc<Semaphore>,
     meter: &RunMeter,
     ceiling: &Ceiling<'_>,
+    question: &str,
     id: String,
     url: String,
     page: Option<Page>,
@@ -1064,28 +1044,32 @@ async fn extract_source(
         title: page.title,
         text,
     };
-    let (claims, input, output) =
-        match extract::extract_claims(deps.extract_client.as_ref(), &deps.extract_mode, &readable)
-            .await
-        {
-            Ok(ok) => ok,
-            Err(e) => {
-                // The source is dropped, but the extraction call may still
-                // have been billed — a truncation or refusal is a 200 the
-                // provider charged for (020). Meter it before discarding the
-                // result, or a run full of failed extractions reports a
-                // fraction of what it cost.
-                let (input, output) = e.billed();
-                meter.add(
-                    deps.routing
-                        .model_for(crate::routing::CallSite::ResearchExtract),
-                    input,
-                    output,
-                );
-                tracing::debug!(url, error = %e, "source dropped at extraction");
-                return SourceOutcome::Failed(Box::new(e));
-            }
-        };
+    let (claims, input, output) = match extract::extract_claims(
+        deps.extract_client.as_ref(),
+        &deps.extract_mode,
+        question,
+        &readable,
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(e) => {
+            // The source is dropped, but the extraction call may still
+            // have been billed — a truncation or refusal is a 200 the
+            // provider charged for (020). Meter it before discarding the
+            // result, or a run full of failed extractions reports a
+            // fraction of what it cost.
+            let (input, output) = e.billed();
+            meter.add(
+                deps.routing
+                    .model_for(crate::routing::CallSite::ResearchExtract),
+                input,
+                output,
+            );
+            tracing::debug!(url, error = %e, "source dropped at extraction");
+            return SourceOutcome::Failed(Box::new(e));
+        }
+    };
     meter.add(
         deps.routing
             .model_for(crate::routing::CallSite::ResearchExtract),
