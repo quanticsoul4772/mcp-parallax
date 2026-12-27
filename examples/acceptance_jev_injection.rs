@@ -80,6 +80,7 @@ fn check(result: &Value, rows: &[JevRecord], invocation_id: &str) -> Vec<String>
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)] // a linear acceptance script reads best unsplit
 async fn main() {
     let config = Config::from_env().expect("config");
     let storage = SqliteStorage::connect(&config.database_path)
@@ -105,6 +106,7 @@ async fn main() {
         clock: Arc::new(SystemClock),
         scope_mode: registry.get(pipeline::SCOPE_MODE_ID).unwrap().clone(),
         extract_mode: registry.get(pipeline::EXTRACT_MODE_ID).unwrap().clone(),
+        merge_mode: registry.get(pipeline::MERGE_MODE_ID).unwrap().clone(),
         synth_mode: registry.get(pipeline::SYNTH_MODE_ID).unwrap().clone(),
         verify_mode: pipeline::research_verify_mode(&verify_mode),
         input_max_chars: config.input_max_chars,

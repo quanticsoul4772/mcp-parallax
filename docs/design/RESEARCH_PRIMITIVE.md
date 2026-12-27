@@ -170,6 +170,19 @@ B is still fetching — the parent note's "pipeline by default"):
    can't.
 3. **Verdict + confidence** (§4.1).
 
+> **Amendment 2026-12-27: joining claims by meaning.** Step 1's dedup had only
+> joined identical wording, and in a live check of the ranking below no two
+> claims matched, so none could be `confirmed` (1 and 7 before it, 0 and 0
+> after; two questions, one run each). Claims from different sources that share
+> enough distinctive words and all their numbers are now listed in pairs, at
+> most 120, and one model call names the pairs that state the same fact. Only a
+> pair it names directly is joined. This replaces the planned embedding cosine:
+> word overlap needs no key, and with a model deciding, no cutoff has to be
+> tuned to avoid false joins. A paraphrase that shares few words is missed. A
+> wrong join could still confirm a claim that only one source states; how often
+> that happens is not measured. A failed call leaves the claims apart and says
+> why in `stats.claim_join_skipped`.
+
 > **Amendment 2026-12-27: rank, then verify.** Extraction now receives the
 > question and returns only claims that bear on it, most useful first. When a
 > run has more unique claims than its depth's cap (20 quick, 60 standard, 140
@@ -180,8 +193,8 @@ B is still fetching — the parent note's "pipeline by default"):
 > `stats.claims_ranked_out`; a failed ranking verifies every claim and says why
 > in `stats.claim_rerank_skipped`. Without a reranker there is no cap. Nine
 > recorded standard runs verified about 165 claims each and confirmed 1.5% of
-> them. The caps are chosen from those counts; their effect on answers is not
-> yet measured.
+> them. The caps are chosen from those counts. In the live check the ranked
+> runs used 38% and 40% fewer model tokens; one of the two answers was thinner.
 
 > **Amendment 2026-12-02 (feature 073): Jev first.** With research claims `on`
 > and a pinned threshold, each claim not excluded in code asks Jev first

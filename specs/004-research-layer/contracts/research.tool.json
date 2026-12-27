@@ -410,6 +410,18 @@
             "type": "integer",
             "minimum": 0
           },
+          "claims_joined": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Claims joined into another source's claim that says the same thing in different words."
+          },
+          "claim_join_skipped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the same-meaning check did not run, so only identically worded claims were joined, or null."
+          },
           "claims_ranked_out": {
             "type": "integer",
             "minimum": 0,
@@ -465,6 +477,8 @@
           "flagged_pages",
           "claims_extracted",
           "claims_after_dedup",
+          "claims_joined",
+          "claim_join_skipped",
           "claims_ranked_out",
           "claim_rerank_skipped",
           "claims_verified",

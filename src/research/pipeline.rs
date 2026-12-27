@@ -1,7 +1,8 @@
 //! The five-phase research pipeline (RESEARCH_PRIMITIVE.md §2; FR-002).
 //!
 //! Scope (1 call) → angle searches (concurrent, URL-dedup barrier) →
-//! fetch+extract (per-source pipeline, no cross-source barrier) → rank
+//! fetch+extract (per-source pipeline, no cross-source barrier) → join
+//! ([`crate::research::same_meaning`]) → rank
 //! ([`crate::research::claim_rank`]) → verify
 //! (fan-out per deduped claim, refute-biased ensemble) → synthesize
 //! ([`crate::research::synthesis`]: the model writes prose, gaps, and the
@@ -22,6 +23,7 @@ use crate::research::evidence;
 use crate::research::extract;
 use crate::research::outcome;
 use crate::research::prompts::ScopeOut;
+use crate::research::same_meaning;
 use crate::research::settings::{per_angle_count, validate_params, RunSettings};
 use crate::research::synthesis::{assemble, synthesize_grounded, Synthesized};
 use crate::research::verdict::{self, source_credibility};
@@ -40,7 +42,7 @@ use std::sync::OnceLock;
 use tokio::sync::Semaphore;
 
 pub use crate::research::prompts::{
-    register, research_verify_mode, EXTRACT_MODE_ID, SCOPE_MODE_ID, SYNTH_MODE_ID,
+    register, research_verify_mode, EXTRACT_MODE_ID, MERGE_MODE_ID, SCOPE_MODE_ID, SYNTH_MODE_ID,
 };
 
 /// The research-claims settle configuration (073), resolved at startup.
@@ -82,6 +84,9 @@ pub struct ResearchDeps {
     pub scope_mode: CorrectiveMode,
     /// Extraction mode.
     pub extract_mode: CorrectiveMode,
+    /// Same-meaning claim merge mode; runs on `verify_client`, the other
+    /// judgment over claims.
+    pub merge_mode: CorrectiveMode,
     /// Synthesis mode.
     pub synth_mode: CorrectiveMode,
     /// The verify mode with the refute-biased template; `ensemble_k` is
@@ -587,6 +592,25 @@ async fn run_metered_at(
         sources.iter().map(|s| (s.id.clone(), s)).collect();
     let (unique, claims_extracted) = claim_rank::merge(&sources);
     stats.claims_extracted = claims_extracted;
+    // Claims that say the same thing in different words, so that a fact two
+    // sources state can be confirmed. Not paid for once a ceiling tripped.
+    let unique = if ceiling.probe().is_some() {
+        unique
+    } else {
+        let merged =
+            same_meaning::merge(deps.verify_client.as_ref(), &deps.merge_mode, unique).await;
+        if merged.tokens != (0, 0) {
+            meter.add(
+                deps.routing
+                    .model_for(crate::routing::CallSite::ResearchVerify),
+                merged.tokens.0,
+                merged.tokens.1,
+            );
+        }
+        stats.claims_joined = merged.joined;
+        stats.claim_join_skipped = merged.skipped;
+        merged.claims
+    };
     stats.claims_after_dedup = u32::try_from(unique.len()).unwrap_or(u32::MAX);
 
     // ---- (4a) RANK — the most relevant claims are verified, in that order.

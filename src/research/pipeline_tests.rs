@@ -23,6 +23,8 @@ struct ScriptedClient {
     on_extract: Box<dyn Fn(&str) -> Value + Send + Sync>,
     on_verify: Box<dyn Fn(&str, usize) -> Value + Send + Sync>,
     on_synth: Box<dyn Fn(usize) -> Value + Send + Sync>,
+    /// The pairs the same-meaning check names; none unless a test sets it.
+    same_pairs: Value,
     usage: (u64, u64),
 }
 
@@ -46,6 +48,9 @@ impl crate::traits::client::ModelClient for ScriptedClient {
         } else if prompt.contains("extract falsifiable claims") {
             self.prompts.lock().unwrap().push(prompt.to_string());
             (self.on_extract)(prompt)
+        } else if prompt.contains("compare pairs of factual claims") {
+            self.prompts.lock().unwrap().push(prompt.to_string());
+            json!({ "same_pairs": self.same_pairs })
         } else if prompt.contains("adversarial fact-checker") {
             let nth = {
                 let mut prompts = self.prompts.lock().unwrap();
@@ -89,6 +94,7 @@ fn scripted(
         on_extract: Box::new(on_extract),
         on_verify: Box::new(on_verify),
         on_synth: Box::new(on_synth),
+        same_pairs: json!([]),
         usage: (10, 5),
     })
 }
@@ -134,6 +140,7 @@ fn deps_with_client(
         clock,
         scope_mode: registry.get(SCOPE_MODE_ID).unwrap().clone(),
         extract_mode: registry.get(EXTRACT_MODE_ID).unwrap().clone(),
+        merge_mode: registry.get(MERGE_MODE_ID).unwrap().clone(),
         synth_mode: registry.get(SYNTH_MODE_ID).unwrap().clone(),
         verify_mode,
         input_max_chars: 50_000,
@@ -1274,6 +1281,7 @@ async fn budget_ceiling_stops_new_work_and_synthesizes_early() {
         on_extract: Box::new(|_| panic!("budget tripped before extraction")),
         on_verify: Box::new(|_, _| panic!("budget tripped before verification")),
         on_synth: Box::new(|_| panic!("nothing verified — deterministic answer expected")),
+        same_pairs: json!([]),
         usage: (700, 500),
     });
     // The ceiling is probed between scope and search: no search egress
@@ -3595,6 +3603,8 @@ mod jev_shadow {
 
 // ---- 065 T013: the injection screen in the pipeline --------------------------
 
+#[path = "pipeline_tests/claim_joining.rs"]
+mod claim_joining;
 #[path = "pipeline_tests/claim_ranking.rs"]
 mod claim_ranking;
 #[path = "pipeline_tests/jev_injection.rs"]
