@@ -4,13 +4,15 @@
 
 use crate::error::AppError;
 use crate::modes::{CorrectiveMode, ModeRegistry};
-use crate::research::extract;
+use crate::research::{extract, same_meaning};
 use serde::Deserialize;
 
 /// Registry id of the scope mode.
 pub const SCOPE_MODE_ID: &str = "research_scope";
 /// Registry id of the claim-extraction mode.
 pub const EXTRACT_MODE_ID: &str = "research_extract";
+/// Registry id of the same-meaning claim merge mode.
+pub const MERGE_MODE_ID: &str = "research_merge";
 /// Registry id of the synthesis mode.
 pub const SYNTH_MODE_ID: &str = "research_synthesize";
 
@@ -128,6 +130,15 @@ pub fn register(registry: &mut ModeRegistry) -> Result<(), AppError> {
         "internal: research claim extraction",
         extract::EXTRACT_PROMPT_TEMPLATE,
         extract_schema,
+        1,
+    )?;
+    let merge_schema = serde_json::to_value(schemars::schema_for!(same_meaning::MergeOut))
+        .map_err(|e| AppError::ValidationFailure(format!("schema serialization: {e}")))?;
+    registry.register(
+        MERGE_MODE_ID,
+        "internal: research same-meaning claim merge",
+        same_meaning::MERGE_PROMPT_TEMPLATE,
+        merge_schema,
         1,
     )?;
     let synth_schema = serde_json::to_value(schemars::schema_for!(SynthOut))

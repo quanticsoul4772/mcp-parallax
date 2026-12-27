@@ -35,6 +35,7 @@ impl Ranked {
 }
 
 /// Merge the sources' claims by [`claim_key`], and count them all.
+/// Claims that differ in wording are left to [`crate::research::same_meaning`].
 ///
 /// The order is the one used when nothing scores the claims: multi-source
 /// claims first, then by the best place any source's list gave the claim
@@ -118,7 +119,8 @@ pub async fn rank(
     }
 }
 
-const fn corroborated(claim: &Claim) -> bool {
+/// Several sources state it.
+pub const fn corroborated(claim: &Claim) -> bool {
     claim.source_ids.len() > 1
 }
 

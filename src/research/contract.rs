@@ -232,8 +232,15 @@ pub struct Stats {
     pub flagged_pages: Vec<FlaggedPage>,
     /// Claims extracted across sources.
     pub claims_extracted: u32,
-    /// Claims after semantic dedup.
+    /// Claims left after joining those with the same wording or the same
+    /// meaning.
     pub claims_after_dedup: u32,
+    /// Claims joined into another source's claim that says the same thing in
+    /// different words.
+    pub claims_joined: u32,
+    /// Why the same-meaning check did not run, so only identically worded
+    /// claims were joined, or null.
+    pub claim_join_skipped: Option<String>,
     /// Claims left unverified because they ranked below the depth's
     /// verification cap; not counted in `claims_dropped`.
     pub claims_ranked_out: u32,

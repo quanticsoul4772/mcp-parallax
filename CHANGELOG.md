@@ -13,14 +13,20 @@ arc.
 
 ### Added
 
+* **Research joins claims that say the same thing in different words** — a claim is `confirmed` only when two sources
+  state it, but claims were joined only when their wording was identical, and in a live check after the claim ranking
+  below none matched and none was confirmed. Pairs of claims from different sources that share enough distinctive words
+  and all their numbers now go to one model call per run, on the research verify model, which names the pairs that state
+  the same fact. `stats` gains `claims_joined` and `claim_join_skipped`; a failed call leaves the claims apart and says
+  why. Not yet measured live.
 * **Research verifies its most relevant claims, not all of them** — page extraction now sees the question and returns
   only claims that bear on it, most useful first. With `VOYAGE_API_KEY` set, a run with more distinct claims than its
   depth's cap (20 quick, 60 standard, 140 deep) ranks them with `rerank-3` against the question and its sub-questions
   and verifies only the top ones; claims that several sources share come first, because only those can be confirmed.
   `stats` gains `claims_ranked_out` and `claim_rerank_skipped`; a failed ranking verifies every claim. Without a key
   there is no cap. Claims are verified in that order instead of alphabetically, so a budget or deadline stop now leaves
-  out the least useful ones. Nine recorded standard runs verified about 165 claims each; at 60 the estimate is about
-  half the tokens, not yet measured live. 074's label collection now sees fewer claims per run, and a different mix.
+  out the least useful ones. In a live check of two standard questions, one run each, model tokens fell by 38% and
+  40%. 074's label collection now sees fewer claims per run, and a different mix.
 * **Firmer claim labels and a version 2 claim question** (074) — while research claims are in `shadow` with
   `TYPESAFE_API_KEY` set and 074's two confirmation looks are not both recorded, every research run adds label-only
   verify passes so each Jev-answered claim has four votes (outside the run's deadline and token ceiling) and asks Jev a

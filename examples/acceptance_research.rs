@@ -81,6 +81,7 @@ fn deps(config: &Config) -> ResearchDeps {
         clock: Arc::new(SystemClock),
         scope_mode: registry.get(pipeline::SCOPE_MODE_ID).unwrap().clone(),
         extract_mode: registry.get(pipeline::EXTRACT_MODE_ID).unwrap().clone(),
+        merge_mode: registry.get(pipeline::MERGE_MODE_ID).unwrap().clone(),
         synth_mode: registry.get(pipeline::SYNTH_MODE_ID).unwrap().clone(),
         verify_mode: pipeline::research_verify_mode(&verify_mode),
         input_max_chars: config.input_max_chars,
@@ -189,7 +190,8 @@ async fn main() {
                     "[{elapsed}ms]{} {question}\n   confidence {:.2}; {} findings, {} sources, \
                      {} gaps; stopped_early={} ({:?}); Exa cost {exa_cost}\n   \
                      pages kept {kept} of {fetched} fetched; rerank_skipped {:?}\n   \
-                     claims verified {} of {} distinct ({} ranked out; claim_rerank_skipped \
+                     claims verified {} of {} distinct ({} joined, \
+                     claim_join_skipped {:?}; {} ranked out; claim_rerank_skipped \
                      {:?}); {} confirmed; {} tokens\n   -> {}\n",
                     if ok { "" } else { " ** UNGROUNDED **" },
                     result.confidence,
@@ -201,6 +203,8 @@ async fn main() {
                     result.stats.rerank_skipped,
                     result.stats.claims_verified,
                     result.stats.claims_after_dedup,
+                    result.stats.claims_joined,
+                    result.stats.claim_join_skipped,
                     result.stats.claims_ranked_out,
                     result.stats.claim_rerank_skipped,
                     result

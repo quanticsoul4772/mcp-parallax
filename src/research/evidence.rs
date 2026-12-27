@@ -95,7 +95,7 @@ pub fn evidence_excerpt(text: &str, claim: &str, max_chars: usize) -> String {
 
 /// The distinct lowercase alphanumeric words of `text` counted toward
 /// overlap (length ≥ [`OVERLAP_WORD_MIN_CHARS`]).
-fn overlap_words(text: &str) -> BTreeSet<String> {
+pub(crate) fn overlap_words(text: &str) -> BTreeSet<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= OVERLAP_WORD_MIN_CHARS)

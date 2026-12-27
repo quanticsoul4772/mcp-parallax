@@ -620,6 +620,7 @@ impl Parallax {
                 clock: Arc::clone(&clock),
                 scope_mode: mode(pipeline::SCOPE_MODE_ID)?,
                 extract_mode: mode(pipeline::EXTRACT_MODE_ID)?,
+                merge_mode: mode(pipeline::MERGE_MODE_ID)?,
                 synth_mode: mode(pipeline::SYNTH_MODE_ID)?,
                 verify_mode: pipeline::research_verify_mode(&verify_mode),
                 input_max_chars: config.input_max_chars,

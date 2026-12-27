@@ -16,6 +16,7 @@ pub(crate) mod outcome;
 pub mod pipeline;
 pub mod prompts;
 pub mod rerank;
+pub(crate) mod same_meaning;
 pub mod screen;
 pub(crate) mod settings;
 pub(crate) mod synthesis;
