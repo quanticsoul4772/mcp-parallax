@@ -17,6 +17,8 @@ pub struct RunSettings {
     /// Pages kept for extraction after a rerank (061 D3): the tier's keep
     /// count, never above the run's fetch cap.
     pub(crate) keep_sources: usize,
+    /// Claims verified after a claim rerank (the tier's cap).
+    pub(crate) verify_claims: usize,
     pub(crate) verify_k: u8,
     pub(crate) deadline_ms: u64,
     pub(crate) budget_tokens: u64,
@@ -107,6 +109,7 @@ pub fn validate_params(
         angles: tier.angles,
         max_sources,
         keep_sources: tier.keep_sources.min(max_sources),
+        verify_claims: tier.verify_claims,
         verify_k: tier.verify_k,
         deadline_ms: constraints.deadline_ms.unwrap_or(default_deadline_ms),
         budget_tokens: constraints

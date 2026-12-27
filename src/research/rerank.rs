@@ -1,5 +1,69 @@
-//! Which fetched pages reach extraction after a rerank (061 research.md D3,
-//! D7). Pure: scores in, indices out.
+//! The rerank step shared by research's pages (061) and claims: one bounded,
+//! billed call that never fails the run, and the pure top-K selection
+//! (061 research.md D3, D7).
+
+use crate::research::RunMeter;
+use crate::traits::rerank::Reranker;
+
+/// Score `documents` against `query`, or say why there are no scores.
+///
+/// The named exception to loud failure (061 FR-005): an error, a malformed
+/// reply, or the call outlasting `time_left` returns the reason, and the
+/// caller goes on unranked.
+///
+/// 061 D8: billed tokens reach the run's usage under the reranker's model,
+/// and the side accumulator a failed run's record reads (review finding 3).
+pub(crate) async fn scores(
+    reranker: &dyn Reranker,
+    query: &str,
+    documents: &[String],
+    time_left: std::time::Duration,
+    meter: &RunMeter,
+    non_model: &crate::telemetry::NonModelUsage,
+) -> Result<Vec<f32>, String> {
+    let bill = |tokens: u64| {
+        if tokens > 0 {
+            meter.add_usage(reranker.model_id(), tokens);
+            non_model.add(reranker.model_id(), tokens);
+        }
+    };
+    // Review finding 5: the deadline already passed — don't start a paid
+    // call that could only be cut off at once.
+    if time_left.is_zero() {
+        tracing::warn!("rerank skipped: the run's deadline passed first");
+        return Err("timeout".to_string());
+    }
+    let result = match tokio::time::timeout(time_left, reranker.rerank(query, documents)).await {
+        Err(_elapsed) => {
+            tracing::warn!("rerank skipped: the run's deadline passed first");
+            return Err("timeout".to_string());
+        }
+        Ok(Err(error)) => {
+            // Review finding 4: a malformed reply was still billed.
+            bill(error.billed().0);
+            let message = error.to_string();
+            let reason = if message.contains("out-of-contract") {
+                format!("malformed_reply: {message}")
+            } else {
+                format!("provider_error: {message}")
+            };
+            tracing::warn!(%reason, "rerank skipped");
+            return Err(reason);
+        }
+        Ok(Ok(result)) => result,
+    };
+    bill(result.total_tokens);
+    if result.scores.len() != documents.len() {
+        let reason = format!(
+            "malformed_reply: {} scores for {} documents",
+            result.scores.len(),
+            documents.len()
+        );
+        tracing::warn!(%reason, "rerank skipped");
+        return Err(reason);
+    }
+    Ok(result.scores)
+}
 
 /// The indices of the `k` highest scores, in fetched (input) order. Equal
 /// scores keep fetched order; with `k` at or above the count every index is
