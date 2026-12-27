@@ -16,6 +16,9 @@
 //!
 //! Run: `cargo run --example acceptance_claude_cli`
 
+// False positive, flagged since the rmcp 3.16 update: `cancel` already
+// consumes the client, so the `drop` clippy asks for would not compile.
+#![allow(clippy::significant_drop_tightening)]
 #![allow(clippy::print_stdout)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

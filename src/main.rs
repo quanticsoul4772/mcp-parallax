@@ -130,14 +130,13 @@ async fn main() {
         "parallax: serving MCP over stdio"
     );
 
-    let service = match server.serve(stdio()).await {
-        Ok(service) => service,
+    let result = match server.serve(stdio()).await {
+        Ok(service) => service.waiting().await,
         Err(e) => {
             tracing::error!("transport initialization failed: {e}");
             std::process::exit(1);
         }
     };
-    let result = service.waiting().await;
     // Flush buffered telemetry within the bounded window before exit
     // (007 FR-010) — a dead collector never hangs shutdown.
     if let Some(guard) = telemetry {

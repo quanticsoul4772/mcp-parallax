@@ -6,6 +6,9 @@
 //! tool's outcome: the generic mock reply makes most calls fail, and a failed
 //! call is still recorded and exported.
 
+// False positive, flagged since the rmcp 3.16 update: the flagged
+// binding is a reference, so there is nothing to drop early.
+#![allow(clippy::significant_drop_tightening)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
