@@ -146,7 +146,8 @@ double; before it, any call carrying an effort left the `ModelClient` seam and
 reached the live endpoint from inside the suite),
 `VERIFY_ENSEMBLE_K` (default `3`), `INPUT_MAX_CHARS` (default `50000`;
 `VERIFY_MAX_CLAIM_CHARS` honored as alias), `VOYAGE_API_KEY` (optional —
-presence enables the memory tools; absent, they are not in the catalog),
+presence enables the memory tools; absent, they are not in the catalog; every
+text sent to Voyage is redacted first, in `VoyageClient`),
 `VOYAGE_MODEL` (default `voyage-4`), `MEMORY_RECALL_LIMIT` (default `5`,
 1..=20), `EXA_API_KEY` (optional — presence enables the `research` tool),
 `EXA_MAX_AGE_HOURS` (default `168`, -1..=720 — freshness of research page

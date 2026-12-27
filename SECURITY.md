@@ -16,6 +16,9 @@ sessions, so its security posture is part of its design:
   telemetry) and filesystem reads (`grounded_verify`) exist only when their
   env vars are set; absent, the memory, research and `grounded_verify` tools
   are not in the catalog.
+- **Redaction**: text sent to Voyage and to TypeSafe is redacted first
+  (secret-shaped environment values, common password, token and key forms, and
+  long random-looking strings). It is pattern matching, not a guarantee.
 - **No page fetches**: research gets search results and page text from Exa;
   Parallax requests no source page itself, and the removed
   `FETCH_ALLOW_PRIVATE` and `FETCH_TIMEOUT_MS` stop startup if set.

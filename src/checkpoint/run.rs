@@ -717,7 +717,7 @@ pub async fn run_action(
         // The whole gate decision sits under the hard budget (FR-009).
         let work = async {
             let query = embedder
-                .embed_query(&format!("{} {}", params.tool_name, params.tool_input))
+                .embed_query(&gate::memory_query(&params.tool_name, &params.tool_input)?)
                 .await?;
             let memories = deps.storage.load_memories().await?;
             Ok::<_, AppError>((

@@ -461,6 +461,11 @@ arc.
 
 ### Fixed
 
+* **Text sent to Voyage is redacted.** Memory text, recall queries, prompts, risk-matched tool input, final messages
+  and research pages went to Voyage as written. The Voyage client now runs every text through the redactor the Jev
+  requests use, so secrets in recognized forms are replaced with `[REDACTED]` before they leave the machine. Stored
+  memories keep their original text and existing ones need no re-embedding. The README now lists what is sent to
+  Voyage.
 * The research-claims measurement (`jev_backtest research-claims-threshold` and `research-claims-confirm`) leaves
   out claims never sent to Jev: claims excluded in code, claims whose redaction failed, and claims reached with no
   run time left. Before, they counted as caught positives in the tune recall, the 59-positive count gate and the

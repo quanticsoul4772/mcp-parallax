@@ -10,6 +10,7 @@
 //! are the same data.
 
 use crate::error::AppError;
+use crate::jev::redact::{RedactError, Redactor};
 use crate::memory::tools::MemoryDeps;
 use crate::memory::{ranking, Kind, Trust};
 use chrono::{DateTime, Utc};
@@ -180,7 +181,12 @@ pub async fn run(
             // Nothing to assess relevance against (spec edge case).
             return Ok::<_, AppError>((vec![], 0_u64));
         }
-        let excerpt: String = params.prompt.chars().take(PUSH_PROMPT_CHARS).collect();
+        // Redacted before the cut: a secret cut in two no longer looks like
+        // one, and the embedder would send its first part.
+        let prompt = Redactor::from_env()
+            .redact_clipped(&params.prompt)
+            .map_err(RedactError::unsent)?;
+        let excerpt: String = prompt.as_str().chars().take(PUSH_PROMPT_CHARS).collect();
         let embedding = deps.embedder.embed_query(excerpt.trim()).await?;
         let memories = deps.storage.load_memories().await?;
         let already_pushed = deps.storage.pushed_memory_ids(&params.session_id).await?;
@@ -438,6 +444,39 @@ mod tests {
             session_id: "ps-1".into(),
             prompt: prompt.into(),
         }
+    }
+
+    /// A secret the prompt cut would split is redacted first, so no part of
+    /// it is embedded.
+    #[tokio::test]
+    async fn a_secret_across_the_prompt_cut_is_not_embedded() {
+        let secret = ["x7Kq9", "Lm2Pz8", "Rt4Vw6", "Yb3Nc1"].concat();
+        let filler = "a ".repeat(PUSH_PROMPT_CHARS / 2 - 4);
+        let prompt = format!("{filler}{secret} end");
+        let mut b = DepsBuilder::new();
+        b.embedder
+            .expect_embed_query()
+            .times(1)
+            .withf(|text| text.starts_with("a a") && !text.contains("x7K"))
+            .returning(|_| {
+                Ok(Embedding {
+                    vector: vec![1.0, 0.0],
+                    input_tokens: 7,
+                })
+            });
+        b.storage.expect_load_memories().returning(|| Ok(vec![]));
+        b.storage
+            .expect_pushed_memory_ids()
+            .returning(|_| Ok(vec![]));
+        b.storage
+            .expect_record_push()
+            .times(1)
+            .withf(|r| !r.fail_open)
+            .returning(|_| Ok(()));
+
+        run(&b.build(), &surface_params(&prompt), None)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -9,6 +9,8 @@
 //! recorded only; it never reaches this decision.
 
 use crate::checkpoint::{Signal, SignalKind, GATE_RELEVANCE_TAU, GATE_RISK_PATTERNS};
+use crate::error::AppError;
+use crate::jev::redact::{RedactError, Redactor};
 use crate::memory::ranking::cosine;
 use crate::memory::{Kind, Memory};
 
@@ -47,6 +49,30 @@ fn risk_text<'a>(tool_name: &str, tool_input: &'a str) -> std::borrow::Cow<'a, s
         .ok()
         .and_then(|value| value.get(field)?.as_str().map(str::to_string))
         .map_or(Cow::Borrowed(tool_input), Cow::Owned)
+}
+
+/// The text the gate embeds to find a relevant constraint: the tool name and
+/// its input.
+///
+/// The input arrives as JSON text, where a quote inside a value is written
+/// `\"`, so a secret in a file that is itself JSON would get past the
+/// redaction patterns. The values are therefore decoded and redacted here,
+/// before the embedder redacts the whole text. An input with nothing to
+/// redact keeps its exact text, so its relevance score does not move.
+///
+/// # Errors
+///
+/// A redaction failure, in which case nothing is sent.
+pub fn memory_query(tool_name: &str, tool_input: &str) -> Result<String, AppError> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(tool_input) {
+        let state = Redactor::from_env()
+            .redact_json_clipped(&value)
+            .map_err(RedactError::unsent)?;
+        if state.redactions() > 0 {
+            return Ok(format!("{tool_name} {}", state.as_str()));
+        }
+    }
+    Ok(format!("{tool_name} {tool_input}"))
 }
 
 /// A memory qualifies as a gate constraint when it is durable knowledge or
@@ -96,6 +122,31 @@ mod tests {
     use super::*;
     use crate::memory::Trust;
     use chrono::{DateTime, Utc};
+
+    /// A Write of a JSON file: inside the serialized input its quotes are
+    /// escaped, which hides the key-and-value shape from the patterns.
+    #[test]
+    fn a_secret_in_written_json_is_removed_from_the_memory_query() {
+        let secret = ["hun", "ter", "2x"].concat();
+        let input = serde_json::json!({
+            "file_path": "scripts/deploy.json",
+            "content": format!("{{\"password\": \"{secret}\"}}"),
+        })
+        .to_string();
+        let query = memory_query("Write", &input).unwrap();
+        assert!(!query.contains(&secret), "{query}");
+        assert!(query.contains("scripts/deploy.json"), "{query}");
+    }
+
+    #[test]
+    fn a_memory_query_with_nothing_to_redact_keeps_its_exact_text() {
+        for input in [r#"{"z": "last",  "command": "git push"}"#, "git push"] {
+            assert_eq!(
+                memory_query("Bash", input).unwrap(),
+                format!("Bash {input}")
+            );
+        }
+    }
 
     // FR-013 pattern table: defaults, extras, and non-risk passes.
     #[test]
