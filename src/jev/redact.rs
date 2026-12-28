@@ -28,8 +28,9 @@ const CLIP_MARGIN_CHARS: usize = 4_096;
 /// `1` would redact ordinary text.
 const MIN_SECRET_CHARS: usize = 8;
 
-/// How much of the end of a value [`find`] searches for another key. The
-/// limit keeps a long run such as `key=key=key=...` from taking quadratic time.
+/// How much of the end of an unquoted value [`find`] searches for another key.
+/// The limit keeps a long run such as `key=key=key=...` from taking quadratic
+/// time.
 const KEY_SEARCH_BYTES: usize = 256;
 
 /// A high-entropy run is at least this long.
@@ -120,7 +121,7 @@ const AUTH_SCHEMES: [&str; 4] = ["bearer", "basic", "token", "digest"];
 
 /// The pattern rules. A rule with a `v` group finds only that group;
 /// otherwise the whole match. An `s` group is the auth scheme before the
-/// value. A `q` group is a value's opening quote with the backslashes that
+/// value, or a key named `token` (see [`makes_token_a_key`]). A `q` group is a value's opening quote with the backslashes that
 /// escape it, as in JSON inside a JSON string. [`quoted_span`] finds the quote
 /// that closes it: that needs a backreference, which would move the rule to
 /// the backtracking engine and its step limit.
@@ -299,8 +300,10 @@ impl Redactor {
         let rules = RULES
             .as_ref()
             .map_err(|e| RedactError::Pattern(e.clone()))?;
-        // Every rule searches the original text, so no rule's marker can hide
-        // text from another; the spans are joined and replaced once.
+        // Exact secrets and the pattern rules search the original text, so none
+        // of them hides text from another. The two later searches read it with
+        // the spans found so far blanked. All spans are replaced once, at the
+        // end.
         let mut spans: Vec<Range<usize>> = Vec::new();
         for secret in &self.secrets {
             let found = text.match_indices(secret.as_str());
@@ -390,8 +393,21 @@ fn starts_with_word(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Whether a quote that nothing closes opens a value, given the text `after`
+/// it. Before a space, the end of the text, a quote, a backslash, a backtick,
+/// closing punctuation, a pipe or an ampersand it closes a string that ends in
+/// a key name instead, as in `grep 'token:' src/a.rs` or `grep 'token:'|wc`.
+/// Before the marker the value is already redacted.
+fn opens_value(after: &str) -> bool {
+    !after.starts_with(MARKER)
+        && after
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace() && !"\"'\\`)]}>,;:.!?|&".contains(c))
+}
+
 /// Whether an unquoted value is already redacted: it starts with the marker,
-/// and no word character comes right after.
+/// and no ASCII word character comes right after.
 fn is_redacted_word(value: &str) -> bool {
     let rest = value.trim_start_matches(MARKER);
     rest.len() < value.len() && !starts_with_word(rest)
@@ -417,7 +433,8 @@ fn is_redacted_quote(value: &str) -> bool {
 struct Close {
     /// Where the value's content ends.
     content: usize,
-    /// Where the closing quote ends, when there is one.
+    /// Where the closing quote ends; the same as `content` when the value has
+    /// no closing quote of its own.
     end: usize,
     /// Whether a quote ends the value, and not the end of its line.
     closed: bool,
@@ -469,11 +486,11 @@ fn close_of(text: &str, open: &str, start: usize) -> Close {
 /// `start`, opens after `key`. It includes the quotes, except in an
 /// `Authorization` value, which keeps them and its scheme.
 ///
-/// `None` when nothing closes the quote and no word character follows it: it
-/// closes a string that ends in a key name, as in `grep 'token:' src/a.rs`.
+/// `None` when nothing closes the quote and it opens no value (see
+/// [`opens_value`]).
 fn quoted_span(text: &str, key: &str, open: &str, start: usize) -> Option<Range<usize>> {
     let whole = close_of(text, open, start);
-    if !whole.closed && !starts_with_word(&text[start..]) {
+    if !whole.closed && !opens_value(&text[start..]) {
         return None;
     }
     if key.to_ascii_lowercase().contains("authorization") {
@@ -491,7 +508,8 @@ fn quoted_span(text: &str, key: &str, open: &str, start: usize) -> Option<Range<
 /// `searched`: `text`, or `text` after [`blank`].
 ///
 /// The search goes on from the start of each value, not its end: a value can
-/// end in a key whose own value follows, as in `key: password='x y'`.
+/// end in a key whose own value follows, as in `key: password='x y'`. In a long
+/// unquoted value it goes on from the last [`KEY_SEARCH_BYTES`].
 fn find(
     re: &Regex,
     text: &str,
@@ -539,9 +557,10 @@ fn find(
     Ok(())
 }
 
-/// Join the spans that overlap or touch. A span with a word character right
-/// after it is extended over that text, up to a space, a separator or a quote:
-/// it is part of the same value, as in `password="ab"cd`.
+/// Join the spans that overlap or touch. A span with an ASCII word character
+/// right after it is extended over that text, up to a space, a separator, a
+/// quote or a backslash: it is part of the same value, as in
+/// `password="ab"cd`.
 fn join(text: &str, mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
     spans.sort_unstable_by_key(|s| s.start);
     // Extending only after a first merge keeps a span that ends inside a
@@ -762,7 +781,7 @@ mod tests {
     }
 
     /// Review finding B: a secret holding a pattern stop character (`;`) is
-    /// removed whole, not cut by a pattern first and missed by the exact step.
+    /// removed whole, though the key-name rule finds only its first part.
     #[test]
     fn an_exact_secret_with_a_stop_character_is_removed_whole() {
         let secret = cat(&["p@ss", ";word", "123"]);
@@ -773,8 +792,8 @@ mod tests {
         assert!(!out.as_str().contains("word123"), "{}", out.as_str());
     }
 
-    /// The exact step leaves a marker inside a longer value; the rest of that
-    /// value goes too.
+    /// An exact secret can be part of a longer value; the rest of that value
+    /// goes too.
     #[test]
     fn a_secret_beside_a_marker_is_removed() {
         let known = cat(&["sk-", "test", "Env", "Value", "123"]);
@@ -910,8 +929,8 @@ mod tests {
         }
     }
 
-    /// One rule's marker can make text match another rule, or put more text in
-    /// the same value.
+    /// The first run's markers must not make text match a rule in the second, or
+    /// put more text in the same value.
     #[test]
     fn redacting_twice_changes_nothing() {
         let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
@@ -956,8 +975,8 @@ mod tests {
         }
     }
 
-    /// Every rule sees the original text: one rule's marker cannot hide a key
-    /// from another.
+    /// The pattern rules search the original text: what one finds cannot hide a
+    /// key from another.
     #[test]
     fn a_key_inside_a_user_password_still_marks_its_value() {
         let value = cat(&["hun", " ter", "2x"]);
@@ -980,12 +999,72 @@ mod tests {
         );
     }
 
-    /// A quote that nothing closes, with no word character after it, closes a
-    /// string that ends in a key name.
+    /// A quote that nothing closes, with a space after it, closes a string that
+    /// ends in a key name.
     #[test]
     fn an_unclosed_quote_with_no_word_after_it_opens_no_value() {
         for text in ["grep 'token:' src/a.rs", "grep \"token:\" src/a.rs"] {
             assert_redacted(text, text);
+        }
+    }
+
+    #[test]
+    fn an_unclosed_quote_before_a_symbol_or_a_non_ascii_letter_opens_a_value() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        for first in ["$", "(", "[", "{", "<", "-", "/", "#", "@", "é", "密"] {
+            assert_redacted(
+                &format!("password=\"{first}{a} {b}\nnext line"),
+                &format!("password={MARKER}\nnext line"),
+            );
+            assert_redacted(
+                &format!("Authorization: '{first}{a} {b}\nnext line"),
+                &format!("Authorization: '{MARKER}\nnext line"),
+            );
+        }
+    }
+
+    #[test]
+    fn an_unclosed_quote_before_a_space_or_closing_punctuation_opens_no_value() {
+        for after in [
+            "", " ", "\t", "\n", "\"", "\\", "`", ")", "]", "}", ">", ",", ";", ":", ".", "!", "?",
+        ] {
+            let text = format!("grep 'token:'{after}");
+            assert_redacted(&text, &text);
+            let text = format!("grep 'token:'{after} src/a.rs");
+            assert_redacted(&text, &text);
+        }
+        // The other kind of quote.
+        let text = "grep \"token:\"' src/a.rs";
+        assert_redacted(text, text);
+    }
+
+    #[test]
+    fn a_command_after_a_key_name_and_a_pipe_or_an_ampersand_stays() {
+        for text in [
+            "grep 'token:'|wc -l",
+            "grep \"token:\"| sort",
+            "grep 'token:'&& echo done",
+        ] {
+            assert_redacted(text, text);
+        }
+    }
+
+    #[test]
+    fn an_unclosed_quote_before_a_marker_opens_no_value() {
+        for key in ["password=", "Authorization: "] {
+            let text = format!("{key}\"{MARKER} rest of the line");
+            assert_redacted(&text, &text);
+        }
+    }
+
+    #[test]
+    fn an_unclosed_authorization_redacted_twice_stays_the_same() {
+        let (a, b) = (cat(&["abc", "Def"]), cat(&["Ghi", "Jkl"]));
+        for scheme in ["", "Bearer ", "Digest "] {
+            assert_redacted(
+                &format!("Authorization: \"{scheme}{a} {b}\nnext line"),
+                &format!("Authorization: \"{scheme}{MARKER}\nnext line"),
+            );
         }
     }
 
