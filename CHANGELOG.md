@@ -30,7 +30,11 @@ arc.
   any run: a result of any length is redacted whole before it is clipped (new `Redactor::redact_any_length`); a result's
   header gives the original's length and the cut note counts the redacted text hidden, and the prompt says so; an
   unreadable output file or a broken line stops the command instead of counting as empty; each turn's line and cost are
-  saved as soon as the turn finishes; and a last line with no newline is ended before the next is added.
+  saved as soon as the turn finishes; and a last line with no newline is ended before the next is added. The leftovers
+  of that review, same day: `work-report-score` stops at a grade it cannot place instead of skipping it; the final
+  message is the main agent's last text, never a sub-agent's (new `measure::last_main_assistant_text`); the design note
+  settles its two stage 2 rules as the one the code follows; and the plan and the score print how many sampled turns
+  rebuild to the state the server sent, by the stored fingerprint.
 * **Research joins claims that say the same thing in different words** — a claim is `confirmed` only when two sources
   state it, but claims were joined only when their wording was identical, and in a live check after the claim ranking
   below none matched and none was confirmed. Pairs of claims from different sources that share enough distinctive words

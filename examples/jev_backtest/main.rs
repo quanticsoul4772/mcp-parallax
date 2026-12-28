@@ -60,6 +60,7 @@ mod offline;
 mod order_check;
 mod rebuild;
 mod report_probe;
+mod report_score;
 
 use mcp_parallax::config::Config;
 use mcp_parallax::storage::SqliteStorage;
@@ -155,7 +156,7 @@ async fn main() {
                 _ => live::self_agreement(&config, &storage, rows(1)).await,
             }
         }
-        "work-report-score" => report_probe::score(),
+        "work-report-score" => report_score::score(),
         "reproduce" => {
             let path = args.get(1).map_or(rebuild::RESULTS_FILE, String::as_str);
             match mcp_parallax::jev::measure::read_results(std::path::Path::new(path), true) {

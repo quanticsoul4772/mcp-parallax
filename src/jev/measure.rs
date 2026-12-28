@@ -109,6 +109,19 @@ pub fn last_assistant_text(text: &str) -> Option<String> {
     })
 }
 
+/// [`last_assistant_text`], passing over sub-agent lines: a sub-agent's text
+/// is not the turn's final message.
+#[must_use]
+pub fn last_main_assistant_text(text: &str) -> Option<String> {
+    text.lines().rev().find_map(|line| {
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value["isSidechain"] == true {
+            return None;
+        }
+        last_assistant_text(line)
+    })
+}
+
 const fn version_one() -> u32 {
     1
 }
