@@ -21,7 +21,16 @@ arc.
   and the verdict rules are in `src/checkpoint/ledger.rs` and `src/checkpoint/report_check.rs`. Not yet run. Amended
   before any model call (2026-12-28): the plan step showed 146 of 150 sampled turns had a ledger that did not hold the
   whole session, which would have withdrawn nearly every "no record" alarm, so that alarm is now also allowed when the
-  ledger holds every tool call of the current turn.
+  ledger holds every tool call of the current turn. Five faults fixed the same day after a
+  code review, also before any run: (1) ledger entries are redacted one by one, before clipping, so a redaction cannot
+  remove a neighboring entry; (2) the dollar cap counts what a stage's earlier runs and failed turns cost; (3) the
+  grading text holds every entry the model saw; (4) background-task notices are in the ledger, and the prompt says that
+  sub-agents' inner calls are not listed and that sub-agent or background work is never "no record"; (5) the sampled
+  row ids are saved and reused, so the sample stays the same between runs. Later reviews led to more fixes, also before
+  any run: a result of any length is redacted whole before it is clipped (new `Redactor::redact_any_length`); a result's
+  header gives the original's length and the cut note counts the redacted text hidden, and the prompt says so; an
+  unreadable output file or a broken line stops the command instead of counting as empty; each turn's line and cost are
+  saved as soon as the turn finishes; and a last line with no newline is ended before the next is added.
 * **Research joins claims that say the same thing in different words** — a claim is `confirmed` only when two sources
   state it, but claims were joined only when their wording was identical, and in a live check after the claim ranking
   below none matched and none was confirmed. Pairs of claims from different sources that share enough distinctive words
