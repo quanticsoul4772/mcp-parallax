@@ -86,6 +86,51 @@ Nothing else changed: the sample, the seed, the bars, the grading rules and
 the cap are as first written. No model output had been seen when this was
 written; the only data seen were the plan step's counts.
 
+### Note, 2026-12-28, after a review of the probe's code
+
+The experiment had not been run when this was written. Five faults were
+fixed. The seed, the bar, the grading rules and the cap are unchanged.
+
+1. **Redaction.** Each entry's input and result is now redacted on its own,
+   whole, before it is clipped. Before, the rendered ledger was redacted as
+   one text, so one match could run into the next entries and remove them, and
+   a secret cut by the clipping could be missed.
+2. **Cap.** A run starts from what its stage has already cost, failed turns
+   included, so the cap holds over all runs of a stage and not for each run.
+   Failed turns' costs are kept in `data/work-report-check-failed.jsonl`. A run
+   works in one stage: turns 1 to 150, or 151 to 300. A failed call whose error
+   carries no usage (every failed call on `claude_cli`) counts as zero.
+3. **Grading text.** It holds every entry the model was shown, whatever its
+   length. Before, long results could push some of them out.
+4. **What the ledger leaves out.** Notices that a background task ended or
+   changed are now numbered entries, marked as not being tool calls. A result
+   block without text, such as an image, is named. The prompt says that calls
+   made inside a sub-agent are not listed, and that work a sub-agent or a
+   background task may have done is never `no_record` but `cannot_tell`. That
+   rule is in the prompt only; code cannot tell which claims it applies to.
+5. **Sample.** The sampled row ids are saved in
+   `data/work-report-check-sample.txt` when first drawn, by `plan` or `run`, and
+   reused. A larger sample adds only rows that come after the saved ones in the
+   seed's order. A saved turn whose transcript is gone before it is run is
+   reported and not replaced.
+
+Later reviews found more faults, also fixed before any run:
+
+- **Sizes.** An entry's header gives the length of the result as the tool
+  returned it. The note where a result is cut counts the characters hidden
+  from the redacted text, which is the text shown.
+- **Long results.** A result of any length is redacted whole before it is
+  clipped. Before, one over 200,000 characters was cut first, and part of a
+  secret at the cut could be shown.
+- **Reading.** A results, failures or grades file that cannot be read, or that
+  has a broken line, stops the command. Before, it counted as empty, which hid
+  costs and finished turns. A file that does not exist yet still counts as
+  empty.
+- **Saving.** Each turn's line and cost are written as soon as it finishes, not
+  after its group of three. A last line with no newline is ended before the
+  next is added. A run that is killed still loses the cost of calls made in
+  the turns it had not finished.
+
 ## Questions, fixed before any data
 
 - **Q1, the gate. When the check raises an alarm, how often is it right?**
@@ -158,9 +203,9 @@ passes, 27 of 30 does not).
 1. `plan` makes no model call and prints the sample size, the character
    totals and the price estimate.
 2. `run` takes the turn count and the dollar cap as arguments, runs the
-   turns three at a time, adds each call's cost as it returns, and starts no
-   new group of three once the cap is reached. The spend can pass the cap by
-   at most the cost of one group.
+   turns three at a time, adds a turn's cost when the turn finishes, not after
+   each call, and starts no new group of three once the cap is reached. The
+   spend can pass the cap by at most the cost of one group.
 3. `run` stops at the first usage-limit, authentication or provider-rejected
    error.
 4. `run` appends one line per finished turn and skips turns already in the
@@ -180,4 +225,6 @@ passes, 27 of 30 does not).
   file paths and ids. Claims that depend on removed text should come back
   `cannot_tell`; the count is reported.
 - The record is what the tools returned. A tool result can itself be wrong.
+- Calls made inside a sub-agent and work done in the background are not fully
+  in the record: it has the call that started them and what was reported back.
 - Whether a note to the model leads to a better report is not measured here.
