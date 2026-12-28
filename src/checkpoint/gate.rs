@@ -54,10 +54,12 @@ fn risk_text<'a>(tool_name: &str, tool_input: &'a str) -> std::borrow::Cow<'a, s
 /// The text the gate embeds to find a relevant constraint: the tool name and
 /// its input.
 ///
-/// The input arrives as JSON text, where a quote inside a value is written
-/// `\"`, so a secret in a file that is itself JSON would get past the
-/// redaction patterns. The values are therefore decoded and redacted here,
-/// before the embedder redacts the whole text. An input with nothing to
+/// The input arrives as JSON text, where a quote, a backslash or a line break
+/// inside a value is escaped. The redactor's key-name rule reads escaped
+/// quotes, but it would still miss an environment secret that holds such a
+/// character, or a `-p` password at the start of a line. The values are
+/// therefore decoded and redacted here, before the embedder redacts the whole
+/// text. An input with nothing to
 /// redact keeps its exact text, so its relevance score does not move.
 ///
 /// # Errors
@@ -123,8 +125,8 @@ mod tests {
     use crate::memory::Trust;
     use chrono::{DateTime, Utc};
 
-    /// A Write of a JSON file: inside the serialized input its quotes are
-    /// escaped, which hides the key-and-value shape from the patterns.
+    /// A Write of a JSON file, whose quotes are escaped inside the serialized
+    /// input.
     #[test]
     fn a_secret_in_written_json_is_removed_from_the_memory_query() {
         let secret = ["hun", "ter", "2x"].concat();
