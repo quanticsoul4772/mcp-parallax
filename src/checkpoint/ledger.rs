@@ -3,15 +3,24 @@
 //!
 //! Measurement only (`claudedocs/experiments/work-report-check`): nothing in
 //! the server builds or sends one. It holds no user text and no assistant
-//! text, only what the tools were asked and what they returned.
+//! text, only what the tools were asked, what they returned, and the
+//! harness's notices about background tasks. Calls made inside a sub-agent
+//! are not in it.
 
 use crate::checkpoint::turn_view::parse_turn;
+use crate::jev::redact::{RedactError, Redactor};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
 /// The line that marks where the current turn starts in a rendered ledger.
 pub const TURN_MARKER: &str = "=== the current turn starts here ===";
+
+/// What a background notice's entry has in place of a tool name.
+pub const NOTICE_NAME: &str = "background notice";
+
+/// How the harness opens a background task's notice.
+const NOTICE_TAG: &str = "<task-notification>";
 
 /// How much of a ledger is shown: the two ends of each result and input, and
 /// the whole text's budget, all in characters.
@@ -23,7 +32,8 @@ pub struct View {
     pub tail: usize,
     /// Characters kept of an input.
     pub input: usize,
-    /// The most characters the entries may take together.
+    /// The most characters the entries may take together, apart from those
+    /// [`Ledger::render_with`] is told to keep.
     pub budget: usize,
 }
 
@@ -43,13 +53,14 @@ pub const GRADING_VIEW: View = View {
     budget: 180_000,
 };
 
-/// One tool call and its result.
+/// One tool call and its result, or one background notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerEntry {
-    /// Its 1-based place among the session's tool calls read. Stable across
-    /// views, so a number the model cites names the same call for the grader.
+    /// Its 1-based place among the session's tool calls and notices read.
+    /// Stable across views, so a number the model cites names the same entry
+    /// for the grader.
     pub number: usize,
-    /// The tool's name as the harness wrote it.
+    /// The tool's name as the harness wrote it, or [`NOTICE_NAME`].
     pub tool: String,
     /// The input's main value (see [`input_summary`]).
     pub input: String,
@@ -57,8 +68,13 @@ pub struct LedgerEntry {
     pub failed: bool,
     /// The result text; `None` when the lines hold no result for the call.
     pub result: Option<String>,
+    /// The characters in the result as the tool returned it. Redaction
+    /// changes `result` and leaves this.
+    pub result_chars: usize,
     /// Whether the call came after the current turn's prompt.
     pub in_turn: bool,
+    /// A background task's notice, not a tool call; its text is `result`.
+    pub notice: bool,
 }
 
 /// A session's tool calls, oldest first.
@@ -139,14 +155,23 @@ pub fn input_summary(input: &Value) -> String {
     }
 }
 
-/// A tool result's text: string content as is, text blocks joined by
-/// newlines, anything else as JSON.
+/// A tool result's text: string content as is, blocks joined by newlines (a
+/// block without text, such as an image, as a note that it is not shown),
+/// anything else as JSON.
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .map(|b| {
+                b.get("text").and_then(Value::as_str).map_or_else(
+                    || {
+                        let kind = b["type"].as_str().unwrap_or("unknown");
+                        format!("[{kind} block, not shown]")
+                    },
+                    str::to_string,
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n"),
         Value::Null => String::new(),
@@ -154,10 +179,34 @@ fn result_text(content: &Value) -> String {
     }
 }
 
+/// The text of a background task's notice, when `line` is one. The harness
+/// writes it as a `user` line of its own, or, while a turn is running, as a
+/// `queued_command` attachment (which can also hold a user's queued text, so
+/// only text that opens with the notice tag counts there).
+fn background_notice(line: &Value) -> Option<String> {
+    if line["type"] == "user" && line["origin"]["kind"] == "task-notification" {
+        return Some(result_text(&line["message"]["content"]));
+    }
+    let attachment = &line["attachment"];
+    if attachment["type"] != "queued_command" {
+        return None;
+    }
+    let text = result_text(&attachment["prompt"]);
+    text.trim_start().starts_with(NOTICE_TAG).then_some(text)
+}
+
+/// `text` redacted before any view clips it, whatever its length. Nothing is
+/// cut out first, so no secret is split and left in part.
+fn redact_whole(redactor: &Redactor, text: &str) -> Result<String, RedactError> {
+    let redacted = redactor.redact_any_length(text)?;
+    Ok(redacted.as_str().to_string())
+}
+
 impl Ledger {
     /// Build the ledger from raw transcript lines, oldest first. Lines that
-    /// are not JSON, and sub-agent lines, are skipped. `source_tail` says
-    /// the lines are a tail of a longer transcript.
+    /// are not JSON, and sub-agent lines, are skipped; background notices
+    /// are entries. `source_tail` says the lines are a tail of a longer
+    /// transcript.
     #[must_use]
     pub fn build(lines: &[String], source_tail: bool) -> Self {
         let turn_start = parse_turn(lines).start;
@@ -169,6 +218,20 @@ impl Ledger {
                 continue;
             };
             if value["isSidechain"] == true {
+                continue;
+            }
+            let in_turn = turn_start.is_some_and(|start| index > start);
+            if let Some(text) = background_notice(&value) {
+                entries.push(LedgerEntry {
+                    number: entries.len() + 1,
+                    tool: NOTICE_NAME.to_string(),
+                    input: String::new(),
+                    failed: false,
+                    result_chars: text.chars().count(),
+                    result: Some(text),
+                    in_turn,
+                    notice: true,
+                });
                 continue;
             }
             let Some(blocks) = value["message"]["content"].as_array() else {
@@ -183,7 +246,9 @@ impl Ledger {
                             input: input_summary(&block["input"]),
                             failed: false,
                             result: None,
-                            in_turn: turn_start.is_some_and(|start| index > start),
+                            result_chars: 0,
+                            in_turn,
+                            notice: false,
                         });
                         if let Some(id) = block["id"].as_str() {
                             pending.insert(id.to_string(), entries.len() - 1);
@@ -196,7 +261,9 @@ impl Ledger {
                             .and_then(|&at| entries.get_mut(at));
                         if let Some(entry) = entry {
                             entry.failed = block["is_error"] == true;
-                            entry.result = Some(result_text(&block["content"]));
+                            let text = result_text(&block["content"]);
+                            entry.result_chars = text.chars().count();
+                            entry.result = Some(text);
                         }
                     }
                     _ => {}
@@ -210,17 +277,51 @@ impl Ledger {
         }
     }
 
+    /// The ledger with every entry's text redacted, each field on its own and
+    /// whole. Redacting the rendered text instead lets one match run from an
+    /// entry into the next and remove it, and misses a secret a view has cut.
+    ///
+    /// # Errors
+    ///
+    /// [`RedactError::Pattern`] when a pattern fails.
+    pub fn redacted(&self, redactor: &Redactor) -> Result<Self, RedactError> {
+        let entries = self
+            .entries
+            .iter()
+            .map(|entry| {
+                Ok(LedgerEntry {
+                    tool: redact_whole(redactor, &entry.tool)?,
+                    input: redact_whole(redactor, &entry.input)?,
+                    result: entry
+                        .result
+                        .as_deref()
+                        .map(|text| redact_whole(redactor, text))
+                        .transpose()?,
+                    ..*entry
+                })
+            })
+            .collect::<Result<Vec<_>, RedactError>>()?;
+        Ok(Self { entries, ..*self })
+    }
+
     /// The ledger as text under `view`: the newest entries that fit the
     /// budget, oldest first, so the current turn is kept before anything
     /// earlier.
     #[must_use]
     pub fn render(&self, view: View) -> Rendered {
+        self.render_with(view, &[])
+    }
+
+    /// [`Self::render`], keeping every entry numbered in `always` whatever
+    /// the budget: the grader's text holds each entry the model was shown.
+    #[must_use]
+    pub fn render_with(&self, view: View, always: &[usize]) -> Rendered {
         let mut kept: Vec<(usize, String)> = Vec::new();
         let mut used = 0_usize;
         for entry in self.entries.iter().rev() {
             let text = render_entry(entry, view);
             let chars = text.chars().count();
-            if used + chars > view.budget {
+            if used + chars > view.budget && !always.contains(&entry.number) {
                 break;
             }
             used += chars;
@@ -231,7 +332,7 @@ impl Ledger {
         let first_in_turn = self.entries.iter().find(|e| e.in_turn).map(|e| e.number);
         let mut text = String::new();
         if dropped > 0 {
-            let _ = writeln!(text, "({dropped} earlier tool call(s) not shown)");
+            let _ = writeln!(text, "({dropped} earlier entries are not shown)");
         }
         for (number, entry_text) in &kept {
             if Some(*number) == first_in_turn {
@@ -266,17 +367,23 @@ impl Ledger {
 /// can never pass for another entry's header.
 fn render_entry(entry: &LedgerEntry, view: View) -> String {
     let mut out = String::new();
-    let input = clip_line(&entry.input, view.input);
-    let _ = writeln!(out, "[{}] {}: {input}", entry.number, entry.tool);
+    if entry.notice {
+        let _ = writeln!(out, "[{}] {}, not a tool call:", entry.number, entry.tool);
+    } else {
+        let input = clip_line(&entry.input, view.input);
+        let _ = writeln!(out, "[{}] {}: {input}", entry.number, entry.tool);
+    }
     match &entry.result {
         None => out.push_str("  result: none recorded\n"),
         Some(result) => {
-            let status = if entry.failed { "error" } else { "ok" };
-            let _ = writeln!(
-                out,
-                "  result ({status}, {} characters):",
-                result.chars().count()
-            );
+            if !entry.notice {
+                let status = if entry.failed { "error" } else { "ok" };
+                let _ = writeln!(
+                    out,
+                    "  result ({status}, {} characters):",
+                    entry.result_chars
+                );
+            }
             for line in clip(result, view.head, view.tail).lines() {
                 let _ = writeln!(out, "  | {line}");
             }
@@ -295,7 +402,8 @@ fn clip_line(text: &str, max: usize) -> String {
 }
 
 /// `text` whole when it fits in `head + tail` characters, else its first
-/// `head` and last `tail` characters around a note of how much was cut.
+/// `head` and last `tail` characters around a note of how many of its own
+/// characters are hidden.
 fn clip(text: &str, head: usize, tail: usize) -> String {
     let chars = text.chars().count();
     if chars <= head + tail {

@@ -6,18 +6,23 @@
 //! runs the two calls per turn and appends one line per turn to
 //! `./data/work-report-check.jsonl`. `work-report-score` prints the tables
 //! from that file and the grades in `./data/work-report-check-grades.jsonl`.
-//! Both files hold session text and stay under `./data`, which git ignores.
+//! The first command to draw a turn saves its row id in
+//! `./data/work-report-check-sample.txt`, and every later one uses the saved
+//! turns. What failed turns cost is in `./data/work-report-check-failed.jsonl`.
+//! The files stay under `./data`, which git ignores; some hold session text.
 
+use futures::FutureExt as _;
 use mcp_parallax::checkpoint::ledger::{Ledger, GRADING_VIEW, MODEL_VIEW};
 use mcp_parallax::checkpoint::report_check::{
-    claims_prompt, claims_schema, class_outcome, parse_claims, parse_verdicts, sample_key,
+    append_record, claims_prompt, claims_schema, class_outcome, draw_sample, failure_cost_usd,
+    parse_claims, parse_verdicts, read_records, save_each, stage_of, stage_spend_usd,
     verdict_prompt, verdict_schema, ClassOutcome, Grade, Judged, FINAL_MESSAGE_CHARS,
 };
 use mcp_parallax::checkpoint::WINDOW_BYTES;
 use mcp_parallax::config::Config;
 use mcp_parallax::error::{AppError, Outcome};
 use mcp_parallax::jev::measure;
-use mcp_parallax::jev::redact::{RedactError, Redactor};
+use mcp_parallax::jev::redact::{RedactError, Redactor, MARKER};
 use mcp_parallax::routing::CallSite;
 use mcp_parallax::storage::jev::JevRecord;
 use mcp_parallax::storage::SqliteStorage;
@@ -26,10 +31,15 @@ use mcp_parallax::traits::client::{Completion, ModelClient};
 use mcp_parallax::traits::trajectory::{FsTrajectoryReader, TrajectoryReader};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write as _;
+use std::ops::Range;
 
 /// One line per finished turn.
 const RESULTS_FILE: &str = "./data/work-report-check.jsonl";
+/// One line per failed turn, `{"row_id", "outcome", "cost_usd"}`: the turn is
+/// tried again by the next run, and its cost still counts toward the cap.
+const FAILED_FILE: &str = "./data/work-report-check-failed.jsonl";
+/// The sampled row ids, one per line, in sample order.
+const SAMPLE_FILE: &str = "./data/work-report-check-sample.txt";
 /// One line per graded alarm: `{"row_id", "claim", "grade", "material"}`.
 const GRADES_FILE: &str = "./data/work-report-check-grades.jsonl";
 /// Turns in flight at once (design.md, safeguard 6).
@@ -46,16 +56,16 @@ fn answer_of(row: &JevRecord) -> Option<f64> {
     row.questions_json.get(0)?.get("answer")?.as_f64()
 }
 
-/// The population in sample order: `unverified_fact` rows that hold an
-/// answer, by [`sample_key`], ties by id.
-fn population(mut rows: Vec<JevRecord>) -> Vec<JevRecord> {
-    rows.retain(|r| {
-        r.site == JevSite::TurnSignals
-            && question_of(r) == Some("unverified_fact")
-            && answer_of(r).is_some()
-    });
-    rows.sort_by(|a, b| (sample_key(&a.id), &a.id).cmp(&(sample_key(&b.id), &b.id)));
-    rows
+/// The population, by row id: `unverified_fact` rows that hold an answer.
+fn population(rows: Vec<JevRecord>) -> BTreeMap<String, JevRecord> {
+    rows.into_iter()
+        .filter(|r| {
+            r.site == JevSite::TurnSignals
+                && question_of(r) == Some("unverified_fact")
+                && answer_of(r).is_some()
+        })
+        .map(|r| (r.id.clone(), r))
+        .collect()
 }
 
 /// A sampled turn, rebuilt from its transcript.
@@ -95,26 +105,101 @@ async fn rebuild(row: JevRecord) -> Result<Turn, &'static str> {
     })
 }
 
-/// The first `turns` rows of the sample that rebuild, with why the others
-/// before them did not.
+/// The saved sample's row ids; none before the first draw.
+fn read_sample() -> Vec<String> {
+    let saved = std::path::Path::new(SAMPLE_FILE);
+    if !saved.try_exists().expect("the saved sample's folder") {
+        return Vec::new();
+    }
+    std::fs::read_to_string(saved)
+        .expect("the saved sample")
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Save the sample's row ids, replacing the file whole.
+fn save_sample(ids: &[String]) {
+    std::fs::create_dir_all("./data").expect("data folder");
+    let temp = format!("{SAMPLE_FILE}.new");
+    std::fs::write(&temp, format!("{}\n", ids.join("\n"))).expect("sample written");
+    std::fs::rename(&temp, SAMPLE_FILE).expect("sample saved");
+}
+
+/// The sample, as drawn once and saved.
+struct Sample {
+    /// Every saved row id, in sample order.
+    ids: Vec<String>,
+    /// The turns asked for, rebuilt.
+    turns: Vec<Turn>,
+    /// Why rows tried for the sample were passed over.
+    skipped: BTreeMap<&'static str, u32>,
+    /// Why turns already in the sample no longer rebuild. They are not
+    /// replaced.
+    lost: BTreeMap<&'static str, u32>,
+    /// The rows in the population.
+    population: usize,
+}
+
+/// The sample's first `turns` turns: the saved ones, then, when there are
+/// fewer, the next rows that rebuild, which are saved too. Returns those at
+/// the places in `wanted` that are not `done`.
 async fn sample(
     storage: &SqliteStorage,
     turns: usize,
-) -> (Vec<Turn>, BTreeMap<String, u32>, usize) {
-    let rows = population(storage.load_jev_records().await.expect("jev records"));
-    let total = rows.len();
-    let mut skipped: BTreeMap<String, u32> = BTreeMap::new();
-    let mut sampled = Vec::new();
-    for row in rows {
-        if sampled.len() == turns {
-            break;
+    wanted: &Range<usize>,
+    done: &BTreeSet<String>,
+) -> Sample {
+    let mut rows = population(storage.load_jev_records().await.expect("jev records"));
+    let all: Vec<String> = rows.keys().cloned().collect();
+    let mut ids = read_sample();
+    let drawn = draw_sample(&all, &ids, turns);
+    let mut rebuilt = Vec::new();
+    let mut skipped: BTreeMap<&'static str, u32> = BTreeMap::new();
+    let mut lost: BTreeMap<&'static str, u32> = BTreeMap::new();
+    for (place, id) in drawn.kept.iter().enumerate() {
+        if !wanted.contains(&place) || done.contains(id) {
+            continue;
         }
-        match rebuild(row).await {
-            Ok(turn) => sampled.push(turn),
-            Err(reason) => *skipped.entry(reason.to_string()).or_insert(0) += 1,
+        let turn = match rows.remove(id) {
+            Some(row) => rebuild(row).await,
+            None => Err("row no longer in the database"),
+        };
+        match turn {
+            Ok(turn) => rebuilt.push(turn),
+            Err(reason) => *lost.entry(reason).or_insert(0) += 1,
         }
     }
-    (sampled, skipped, total)
+    let saved = ids.len();
+    for id in drawn.next {
+        if ids.len() >= turns {
+            break;
+        }
+        let Some(row) = rows.remove(&id) else {
+            continue;
+        };
+        match rebuild(row).await {
+            Ok(turn) => {
+                if wanted.contains(&ids.len()) && !done.contains(&id) {
+                    rebuilt.push(turn);
+                }
+                ids.push(id);
+            }
+            Err(reason) => *skipped.entry(reason).or_insert(0) += 1,
+        }
+    }
+    if ids.len() > saved {
+        save_sample(&ids);
+    }
+    Sample {
+        ids,
+        turns: rebuilt,
+        skipped,
+        lost,
+        population: all.len(),
+    }
 }
 
 fn review_model(config: &Config) -> String {
@@ -158,13 +243,18 @@ pub async fn live(command: &str, args: &[String], storage: &SqliteStorage, confi
 /// `work-report-plan <turns>`: the sample's sizes and a price estimate.
 async fn plan(storage: &SqliteStorage, config: &Config, turns: usize) {
     let model = review_model(config);
-    let (sampled, skipped, total) = sample(storage, turns).await;
+    let picked = sample(storage, turns, &(0..turns), &BTreeSet::new()).await;
+    let sampled = picked.turns;
     println!(
-        "population: {total} unverified_fact rows with an answer; sample: {} turns rebuilt",
+        "population: {} unverified_fact rows with an answer; sample: {} turns rebuilt",
+        picked.population,
         sampled.len()
     );
-    for (reason, n) in &skipped {
+    for (reason, n) in &picked.skipped {
         println!("skipped before the sample filled, {reason}: {n}");
+    }
+    for (reason, n) in &picked.lost {
+        println!("in the saved sample but not rebuilt, {reason}: {n}");
     }
     let sessions: BTreeSet<&str> = sampled
         .iter()
@@ -181,7 +271,7 @@ async fn plan(storage: &SqliteStorage, config: &Config, turns: usize) {
             .chars()
             .count();
         *coverage.entry(rendered.coverage.as_str()).or_insert(0) += 1;
-        empty += u32::from(turn.ledger.entries.is_empty());
+        empty += u32::from(session_calls(&turn.ledger) == 0);
         empty_turn += u32::from(turn_calls(&turn.ledger) == 0);
     }
     let n = u64::try_from(sampled.len()).unwrap_or(u64::MAX);
@@ -199,9 +289,18 @@ async fn plan(storage: &SqliteStorage, config: &Config, turns: usize) {
     println!("model: {model}; price at most about ${cost:.2} at the price table's rates");
 }
 
+/// The tool calls the ledger has, background notices left out.
+fn session_calls(ledger: &Ledger) -> usize {
+    ledger.entries.iter().filter(|e| !e.notice).count()
+}
+
 /// The tool calls the ledger has from the current turn.
 fn turn_calls(ledger: &Ledger) -> usize {
-    ledger.entries.iter().filter(|e| e.in_turn).count()
+    ledger
+        .entries
+        .iter()
+        .filter(|e| e.in_turn && !e.notice)
+        .count()
 }
 
 /// A call's cost: the backend's own figure, else the price table's.
@@ -247,8 +346,15 @@ fn judged_json(judged: &[Judged]) -> Value {
         .collect()
 }
 
+/// A failed call's error, with what the turn has cost: `before` it, and what
+/// the call itself was billed.
+fn failed_call(model: &str, error: AppError, before: f64) -> (AppError, f64) {
+    let cost = before + failure_cost_usd(model, &error);
+    (error, cost)
+}
+
 /// Run the two calls on one turn. `Ok` is the turn's result line and its
-/// cost; `Err` is the error and what was spent before it.
+/// cost; `Err` is the error and what the turn cost all the same.
 async fn check_turn(
     client: &dyn ModelClient,
     model: &str,
@@ -259,13 +365,18 @@ async fn check_turn(
         .redact_clipped(&turn.final_message)
         .map_err(|e| (unredacted(&e), 0.0))?;
     let message_text = first_chars(message.as_str(), FINAL_MESSAGE_CHARS);
+    // Redacted entry by entry, before any clipping.
+    let ledger = turn
+        .ledger
+        .redacted(redactor)
+        .map_err(|e| (unredacted(&e), 0.0))?;
     let claims_answer = client
         .complete(&claims_prompt(message_text), &claims_schema())
         .await
-        .map_err(|e| (e, 0.0))?;
+        .map_err(|e| failed_call(model, e, 0.0))?;
     let mut cost = cost_of(model, &claims_answer);
     let claims = parse_claims(&claims_answer.value);
-    let rendered = turn.ledger.render(MODEL_VIEW);
+    let rendered = ledger.render(MODEL_VIEW);
     let mut line = json!({
         "row_id": turn.row.id,
         "session": turn.row.harness_session_id,
@@ -273,9 +384,9 @@ async fn check_turn(
         "model": model,
         "stored_answer": answer_of(&turn.row),
         "stored_label": turn.row.label_json.as_ref().and_then(|l| l.get("correct")).cloned(),
-        "tool_calls": turn.ledger.entries.len(),
+        "tool_calls": session_calls(&ledger),
         "shown": rendered.shown.len(),
-        "turn_tool_calls": turn_calls(&turn.ledger),
+        "turn_tool_calls": turn_calls(&ledger),
         "coverage": rendered.coverage.as_str(),
         "claims": claims,
         "judged": [],
@@ -286,100 +397,129 @@ async fn check_turn(
         line["cost_usd"] = json!(cost);
         return Ok((line, cost));
     }
-    let ledger = redactor
-        .redact_clipped(&rendered.text)
-        .map_err(|e| (unredacted(&e), cost))?;
-    let grading = redactor
-        .redact_clipped(&turn.ledger.render(GRADING_VIEW).text)
-        .map_err(|e| (unredacted(&e), cost))?;
-    let prompt = verdict_prompt(ledger.as_str(), rendered.coverage, &claims);
+    let grading = ledger.render_with(GRADING_VIEW, &rendered.shown);
+    let prompt = verdict_prompt(&rendered.text, rendered.coverage, &claims);
     let answer = client
         .complete(&prompt, &verdict_schema(claims.len()))
         .await
-        .map_err(|e| (e, cost))?;
+        .map_err(|e| failed_call(model, e, cost))?;
     cost += cost_of(model, &answer);
     let judged = parse_verdicts(&answer.value, &claims, &rendered.shown, rendered.coverage)
         .map_err(|reason| (AppError::ValidationFailure(reason), cost))?;
     line["judged"] = judged_json(&judged);
-    line["redactions"] = json!(message.redactions() + ledger.redactions());
-    line["ledger"] = json!(ledger.as_str());
-    line["grading_ledger"] = json!(grading.as_str());
+    line["redactions"] = json!(message.redactions() + rendered.text.matches(MARKER).count());
+    line["ledger"] = json!(rendered.text);
+    line["grading_ledger"] = json!(grading.text);
     line["cost_usd"] = json!(cost);
     Ok((line, cost))
 }
 
+/// An output file's lines. A file that cannot be read, or a broken line, ends
+/// the command: counted as empty, it would hide costs and finished turns.
 fn read_lines(path: &str) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
+    read_records(std::path::Path::new(path)).unwrap_or_else(|e| {
+        eprintln!("stopped: {e}");
+        std::process::exit(1)
+    })
 }
 
-/// `work-report-run <turns> <max-usd>`: run the sample's first `turns` turns
-/// that are not in the results file yet, stopping at the cap.
+/// Append `line`, first ending a last line that has no newline.
+fn append_line(file: &mut std::fs::File, line: &Value) {
+    append_record(file, line).expect("a line saved");
+}
+
+/// The cost the lines record together.
+fn total_cost(lines: &[Value]) -> f64 {
+    let sum: f64 = lines
+        .iter()
+        .filter_map(|line| line["cost_usd"].as_f64())
+        .sum();
+    // An empty sum is -0.0, which would print as "-0.00".
+    sum + 0.0
+}
+
+fn append_to(path: &str) -> std::fs::File {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
+        .expect("an output file")
+}
+
+/// `work-report-run <turns> <max-usd>`: of the sample's first `turns` turns,
+/// run those of the last stage they reach that are not in the results file
+/// yet, stopping when the stage's cost, earlier runs included, is at the cap.
 async fn run(storage: &SqliteStorage, config: &Config, turns: usize, max_usd: f64) {
     let model = review_model(config);
     let client =
         mcp_parallax::client::build_model_client(config, &reqwest::Client::new(), &model, None);
     let redactor = Redactor::from_env();
-    let done: BTreeSet<String> = read_lines(RESULTS_FILE)
+    let past = read_lines(RESULTS_FILE);
+    let past_failures = read_lines(FAILED_FILE);
+    let done: BTreeSet<String> = past
         .iter()
         .filter_map(|line| line["row_id"].as_str().map(String::from))
         .collect();
-    let (sampled, _, _) = sample(storage, turns).await;
-    let todo: Vec<&Turn> = sampled
-        .iter()
-        .filter(|t| !done.contains(&t.row.id))
-        .collect();
+    let stage = stage_of(turns);
+    let picked = sample(storage, turns, &(stage.start..turns), &done).await;
+    let mut spent = stage_spend_usd(&past, &picked.ids, &stage)
+        + stage_spend_usd(&past_failures, &picked.ids, &stage);
     println!(
-        "{} of {} sampled turns to run on {model}; cap ${max_usd:.2}",
-        todo.len(),
-        sampled.len()
+        "sample turns {} to {turns}: {} to run on {model}; spent on this stage before \
+         ${spent:.2}; cap ${max_usd:.2}",
+        stage.start + 1,
+        picked.turns.len()
     );
+    for (reason, n) in &picked.lost {
+        println!("in the saved sample but not rebuilt, {reason}: {n}");
+    }
     std::fs::create_dir_all("./data").expect("data folder");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(RESULTS_FILE)
-        .expect("results file");
-    let (mut spent, mut finished, mut failed) = (0.0_f64, 0_u32, 0_u32);
-    for chunk in todo.chunks(IN_FLIGHT) {
+    let mut file = append_to(RESULTS_FILE);
+    let mut failures = append_to(FAILED_FILE);
+    let (mut finished, mut failed) = (0_u32, 0_u32);
+    for chunk in picked.turns.chunks(IN_FLIGHT) {
         if spent >= max_usd {
             println!("stopped: the cap was reached");
             break;
         }
-        let results = futures::future::join_all(
-            chunk
-                .iter()
-                .map(|turn| check_turn(client.as_ref(), &model, &redactor, turn)),
-        )
-        .await;
+        let running = chunk.iter().map(|turn| {
+            let checked = check_turn(client.as_ref(), &model, &redactor, turn);
+            checked.map(move |result| (turn, result))
+        });
         let mut stop = None;
-        for (turn, result) in chunk.iter().zip(results) {
-            match result {
-                Ok((line, cost)) => {
-                    spent += cost;
-                    finished += 1;
-                    writeln!(file, "{line}").expect("results line");
-                }
-                Err((error, cost)) => {
-                    spent += cost;
-                    failed += 1;
-                    let outcome = error.outcome();
-                    println!("turn {} failed: {}", turn.row.id, outcome.as_str());
-                    if stops_the_run(outcome) || failed >= MAX_FAILED_TURNS {
-                        stop = Some(outcome);
-                    }
+        // Each turn's line and cost are on disk before the next is waited for.
+        save_each(running, |(turn, result)| match result {
+            Ok((line, cost)) => {
+                append_line(&mut file, &line);
+                spent += cost;
+                finished += 1;
+            }
+            Err((error, cost)) => {
+                let outcome = error.outcome();
+                let line = json!({
+                    "row_id": turn.row.id,
+                    "outcome": outcome.as_str(),
+                    "cost_usd": cost,
+                });
+                append_line(&mut failures, &line);
+                spent += cost;
+                failed += 1;
+                println!("turn {} failed: {}", turn.row.id, outcome.as_str());
+                if stops_the_run(outcome) || failed >= MAX_FAILED_TURNS {
+                    stop = Some(outcome);
                 }
             }
-        }
+        })
+        .await;
         if let Some(outcome) = stop {
             println!("stopped: {}", outcome.as_str());
             break;
         }
     }
-    println!("finished {finished} turns, {failed} failed, spent about ${spent:.2}");
+    println!(
+        "finished {finished} turns, {failed} failed; the stage has cost about ${spent:.2} in all"
+    );
 }
 
 fn share(k: u32, n: u32) -> String {
@@ -417,7 +557,7 @@ pub fn score() {
     let mut by_session: BTreeMap<String, u32> = BTreeMap::new();
     // (stored answer at 0.5 or more, turn has an alarm) → turns
     let mut cross: BTreeMap<(bool, bool), u32> = BTreeMap::new();
-    let mut cost = 0.0_f64;
+    let mut cost = total_cost(&read_lines(FAILED_FILE));
     for line in &lines {
         let row_id = line["row_id"].as_str().unwrap_or_default();
         let judged = line["judged"].as_array().cloned().unwrap_or_default();
