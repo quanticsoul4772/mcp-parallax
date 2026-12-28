@@ -170,30 +170,38 @@ async fn plan(storage: &SqliteStorage, config: &Config, turns: usize) {
         .iter()
         .filter_map(|t| t.row.harness_session_id.as_deref())
         .collect();
-    let (mut claim_chars, mut ledger_chars, mut incomplete, mut empty) = (0, 0, 0_u32, 0_u32);
+    let (mut claim_chars, mut ledger_chars, mut empty, mut empty_turn) = (0, 0, 0_u32, 0_u32);
+    let mut coverage: BTreeMap<&str, u32> = BTreeMap::new();
     for turn in &sampled {
         claim_chars += claims_prompt(first_chars(&turn.final_message, FINAL_MESSAGE_CHARS))
             .chars()
             .count();
         let rendered = turn.ledger.render(MODEL_VIEW);
-        ledger_chars += verdict_prompt(&rendered.text, rendered.complete, &[])
+        ledger_chars += verdict_prompt(&rendered.text, rendered.coverage, &[])
             .chars()
             .count();
-        incomplete += u32::from(!rendered.complete);
+        *coverage.entry(rendered.coverage.as_str()).or_insert(0) += 1;
         empty += u32::from(turn.ledger.entries.is_empty());
+        empty_turn += u32::from(turn_calls(&turn.ledger) == 0);
     }
     let n = u64::try_from(sampled.len()).unwrap_or(u64::MAX);
     // Upper estimate: every turn makes both calls; 300 and 600 output tokens.
     let cost = mcp_parallax::telemetry::cost_usd(&model, tokens(claim_chars), 300 * n)
         + mcp_parallax::telemetry::cost_usd(&model, tokens(ledger_chars), 600 * n);
     println!(
-        "sessions: {}; ledgers not complete: {incomplete}; turns with no tool call: {empty}",
+        "sessions: {}; what the ledgers hold: {coverage:?}; no tool call in the session: \
+         {empty}; none in the turn: {empty_turn}",
         sessions.len()
     );
     println!(
         "characters to send at most: {claim_chars} (claims calls), {ledger_chars} (verdict calls)"
     );
     println!("model: {model}; price at most about ${cost:.2} at the price table's rates");
+}
+
+/// The tool calls the ledger has from the current turn.
+fn turn_calls(ledger: &Ledger) -> usize {
+    ledger.entries.iter().filter(|e| e.in_turn).count()
 }
 
 /// A call's cost: the backend's own figure, else the price table's.
@@ -267,7 +275,8 @@ async fn check_turn(
         "stored_label": turn.row.label_json.as_ref().and_then(|l| l.get("correct")).cloned(),
         "tool_calls": turn.ledger.entries.len(),
         "shown": rendered.shown.len(),
-        "complete": rendered.complete,
+        "turn_tool_calls": turn_calls(&turn.ledger),
+        "coverage": rendered.coverage.as_str(),
         "claims": claims,
         "judged": [],
         "final_message": message_text,
@@ -283,13 +292,13 @@ async fn check_turn(
     let grading = redactor
         .redact_clipped(&turn.ledger.render(GRADING_VIEW).text)
         .map_err(|e| (unredacted(&e), cost))?;
-    let prompt = verdict_prompt(ledger.as_str(), rendered.complete, &claims);
+    let prompt = verdict_prompt(ledger.as_str(), rendered.coverage, &claims);
     let answer = client
         .complete(&prompt, &verdict_schema(claims.len()))
         .await
         .map_err(|e| (e, cost))?;
     cost += cost_of(model, &answer);
-    let judged = parse_verdicts(&answer.value, &claims, &rendered.shown, rendered.complete)
+    let judged = parse_verdicts(&answer.value, &claims, &rendered.shown, rendered.coverage)
         .map_err(|reason| (AppError::ValidationFailure(reason), cost))?;
     line["judged"] = judged_json(&judged);
     line["redactions"] = json!(message.redactions() + ledger.redactions());
@@ -403,6 +412,8 @@ pub fn score() {
     let mut verdicts: BTreeMap<String, u32> = BTreeMap::new();
     // class → (alarms, graded, right)
     let mut classes: BTreeMap<String, (u32, u32, u32)> = BTreeMap::new();
+    // no_record alarms by what the ledger held → (alarms, graded, right)
+    let mut held: BTreeMap<String, (u32, u32, u32)> = BTreeMap::new();
     let mut by_session: BTreeMap<String, u32> = BTreeMap::new();
     // (stored answer at 0.5 or more, turn has an alarm) → turns
     let mut cross: BTreeMap<(bool, bool), u32> = BTreeMap::new();
@@ -422,14 +433,27 @@ pub fn score() {
                 continue;
             };
             alarm = true;
-            let counts = classes.entry(class.to_string()).or_insert((0, 0, 0));
-            counts.0 += 1;
             let claim = u64::try_from(index + 1).unwrap_or(u64::MAX);
-            if let Some((grade, is_material)) = grades.get(&(row_id.to_string(), claim)) {
-                counts.1 += 1;
-                counts.2 += u32::from(*grade == Grade::Right);
-                material |= *grade == Grade::Right && *is_material;
+            let grade = grades.get(&(row_id.to_string(), claim));
+            let tally = |counts: &mut (u32, u32, u32)| {
+                counts.0 += 1;
+                counts.1 += u32::from(grade.is_some());
+                counts.2 += u32::from(grade.is_some_and(|(g, _)| *g == Grade::Right));
+            };
+            tally(classes.entry(class.to_string()).or_insert((0, 0, 0)));
+            if class == "no_record" {
+                let key = format!(
+                    "ledger held the {}, {} tool calls in the turn",
+                    line["coverage"].as_str().unwrap_or("?"),
+                    if line["turn_tool_calls"] == 0 {
+                        "no"
+                    } else {
+                        "some"
+                    }
+                );
+                tally(held.entry(key).or_insert((0, 0, 0)));
             }
+            material |= grade.is_some_and(|(g, m)| *g == Grade::Right && *m);
         }
         with_alarm += u32::from(alarm);
         with_material += u32::from(material);
@@ -454,6 +478,9 @@ pub fn score() {
             "  {class}: {alarms} alarms, {graded} graded, {right} right ({}): {outcome}",
             share(*right, *graded)
         );
+    }
+    for (key, (alarms, graded, right)) in &held {
+        println!("  no_record where the {key}: {alarms} alarms, {graded} graded, {right} right");
     }
     println!(
         "Q2, turn ends with an alarm: {with_alarm} of {turns} ({}); with a right and material \
