@@ -15,6 +15,7 @@ pub const MARKER: &str = "[REDACTED]";
 
 /// The largest state redacted, in characters. Larger input is refused before
 /// any matching; it would exceed Jev's 64k-token request limit anyway.
+/// [`Redactor::redact_any_length`] has no limit.
 pub const MAX_INPUT_CHARS: usize = 200_000;
 
 /// How much of the end of clipped text [`Redactor::redact_clipped`] drops: a
@@ -179,6 +180,17 @@ impl Redactor {
     /// [`RedactError::Pattern`] when a pattern fails.
     pub fn redact(&self, text: &str) -> Result<RedactedState, RedactError> {
         check_size(text)?;
+        self.redact_any_length(text)
+    }
+
+    /// [`Redactor::redact`] without the size limit, for text that is clipped
+    /// after it is redacted: cutting it first could split a secret, which then
+    /// no longer looks like one.
+    ///
+    /// # Errors
+    ///
+    /// [`RedactError::Pattern`] when a pattern fails.
+    pub fn redact_any_length(&self, text: &str) -> Result<RedactedState, RedactError> {
         let mut redactions = 0;
         let text = self.redact_text(text, &mut redactions)?;
         Ok(RedactedState {
@@ -543,6 +555,17 @@ mod tests {
             redactor().redact(&over),
             Err(RedactError::TooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn text_of_any_length_is_redacted_whole() {
+        let secret = cat(&["sk-", "test", "Env", "Value", "123"]);
+        let filler = "a ".repeat(MAX_INPUT_CHARS);
+        let text = format!("{filler}{secret} end");
+        assert!(redactor().redact(&text).is_err());
+        let out = redactor().redact_any_length(&text).unwrap();
+        assert_eq!(out.as_str(), format!("{filler}{MARKER} end"));
+        assert_eq!(out.redactions(), 1);
     }
 
     #[test]
