@@ -489,6 +489,18 @@ arc.
 
 ### Fixed
 
+* **The redactor no longer leaves parts of some secrets in text sent to Jev and Voyage.** Most rules now search the
+  original text and the finds are joined and replaced once, so one rule's marker no longer hides text from the next, as
+  in `-u u:password='a b'`. The key-name and `Authorization` rules now also find keys and values in backslash-escaped
+  quotes (JSON inside a JSON string), read past an escaped quote inside a quoted value, find a key at the end of another
+  key's value (`key: password='a b'`), read `token` before `=` or `:` as a key and not an auth scheme, and remove a
+  quoted value with no closing quote up to the end of its line. Such a quote opens a value only when an ASCII letter,
+  digit or underscore follows it, so `grep 'token:' src/a.rs` stays whole unless a later `'` closes it. Text right
+  after a removed value goes with it only when it starts with one of those characters: `password="ab"cd` loses `cd`,
+  while `data-key='k1'>Price</a>` keeps
+  `>Price</a>` and Chinese text after a quoted value stays.
+  Redacted text is meant to stay the same when it is redacted again; text shortened at the 200,000-character limit can
+  still change, because the cut can split a marker.
 * **Text sent to Voyage is redacted.** Memory text, recall queries, prompts, risk-matched tool input, final messages
   and research pages went to Voyage as written. The Voyage client now runs every text through the redactor the Jev
   requests use, so secrets in recognized forms are replaced with `[REDACTED]` before they leave the machine. Stored
