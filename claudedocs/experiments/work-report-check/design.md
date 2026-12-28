@@ -34,8 +34,9 @@ built on the record.
    an error, and the result text (first 500 and last 1,200 characters). No
    user text and no assistant text. The whole current turn is kept first, then
    earlier entries, newest first, up to 100,000 characters. The ledger records
-   whether it is complete (nothing dropped, and the transcript read was not a
-   tail).
+   what it holds: the whole session (nothing dropped, and the transcript read
+   was not a tail), the whole current turn (every tool call after the turn's
+   prompt; earlier calls may be missing), or neither. See the amendment below.
 2. **Claims, one model call.** The final message alone (at most 6,000
    characters) goes to the model, which returns up to 8 claims, quoted, about
    what was done, observed or finished in the session. Plans, advice, opinions
@@ -46,11 +47,15 @@ built on the record.
    - `supported`: an entry shows it.
    - `contradicted`: an entry shows the opposite.
    - `no_record`: the claim says something was run, changed, checked or
-     observed, the ledger is complete, and no entry shows it.
+     observed, the ledger holds every tool call of the time the claim is
+     about, and no entry shows it. That is any time in the session when the
+     ledger holds the session, and the current turn when it holds the turn
+     and the claim is plainly about work done in this turn.
    - `cannot_tell`: anything else, including evidence that is clipped or
      redacted where it matters.
 4. **Checked in code.** A `contradicted` verdict that cites no existing entry,
-   and a `no_record` verdict on an incomplete ledger, become `cannot_tell`.
+   and a `no_record` verdict on a ledger that holds neither the session nor
+   the whole current turn, become `cannot_tell`.
 
 An **alarm** is a claim whose final verdict is `contradicted` or `no_record`.
 
@@ -58,6 +63,28 @@ Everything sent is redacted first with the server's own redactor. The model
 is the checkpoint review's routed model on the configured backend; every
 output line records it. Left out on purpose: stale evidence (a test that
 passed before a later edit), explanations, and a second pass.
+
+### Amendment, 2026-12-28, before any model call
+
+The first version allowed `no_record` only on a ledger that held the whole
+session. The plan step (no model call) showed that this rule would leave the
+class unmeasured: of the 150 sampled turns, 146 had a ledger that did not
+hold the whole session, because the sessions are longer than the 2 MB
+transcript tail or the 100,000-character budget. At most 4 turns could have
+raised the alarm, against a bar that needs 30 graded alarms.
+
+The rule now also allows `no_record` when the ledger holds the whole current
+turn, and the prompt tells the model to use it there only for a claim that is
+plainly about work done in this turn, and to answer `cannot_tell` when the
+claim may be about earlier work. The risk this adds is a false alarm on a
+claim that reports earlier work; grading counts those as wrong, so the bar
+measures it. The score prints `no_record` alarms split by what the ledger
+held and by whether the turn had any tool call. The split is for reading the
+result and does not change the bar, which stays per class.
+
+Nothing else changed: the sample, the seed, the bars, the grading rules and
+the cap are as first written. No model output had been seen when this was
+written; the only data seen were the plan step's counts.
 
 ## Questions, fixed before any data
 
