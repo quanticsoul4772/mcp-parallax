@@ -8,6 +8,7 @@
 
 use fancy_regex::Regex;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// What every removed span becomes.
@@ -26,6 +27,10 @@ const CLIP_MARGIN_CHARS: usize = 4_096;
 /// Secret values shorter than this are not matched: a short value such as
 /// `1` would redact ordinary text.
 const MIN_SECRET_CHARS: usize = 8;
+
+/// How much of the end of a value [`find`] searches for another key. The
+/// limit keeps a long run such as `key=key=key=...` from taking quadratic time.
+const KEY_SEARCH_BYTES: usize = 256;
 
 /// A high-entropy run is at least this long.
 const MIN_ENTROPY_RUN: usize = 20;
@@ -110,29 +115,41 @@ pub fn secret_values(vars: impl Iterator<Item = (String, String)>) -> Vec<String
     .collect()
 }
 
-/// The pattern rules, in the order they run. A rule with a `v` group
-/// replaces only that group; otherwise the whole match.
-const PATTERNS: [&str; 7] = [
+/// The scheme names that can stand before a credential.
+const AUTH_SCHEMES: [&str; 4] = ["bearer", "basic", "token", "digest"];
+
+/// The pattern rules. A rule with a `v` group finds only that group;
+/// otherwise the whole match. An `s` group is the auth scheme before the
+/// value. A `q` group is a value's opening quote with the backslashes that
+/// escape it, as in JSON inside a JSON string. [`quoted_span`] finds the quote
+/// that closes it: that needs a backreference, which would move the rule to
+/// the backtracking engine and its step limit.
+const PATTERNS: [&str; 5] = [
     // PEM blocks.
     r"(?s)-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----",
     // JWTs.
     r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
-    // Authorization header values.
-    r#"(?i)\bauthorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest)\s+)?(?P<v>[^\s,;"'\\]+)"#,
-    // URL and connection-string passwords (user:password@).
-    r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@"'\\]+:(?P<v>[^\s/@"'\\]+)@"#,
+    // Authorization header values; the key-name rule finds the quoted ones.
+    r#"(?i)\bauthorization(?:\\*["'])?\s*[:=]\s*(?:(?P<s>bearer|basic|token|digest)\s+)?(?P<v>[^\s,;"'\\]+)"#,
     // -p<value>.
     r#"(?:^|\s)-p(?P<v>[^\s"'\\-][^\s"'\\]*)"#,
+    // Values of sensitive key names.
+    r#"(?i)\b[\w.-]*(?:pass|pwd|secret|token|key|auth|credential|cookie|session)[\w.-]*(?:\\*["'])?\s*[:=]\s*(?:(?P<s>bearer|basic|token)\s+)?(?:(?P<q>\\*["'])|(?P<v>[^\s;,&"'\\]+))"#,
+];
+
+/// The rules for a user and password in one word, as [`PATTERNS`].
+const USER_PATTERNS: [&str; 2] = [
+    // URL and connection-string passwords (user:password@).
+    r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@"'\\]+:(?P<v>[^\s/@"'\\]+)@"#,
     // -u user:pass.
     r#"(?:^|\s)-u\s+[^\s:"'\\]+:(?P<v>[^\s"'\\]+)"#,
-    // Values of sensitive key names.
-    r#"(?i)\b[\w.-]*(?:pass|pwd|secret|token|key|auth|credential|cookie|session)[\w.-]*["']?\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?(?P<v>"[^"]*"|'[^']*'|[^\s;,&"'\\]+)"#,
 ];
 
 const ENTROPY_PATTERN: &str = r"[A-Za-z0-9+/=_-]{20,}";
 
 struct Rules {
     patterns: Vec<Regex>,
+    user_patterns: Vec<Regex>,
     entropy: Regex,
 }
 
@@ -140,6 +157,10 @@ static RULES: LazyLock<Result<Rules, String>> = LazyLock::new(|| {
     let compile = |p: &str| Regex::new(p).map_err(|e| e.to_string());
     Ok(Rules {
         patterns: PATTERNS
+            .iter()
+            .map(|p| compile(p))
+            .collect::<Result<_, _>>()?,
+        user_patterns: USER_PATTERNS
             .iter()
             .map(|p| compile(p))
             .collect::<Result<_, _>>()?,
@@ -155,14 +176,14 @@ pub struct Redactor {
 
 impl Redactor {
     /// A redactor for these secret values. Values shorter than 8 characters
-    /// are dropped; longer values are matched first.
+    /// are dropped, and so are parts of the marker, which would be replaced
+    /// inside markers.
     #[must_use]
     pub fn new(secrets: Vec<String>) -> Self {
-        let mut secrets: Vec<String> = secrets
+        let secrets = secrets
             .into_iter()
-            .filter(|s| s.chars().count() >= MIN_SECRET_CHARS)
+            .filter(|s| s.chars().count() >= MIN_SECRET_CHARS && !MARKER.contains(s.as_str()))
             .collect();
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         Self { secrets }
     }
 
@@ -278,20 +299,31 @@ impl Redactor {
         let rules = RULES
             .as_ref()
             .map_err(|e| RedactError::Pattern(e.clone()))?;
-        let mut text = text.to_string();
-        // Exact secrets first: a pattern rule that stops at a character inside
-        // a secret (`;`, `,`, a quote) would otherwise leave its tail (064 B).
+        // Every rule searches the original text, so no rule's marker can hide
+        // text from another; the spans are joined and replaced once.
+        let mut spans: Vec<Range<usize>> = Vec::new();
         for secret in &self.secrets {
-            let found = text.matches(secret.as_str()).count();
-            if found > 0 {
-                text = text.replace(secret.as_str(), MARKER);
-                *count += found;
-            }
+            let found = text.match_indices(secret.as_str());
+            spans.extend(found.map(|(at, s)| at..at + s.len()));
         }
-        for re in &rules.patterns {
-            text = replace(re, &text, count, |_| true)?;
+        for re in rules.patterns.iter().chain(&rules.user_patterns) {
+            find(re, text, text, |_| true, &mut spans)?;
         }
-        replace(&rules.entropy, &text, count, is_high_entropy)
+        spans = join(text, spans);
+        // The entropy rule judges only what is left: a key name in the same
+        // run as its value stays, unless it looks random itself.
+        let left = blank(text, &spans);
+        find(&rules.entropy, text, &left, is_high_entropy, &mut spans)?;
+        spans = join(text, spans);
+        // A user or password can hold a value with characters its own rule
+        // stops at, such as quotes. With that value blanked the rule matches.
+        let left = blank(text, &spans);
+        for re in &rules.user_patterns {
+            find(re, text, &left, |_| true, &mut spans)?;
+        }
+        spans = join(text, spans);
+        *count += spans.len();
+        Ok(fill(text, &spans, |_| MARKER.to_string()))
     }
 }
 
@@ -329,31 +361,235 @@ fn check_size(text: &str) -> Result<(), RedactError> {
     Ok(())
 }
 
-/// Replace each match (its `v` group when it has one) for which `redact`
-/// holds. A span that already holds the marker is left alone and not counted.
-fn replace(
+/// Whether `after`, the text after the word `token`, makes that word a key and
+/// not an auth scheme.
+fn makes_token_a_key(after: &str) -> bool {
+    after.starts_with(['=', ':'])
+}
+
+/// The length of the auth scheme `value` starts with and of the spaces after
+/// it, or 0.
+fn scheme_len(value: &str) -> usize {
+    AUTH_SCHEMES
+        .iter()
+        .find_map(|scheme| {
+            let word = value.get(..scheme.len())?;
+            let rest = &value[scheme.len()..];
+            let after = rest.trim_start();
+            (word.eq_ignore_ascii_case(scheme)
+                && after.len() < rest.len()
+                && !(*scheme == "token" && makes_token_a_key(after)))
+            .then(|| value.len() - after.len())
+        })
+        .unwrap_or(0)
+}
+
+/// ASCII only: text in a script without spaces can follow a value directly and
+/// is not part of it.
+fn starts_with_word(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether an unquoted value is already redacted: it starts with the marker,
+/// and no word character comes right after.
+fn is_redacted_word(value: &str) -> bool {
+    let rest = value.trim_start_matches(MARKER);
+    rest.len() < value.len() && !starts_with_word(rest)
+}
+
+/// Whether a quoted value is already redacted: it holds the marker, and
+/// nothing else but quotes (with their backslashes), spaces, one leading auth
+/// scheme, and closing brackets or punctuation after the marker.
+fn is_redacted_quote(value: &str) -> bool {
+    let filler = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\');
+    let body = value.trim_start_matches(filler);
+    body[scheme_len(body)..]
+        .trim_start_matches(filler)
+        .strip_prefix(MARKER)
+        .is_some_and(|rest| {
+            rest.replace(MARKER, "")
+                .chars()
+                .all(|c| filler(c) || ")]}>.,;:!?`".contains(c))
+        })
+}
+
+/// Where a quoted value ends.
+struct Close {
+    /// Where the value's content ends.
+    content: usize,
+    /// Where the closing quote ends, when there is one.
+    end: usize,
+    /// Whether a quote ends the value, and not the end of its line.
+    closed: bool,
+}
+
+/// Where the value opened by the quote `open` ends, searching from `start`. A
+/// value that no quote closes ends with its line.
+fn close_of(text: &str, open: &str, start: usize) -> Close {
+    // The backslashes on the opening quote. The closing quote has the same
+    // number, and each backslash inside the value is written as one more.
+    let quote = open.trim_start_matches('\\');
+    let depth = open.len() - quote.len();
+    for (i, _) in text[start..].match_indices(quote) {
+        let at = start + i;
+        let run = text.as_bytes()[start..at]
+            .iter()
+            .rev()
+            .take_while(|b| **b == b'\\')
+            .count();
+        // Fewer backslashes than the opening quote: this quote ends the string
+        // around the value, so the value was cut short and ends before it.
+        if run < depth {
+            let end = at - run;
+            return Close {
+                content: end,
+                end,
+                closed: true,
+            };
+        }
+        if ((run - depth) / (depth + 1)).is_multiple_of(2) {
+            return Close {
+                content: at - depth,
+                end: at + 1,
+                closed: true,
+            };
+        }
+    }
+    let end = text[start..]
+        .find(['\r', '\n'])
+        .map_or(text.len(), |i| start + i);
+    Close {
+        content: end,
+        end,
+        closed: false,
+    }
+}
+
+/// The span of the value that `open`, a quote and its backslashes ending at
+/// `start`, opens after `key`. It includes the quotes, except in an
+/// `Authorization` value, which keeps them and its scheme.
+///
+/// `None` when nothing closes the quote and no word character follows it: it
+/// closes a string that ends in a key name, as in `grep 'token:' src/a.rs`.
+fn quoted_span(text: &str, key: &str, open: &str, start: usize) -> Option<Range<usize>> {
+    let whole = close_of(text, open, start);
+    if !whole.closed && !starts_with_word(&text[start..]) {
+        return None;
+    }
+    if key.to_ascii_lowercase().contains("authorization") {
+        let credential = start + scheme_len(&text[start..]);
+        let close = close_of(text, open, credential);
+        if close.content > credential {
+            return Some(credential..close.content);
+        }
+    }
+    Some(start - open.len()..whole.end)
+}
+
+/// Add the span of each match (its value when the rule names one) for which
+/// `redact` holds and that is not already redacted. The rule searches
+/// `searched`: `text`, or `text` after [`blank`].
+///
+/// The search goes on from the start of each value, not its end: a value can
+/// end in a key whose own value follows, as in `key: password='x y'`.
+fn find(
     re: &Regex,
     text: &str,
-    count: &mut usize,
+    searched: &str,
     redact: fn(&str) -> bool,
-) -> Result<String, RedactError> {
+    spans: &mut Vec<Range<usize>>,
+) -> Result<(), RedactError> {
+    let mut pos = 0;
+    while let Some(caps) = re
+        .captures_from_pos(searched, pos)
+        .map_err(|e| RedactError::Pattern(e.to_string()))?
+    {
+        let Some(whole) = caps.get(0) else {
+            break;
+        };
+        let (span, redacted) = if let Some(q) = caps.name("q") {
+            pos = q.start();
+            let key = &text[whole.start()..q.start()];
+            let Some(span) = quoted_span(text, key, q.as_str(), q.end()) else {
+                continue;
+            };
+            let redacted = is_redacted_quote(&text[span.clone()]);
+            (span, redacted)
+        } else if let Some(v) = caps.name("v") {
+            let key = caps.name("s").filter(|s| {
+                s.as_str().eq_ignore_ascii_case("token") && makes_token_a_key(v.as_str())
+            });
+            let span = key.unwrap_or(v).range();
+            pos = span.start;
+            // The limit must not skip a `token` key, whose value comes next.
+            if key.is_none() {
+                let tail = whole.end().saturating_sub(KEY_SEARCH_BYTES);
+                pos = pos.max(searched.floor_char_boundary(tail));
+            }
+            let redacted = is_redacted_word(&text[span.clone()]);
+            (span, redacted)
+        } else {
+            pos = whole.end();
+            (whole.range(), false)
+        };
+        if !redacted && redact(&text[span.clone()]) {
+            spans.push(span);
+        }
+    }
+    Ok(())
+}
+
+/// Join the spans that overlap or touch. A span with a word character right
+/// after it is extended over that text, up to a space, a separator or a quote:
+/// it is part of the same value, as in `password="ab"cd`.
+fn join(text: &str, mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    spans.sort_unstable_by_key(|s| s.start);
+    // Extending only after a first merge keeps a span that ends inside a
+    // longer one from reaching past it.
+    let spans = merge(spans, |end| end);
+    merge(spans, |end| {
+        let rest = &text[end..];
+        if !starts_with_word(rest) {
+            return end;
+        }
+        let stop = |c: char| c.is_whitespace() || ";,&\"'\\".contains(c);
+        end + rest.find(stop).unwrap_or(rest.len())
+    })
+}
+
+/// Merge sorted spans that overlap or touch, passing each end through `extend`.
+fn merge(spans: Vec<Range<usize>>, extend: impl Fn(usize) -> usize) -> Vec<Range<usize>> {
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.start <= last.end => {
+                if span.end > last.end {
+                    last.end = extend(span.end);
+                }
+            }
+            _ => merged.push(span.start..extend(span.end)),
+        }
+    }
+    merged
+}
+
+/// `text` with each span replaced by what `with` gives for its length.
+fn fill(text: &str, spans: &[Range<usize>], with: impl Fn(usize) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for caps in re.captures_iter(text) {
-        let caps = caps.map_err(|e| RedactError::Pattern(e.to_string()))?;
-        let Some(span) = caps.name("v").or_else(|| caps.get(0)) else {
-            continue;
-        };
-        if span.start() < last || span.as_str().contains(MARKER) || !redact(span.as_str()) {
-            continue;
-        }
-        out.push_str(&text[last..span.start()]);
-        out.push_str(MARKER);
-        last = span.end();
-        *count += 1;
+    for span in spans {
+        out.push_str(&text[last..span.start]);
+        out.push_str(&with(span.len()));
+        last = span.end;
     }
     out.push_str(&text[last..]);
-    Ok(out)
+    out
+}
+
+/// `text` with each span blanked, keeping every offset. The filler is a
+/// bracket, so the rules read a blanked span as they read the marker.
+fn blank(text: &str, spans: &[Range<usize>]) -> String {
+    fill(text, spans, |len| "]".repeat(len))
 }
 
 /// A run of at least 20 characters with a letter, a digit and at least 3.5
@@ -535,6 +771,311 @@ mod tests {
             .unwrap();
         assert!(!out.as_str().contains(";word123"), "{}", out.as_str());
         assert!(!out.as_str().contains("word123"), "{}", out.as_str());
+    }
+
+    /// The exact step leaves a marker inside a longer value; the rest of that
+    /// value goes too.
+    #[test]
+    fn a_secret_beside_a_marker_is_removed() {
+        let known = cat(&["sk-", "test", "Env", "Value", "123"]);
+        let rest = cat(&["hun", "ter", "2x"]);
+        for (text, expected) in [
+            (
+                format!("password={known}{rest} end"),
+                format!("password={MARKER} end"),
+            ),
+            (
+                format!("{{\"password\":\"{known} {rest}\"}}"),
+                format!("{{\"password\":{MARKER}}}"),
+            ),
+        ] {
+            assert_eq!(redactor().redact(&text).unwrap().as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_only_a_marker_is_left_alone() {
+        for text in [
+            format!("password={MARKER} end"),
+            format!("Authorization: Bearer {MARKER}"),
+            format!("{{\"Authorization\": \"Digest {MARKER}\"}}"),
+            format!("{{\\\"token\\\": \\\"{MARKER}\\\"}}"),
+        ] {
+            let out = redactor().redact(&text).unwrap();
+            assert_eq!(out.as_str(), text);
+            assert_eq!(out.redactions(), 0);
+        }
+    }
+
+    /// JSON inside a JSON string, one and two levels deep.
+    #[test]
+    fn values_of_keys_in_escaped_quotes_are_removed() {
+        let value = cat(&["hun", "ter", "2x"]);
+        for q in [r#"\""#, r#"\\\""#] {
+            let text = format!("{{{q}password{q}:{q}{value}{q},{q}user{q}:{q}bob{q}}}");
+            assert_eq!(
+                redactor().redact(&text).unwrap().as_str(),
+                format!("{{{q}password{q}:{MARKER},{q}user{q}:{q}bob{q}}}")
+            );
+        }
+    }
+
+    #[test]
+    fn authorization_in_escaped_quotes_is_removed() {
+        let token = cat(&["abc", "Def", "Ghi"]);
+        for q in [r#"\""#, r#"\\\""#] {
+            let text = format!("{{{q}Authorization{q}: {q}Bearer {token}{q}}}");
+            assert_eq!(
+                redactor().redact(&text).unwrap().as_str(),
+                format!("{{{q}Authorization{q}: {q}Bearer {MARKER}{q}}}")
+            );
+        }
+    }
+
+    /// The value holds an escaped quote and ends in an escaped backslash, in
+    /// plain JSON, in single quotes and in JSON inside a JSON string.
+    #[test]
+    fn a_quoted_value_with_an_escaped_quote_is_removed_whole() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        for (q, quote, backslash) in [
+            ("\"", r#"\""#, r"\\"),
+            ("'", r"\'", r"\\"),
+            (r#"\""#, r#"\\\""#, r"\\\\"),
+        ] {
+            let value = format!("{a}{quote}{b}{backslash}");
+            let text = format!("{{{q}password{q}:{q}{value}{q},{q}user{q}:{q}bob{q}}}");
+            assert_eq!(
+                redactor().redact(&text).unwrap().as_str(),
+                format!("{{{q}password{q}:{MARKER},{q}user{q}:{q}bob{q}}}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_quoted_authorization_with_an_escaped_quote_is_removed_whole() {
+        let (a, b) = (cat(&["abc", "Def"]), cat(&["Ghi", "Jkl"]));
+        for (q, quote) in [("\"", r#"\""#), (r#"\""#, r#"\\\""#)] {
+            let text = format!("{{{q}Authorization{q}: {q}Bearer {a}{quote}{b}{q}}}");
+            assert_eq!(
+                redactor().redact(&text).unwrap().as_str(),
+                format!("{{{q}Authorization{q}: {q}Bearer {MARKER}{q}}}")
+            );
+        }
+    }
+
+    /// A Windows path's last backslash is not an escape; reading it as one
+    /// must not hide the next value.
+    #[test]
+    fn a_backslash_before_a_closing_quote_hides_no_later_value() {
+        let value = cat(&["hun", "ter", "2x"]);
+        assert_removed(&format!("key=\"C:\\dir\\\" password=\"{value}\""), &value);
+    }
+
+    /// A value can end in a key of its own, and an escaped quote that closes a
+    /// string can look like one that opens a value.
+    #[test]
+    fn a_key_inside_a_value_still_marks_its_own_value() {
+        let value = cat(&["hun", " ter", "2x"]);
+        let word = cat(&["hun", "ter", "2x"]);
+        for (text, expected) in [
+            (
+                format!("key: password='{value}' end"),
+                format!("key: {MARKER} end"),
+            ),
+            (
+                format!("\"key=\\\" password=\"{value}\" end"),
+                format!("\"key={MARKER} end"),
+            ),
+            (
+                format!("secret:\n  password: {word}\nend"),
+                format!("secret:\n  {MARKER} {MARKER}\nend"),
+            ),
+        ] {
+            assert_eq!(redactor().redact(&text).unwrap().as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn a_marker_before_closing_punctuation_is_left_alone() {
+        let value = cat(&["hun", "ter", "2x"]);
+        for end in [")", "]}", ").", "!", ">", "`"] {
+            let once = redactor()
+                .redact(&format!("(password=\"{value}\"{end} end"))
+                .unwrap();
+            assert_eq!(once.as_str(), format!("(password={MARKER}{end} end"));
+            assert_eq!(once.redactions(), 1);
+            let twice = redactor().redact(once.as_str()).unwrap();
+            assert_eq!(twice.as_str(), once.as_str());
+            assert_eq!(twice.redactions(), 0);
+        }
+    }
+
+    /// One rule's marker can make text match another rule, or put more text in
+    /// the same value.
+    #[test]
+    fn redacting_twice_changes_nothing() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        for text in [
+            format!("password=\"{a}\"{b} end"),
+            format!("password={MARKER}{b} end"),
+            format!("https://u:key=\"{a} {b}\"@example.com"),
+            format!("{{\"auth\":\"password=\",\"user\":\"{a}\"}}"),
+        ] {
+            let once = redactor().redact(&text).unwrap();
+            assert!(!once.as_str().contains(&b), "{}", once.as_str());
+            let twice = redactor().redact(once.as_str()).unwrap();
+            assert_eq!(twice.as_str(), once.as_str());
+            assert_eq!(twice.redactions(), 0);
+        }
+    }
+
+    /// Redacts `text`, checks the result, and checks that redacting the result
+    /// changes nothing.
+    fn assert_redacted(text: &str, expected: &str) {
+        let once = redactor().redact(text).unwrap();
+        assert_eq!(once.as_str(), expected);
+        let twice = redactor().redact(expected).unwrap();
+        assert_eq!(twice.as_str(), expected);
+        assert_eq!(twice.redactions(), 0);
+    }
+
+    /// `token` is an auth scheme, but before `=` or `:` it is a key.
+    #[test]
+    fn token_before_an_equals_sign_or_a_colon_is_a_key() {
+        let value = cat(&["hun", " ter", "2x"]);
+        let word = cat(&["hun", "ter", "2x"]);
+        assert_redacted(
+            &format!("Authorization: Token token='{value}'"),
+            &format!("Authorization: Token {MARKER}"),
+        );
+        for sign in ["=", ":"] {
+            assert_redacted(
+                &format!("key='my key': token {sign} {word}"),
+                &format!("key={MARKER}: {MARKER} {sign} {MARKER}"),
+            );
+        }
+    }
+
+    /// Every rule sees the original text: one rule's marker cannot hide a key
+    /// from another.
+    #[test]
+    fn a_key_inside_a_user_password_still_marks_its_value() {
+        let value = cat(&["hun", " ter", "2x"]);
+        assert_redacted(
+            &format!("curl -u u:password='{value}' x"),
+            &format!("curl -u u:{MARKER} x"),
+        );
+    }
+
+    #[test]
+    fn text_right_after_a_value_goes_only_if_it_starts_with_a_word_character() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        assert_redacted(
+            &format!("<a data-key='{a}'>Price</a>"),
+            &format!("<a data-key={MARKER}>Price</a>"),
+        );
+        assert_redacted(
+            &format!("password='{a}'{b}.{b} end"),
+            &format!("password={MARKER} end"),
+        );
+    }
+
+    /// A quote that nothing closes, with no word character after it, closes a
+    /// string that ends in a key name.
+    #[test]
+    fn an_unclosed_quote_with_no_word_after_it_opens_no_value() {
+        for text in ["grep 'token:' src/a.rs", "grep \"token:\" src/a.rs"] {
+            assert_redacted(text, text);
+        }
+    }
+
+    #[test]
+    fn chinese_text_right_after_a_removed_value_stays() {
+        let known = cat(&["sk-", "test", "Env", "Value", "123"]);
+        let value = cat(&["hun", "ter", "2x"]);
+        assert_redacted(
+            &format!("password='{value}'之后的文字 end"),
+            &format!("password={MARKER}之后的文字 end"),
+        );
+        assert_redacted(
+            &format!("{known}之后的文字 end"),
+            &format!("{MARKER}之后的文字 end"),
+        );
+    }
+
+    #[test]
+    fn a_long_value_of_a_token_key_inside_a_value_is_removed() {
+        assert_redacted(
+            &format!("key: token ={} end", "a".repeat(300)),
+            &format!("key: {MARKER} ={MARKER} end"),
+        );
+    }
+
+    /// A quoted or random-looking value inside a URL's or `-u`'s user and
+    /// password must not hide the rest of the password.
+    #[test]
+    fn a_user_password_around_another_value_is_removed() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        let run = cat(&["x7Kq9", "Lm2Pz8", "/", "Rt4Vw6", "Yb3Nc1"]);
+        assert_redacted(
+            &format!("curl -u key='{a} {a}':{b} x"),
+            &format!("curl -u key={MARKER}:{MARKER} x"),
+        );
+        assert_redacted(
+            &format!("https://u:{a}.{run}@example.com"),
+            &format!("https://u:{MARKER}@example.com"),
+        );
+    }
+
+    /// A key name that is itself random-looking is judged without its value.
+    #[test]
+    fn a_random_looking_key_name_is_judged_apart_from_its_value() {
+        let run = cat(&["x7Kq9", "Lm2Pz8", "Rt4Vw6", "Yb3Nc1"]);
+        assert_redacted(
+            &format!("{run}_key={} end", "a".repeat(200)),
+            &format!("{MARKER} end"),
+        );
+    }
+
+    #[test]
+    fn a_secret_value_that_is_part_of_the_marker_leaves_markers_alone() {
+        let r = Redactor::new(vec!["REDACTED".into()]);
+        let text = format!("the key is {MARKER} here");
+        assert_eq!(r.redact(&text).unwrap().as_str(), text);
+    }
+
+    #[test]
+    fn an_unclosed_quoted_value_is_removed_to_the_end_of_the_line() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        for (open, value) in [
+            ("\"", format!("{a} {b}")),
+            ("'", format!("{a} {b}")),
+            ("\"", format!("{a}\\\"{b} {a}")),
+            ("\\\"", format!("{a}\\\\\\\"{b} {a}")),
+        ] {
+            for rest in ["", "\nnext line", "\r\nnext line"] {
+                let text = format!("password={open}{value}{rest}");
+                assert_eq!(
+                    redactor().redact(&text).unwrap().as_str(),
+                    format!("password={MARKER}{rest}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unclosed_quoted_authorization_is_removed_to_the_end_of_the_line() {
+        let (a, b) = (cat(&["abc", "Def"]), cat(&["Ghi", "Jkl"]));
+        for value in [format!("{a} {b}"), format!("{a}\\\"{b} {a}")] {
+            // The scheme and its credential can also be on two lines.
+            for scheme in ["Bearer ", "Bearer\n"] {
+                let text = format!("Authorization: \"{scheme}{value}\nnext line");
+                let out = redactor().redact(&text).unwrap();
+                assert!(!out.as_str().contains(&a), "{}", out.as_str());
+                assert!(!out.as_str().contains(&b), "{}", out.as_str());
+                assert!(out.as_str().ends_with("\nnext line"), "{}", out.as_str());
+            }
+        }
     }
 
     #[test]
