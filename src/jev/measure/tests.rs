@@ -133,6 +133,34 @@ fn the_final_message_is_the_last_assistant_text() {
     assert_eq!(last_assistant_text(&line("user", "t", "only user")), None);
 }
 
+// A sub-agent's text is not the turn's final message, even when it is the
+// last assistant text in the file.
+#[test]
+fn the_main_final_message_passes_over_sub_agent_lines() {
+    let sub_agent = serde_json::json!({
+        "type": "assistant",
+        "isSidechain": true,
+        "timestamp": "2026-11-25T10:00:09Z",
+        "message": { "content": [ { "type": "text", "text": "sub-agent report" } ] }
+    })
+    .to_string();
+    let text = [
+        line("assistant", "2026-11-25T10:00:07Z", "final answer"),
+        sub_agent.clone(),
+        "not json".to_string(),
+    ]
+    .join("\n");
+    assert_eq!(
+        last_assistant_text(&text).as_deref(),
+        Some("sub-agent report")
+    );
+    assert_eq!(
+        last_main_assistant_text(&text).as_deref(),
+        Some("final answer")
+    );
+    assert_eq!(last_main_assistant_text(&sub_agent), None);
+}
+
 fn sample_results() -> Results {
     Results {
         noise: vec![

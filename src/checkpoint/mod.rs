@@ -12,6 +12,7 @@ pub mod gate;
 pub mod ledger;
 pub mod preference;
 pub mod report_check;
+pub mod report_grades;
 pub mod review;
 pub mod run;
 pub mod screen;

@@ -131,6 +131,36 @@ Later reviews found more faults, also fixed before any run:
   next is added. A run that is killed still loses the cost of calls made in
   the turns it had not finished.
 
+### Note, 2026-12-28, the leftovers of that review
+
+Also before any model call. The seed, the bar, the grading rules and the cap
+are unchanged.
+
+- **Stage 2 rule.** This file gave two rules: under "Turns", stage 2 for a
+  class with fewer than 30 graded alarms and at least 80% right; in the
+  results table, also for a class with a bound under 0.80. They differ for a
+  class with 30 or more graded alarms, at least 80% right and a bound under
+  0.80. The table's rule stands, and is what the code always did: stage 2
+  runs once for a class with at least 80% of its graded alarms right that has
+  not met the bar. A class under 80% right fails without a stage 2. "Turns"
+  now says the same.
+- **Final message.** It is the main agent's last text. Before, a sub-agent's
+  line, if it was the last assistant text in the transcript, was taken
+  instead.
+- **Grades.** `score` stops at a grade it cannot place: no row id, no claim
+  number, an unknown grade, no true-or-false `material`, a grade for a claim
+  that is not an alarm in the results, or a second grade for one alarm.
+  Before, the first four were skipped without a word, which would have
+  lowered a class's graded count, and the last two were not checked.
+- **Fingerprint.** `plan` and `score` print how many sampled turns rebuild to
+  the state the server sent for the stored `unverified_fact` answer, by the
+  row's stored fingerprint. A turn that does not match stays in the sample:
+  the count says how far Q3's comparison with the stored answer can be
+  trusted, and is not a filter.
+- **Plan wording.** The plan's character and price figures are printed as
+  "about", not "at most": they are sized before redaction with a rough token
+  count.
+
 ## Questions, fixed before any data
 
 - **Q1, the gate. When the check raises an alarm, how often is it right?**
@@ -151,8 +181,9 @@ Later reviews found more faults, also fixed before any run:
 - **Sample**: rows ordered by the FNV-1a hash of
   `work-report-check-2026-12-27:<row id>`; stage 1 is the first 150 that
   rebuild. Turns are not chosen by their stored answer.
-- **Stage 2**, the next 150, runs only for a class that has fewer than 30
-  graded alarms after stage 1 and at least 80% of them graded right.
+- **Stage 2**, the next 150, runs once, and only for a class that after
+  stage 1 has at least 80% of its graded alarms right and has not met the bar
+  (see the note of 2026-12-28 on this rule).
 
 ## Grading
 

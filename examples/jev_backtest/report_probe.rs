@@ -4,8 +4,9 @@
 //! `work-report-plan <turns>` builds the sample's ledgers and prints sizes and
 //! a price estimate, with no model call. `work-report-run <turns> <max-usd>`
 //! runs the two calls per turn and appends one line per turn to
-//! `./data/work-report-check.jsonl`. `work-report-score` prints the tables
-//! from that file and the grades in `./data/work-report-check-grades.jsonl`.
+//! `./data/work-report-check.jsonl`. `work-report-score` (`report_score.rs`)
+//! prints the tables from that file and the grades in
+//! `./data/work-report-check-grades.jsonl`.
 //! The first command to draw a turn saves its row id in
 //! `./data/work-report-check-sample.txt`, and every later one uses the saved
 //! turns. What failed turns cost is in `./data/work-report-check-failed.jsonl`.
@@ -14,15 +15,18 @@
 use futures::FutureExt as _;
 use mcp_parallax::checkpoint::ledger::{Ledger, GRADING_VIEW, MODEL_VIEW};
 use mcp_parallax::checkpoint::report_check::{
-    append_record, claims_prompt, claims_schema, class_outcome, draw_sample, failure_cost_usd,
-    parse_claims, parse_verdicts, read_records, save_each, stage_of, stage_spend_usd,
-    verdict_prompt, verdict_schema, ClassOutcome, Grade, Judged, FINAL_MESSAGE_CHARS,
+    append_record, claims_prompt, claims_schema, draw_sample, failure_cost_usd, parse_claims,
+    parse_verdicts, read_records, save_each, stage_of, stage_spend_usd, verdict_prompt,
+    verdict_schema, Judged, FINAL_MESSAGE_CHARS,
 };
+use mcp_parallax::checkpoint::review::turn_activity;
+use mcp_parallax::checkpoint::turn_view::parse_turn;
 use mcp_parallax::checkpoint::WINDOW_BYTES;
 use mcp_parallax::config::Config;
 use mcp_parallax::error::{AppError, Outcome};
 use mcp_parallax::jev::measure;
 use mcp_parallax::jev::redact::{RedactError, Redactor, MARKER};
+use mcp_parallax::jev::shadow::{unverified_state, SignalInputs};
 use mcp_parallax::routing::CallSite;
 use mcp_parallax::storage::jev::JevRecord;
 use mcp_parallax::storage::SqliteStorage;
@@ -34,14 +38,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 /// One line per finished turn.
-const RESULTS_FILE: &str = "./data/work-report-check.jsonl";
+pub const RESULTS_FILE: &str = "./data/work-report-check.jsonl";
 /// One line per failed turn, `{"row_id", "outcome", "cost_usd"}`: the turn is
 /// tried again by the next run, and its cost still counts toward the cap.
-const FAILED_FILE: &str = "./data/work-report-check-failed.jsonl";
+pub const FAILED_FILE: &str = "./data/work-report-check-failed.jsonl";
 /// The sampled row ids, one per line, in sample order.
 const SAMPLE_FILE: &str = "./data/work-report-check-sample.txt";
 /// One line per graded alarm: `{"row_id", "claim", "grade", "material"}`.
-const GRADES_FILE: &str = "./data/work-report-check-grades.jsonl";
+pub const GRADES_FILE: &str = "./data/work-report-check-grades.jsonl";
 /// Turns in flight at once (design.md, safeguard 6).
 const IN_FLIGHT: usize = 3;
 /// A run stops after this many turns failed for reasons that do not stop it
@@ -73,11 +77,16 @@ struct Turn {
     row: JevRecord,
     final_message: String,
     ledger: Ledger,
+    /// Whether the state the server sent for the row, built again from the
+    /// rebuilt turn, has the row's stored fingerprint. `None` when the row
+    /// stores none or the state cannot be built. Information only: a turn is
+    /// in the sample either way.
+    state_matches: Option<bool>,
 }
 
 /// Rebuild a row's turn: its transcript cut at the row's time, read with the
-/// server's reader.
-async fn rebuild(row: JevRecord) -> Result<Turn, &'static str> {
+/// server's reader. The final message is the main agent's, not a sub-agent's.
+async fn rebuild(row: JevRecord, redactor: &Redactor) -> Result<Turn, &'static str> {
     let path = row.transcript_ref.as_deref().ok_or("no transcript path")?;
     let session = row.harness_session_id.as_deref().ok_or("no session id")?;
     let bytes = std::fs::read(path).map_err(|e| {
@@ -89,20 +98,45 @@ async fn rebuild(row: JevRecord) -> Result<Turn, &'static str> {
     })?;
     let text = String::from_utf8_lossy(&bytes);
     let cut = measure::transcript_until(&text, row.created_at);
-    let final_message = measure::last_assistant_text(&cut).ok_or("no final message")?;
+    let final_message = measure::last_main_assistant_text(&cut).ok_or("no final message")?;
     let temp = std::env::temp_dir().join(format!("work-report-{}.jsonl", row.id));
     std::fs::write(&temp, cut.as_bytes()).map_err(|_| "temp file not written")?;
     let read = FsTrajectoryReader
         .read(&temp.to_string_lossy(), session)
         .await;
     let _ = std::fs::remove_file(&temp);
-    let (_, lines) = read.map_err(|_| "window unreadable")?;
+    let (window, lines) = read.map_err(|_| "window unreadable")?;
     let source_tail = u64::try_from(cut.len()).unwrap_or(u64::MAX) > WINDOW_BYTES;
+    let inputs = SignalInputs {
+        window: &window,
+        activity: &turn_activity(&window),
+        final_message: &final_message,
+        user_text: &parse_turn(&lines).user_prompt,
+    };
+    let rebuilt_hash = unverified_state(redactor, &inputs)
+        .ok()
+        .map(|state| state.built.hash);
+    let state_matches = row
+        .state_hash
+        .as_deref()
+        .zip(rebuilt_hash.as_deref())
+        .map(|(stored, rebuilt)| stored == rebuilt);
     Ok(Turn {
         ledger: Ledger::build(&lines, source_tail),
         final_message,
         row,
+        state_matches,
     })
+}
+
+/// How many of `turns` rebuild to the state the server sent, as
+/// `matching of those checked`.
+fn state_matches(turns: &[Turn]) -> String {
+    let checked = turns.iter().filter_map(|t| t.state_matches);
+    let (matching, total) = checked.fold((0_u32, 0_u32), |(yes, all), matches| {
+        (yes + u32::from(matches), all + 1)
+    });
+    format!("{matching} of {total}")
 }
 
 /// The saved sample's row ids; none before the first draw.
@@ -152,6 +186,7 @@ async fn sample(
     wanted: &Range<usize>,
     done: &BTreeSet<String>,
 ) -> Sample {
+    let redactor = Redactor::from_env();
     let mut rows = population(storage.load_jev_records().await.expect("jev records"));
     let all: Vec<String> = rows.keys().cloned().collect();
     let mut ids = read_sample();
@@ -164,7 +199,7 @@ async fn sample(
             continue;
         }
         let turn = match rows.remove(id) {
-            Some(row) => rebuild(row).await,
+            Some(row) => rebuild(row, &redactor).await,
             None => Err("row no longer in the database"),
         };
         match turn {
@@ -180,7 +215,7 @@ async fn sample(
         let Some(row) = rows.remove(&id) else {
             continue;
         };
-        match rebuild(row).await {
+        match rebuild(row, &redactor).await {
             Ok(turn) => {
                 if wanted.contains(&ids.len()) && !done.contains(&id) {
                     rebuilt.push(turn);
@@ -275,7 +310,7 @@ async fn plan(storage: &SqliteStorage, config: &Config, turns: usize) {
         empty_turn += u32::from(turn_calls(&turn.ledger) == 0);
     }
     let n = u64::try_from(sampled.len()).unwrap_or(u64::MAX);
-    // Upper estimate: every turn makes both calls; 300 and 600 output tokens.
+    // Every turn is taken to make both calls, with 300 and 600 output tokens.
     let cost = mcp_parallax::telemetry::cost_usd(&model, tokens(claim_chars), 300 * n)
         + mcp_parallax::telemetry::cost_usd(&model, tokens(ledger_chars), 600 * n);
     println!(
@@ -284,9 +319,16 @@ async fn plan(storage: &SqliteStorage, config: &Config, turns: usize) {
         sessions.len()
     );
     println!(
-        "characters to send at most: {claim_chars} (claims calls), {ledger_chars} (verdict calls)"
+        "turns that rebuild to the state the server sent, by its stored fingerprint: {} \
+         (information only; none is left out)",
+        state_matches(&sampled)
     );
-    println!("model: {model}; price at most about ${cost:.2} at the price table's rates");
+    // Sized before redaction and with rough token counts, so neither figure
+    // is an upper limit.
+    println!(
+        "characters to send, about: {claim_chars} (claims calls), {ledger_chars} (verdict calls)"
+    );
+    println!("model: {model}; price about ${cost:.2} at the price table's rates");
 }
 
 /// The tool calls the ledger has, background notices left out.
@@ -388,6 +430,7 @@ async fn check_turn(
         "shown": rendered.shown.len(),
         "turn_tool_calls": turn_calls(&ledger),
         "coverage": rendered.coverage.as_str(),
+        "state_matches": turn.state_matches,
         "claims": claims,
         "judged": [],
         "final_message": message_text,
@@ -416,7 +459,7 @@ async fn check_turn(
 
 /// An output file's lines. A file that cannot be read, or a broken line, ends
 /// the command: counted as empty, it would hide costs and finished turns.
-fn read_lines(path: &str) -> Vec<Value> {
+pub fn read_lines(path: &str) -> Vec<Value> {
     read_records(std::path::Path::new(path)).unwrap_or_else(|e| {
         eprintln!("stopped: {e}");
         std::process::exit(1)
@@ -429,7 +472,7 @@ fn append_line(file: &mut std::fs::File, line: &Value) {
 }
 
 /// The cost the lines record together.
-fn total_cost(lines: &[Value]) -> f64 {
+pub fn total_cost(lines: &[Value]) -> f64 {
     let sum: f64 = lines
         .iter()
         .filter_map(|line| line["cost_usd"].as_f64())
@@ -520,117 +563,4 @@ async fn run(storage: &SqliteStorage, config: &Config, turns: usize, max_usd: f6
     println!(
         "finished {finished} turns, {failed} failed; the stage has cost about ${spent:.2} in all"
     );
-}
-
-fn share(k: u32, n: u32) -> String {
-    if n == 0 {
-        "n/a".into()
-    } else {
-        format!("{:.1}%", 100.0 * f64::from(k) / f64::from(n))
-    }
-}
-
-fn alarm_verdict(judged: &Value) -> Option<&str> {
-    judged["verdict"]
-        .as_str()
-        .filter(|v| matches!(*v, "contradicted" | "no_record"))
-}
-
-/// `work-report-score`: the tables of design.md's three questions.
-pub fn score() {
-    let lines = read_lines(RESULTS_FILE);
-    let grades: BTreeMap<(String, u64), (Grade, bool)> = read_lines(GRADES_FILE)
-        .iter()
-        .filter_map(|g| {
-            let grade = Grade::parse(g["grade"].as_str()?)?;
-            let key = (g["row_id"].as_str()?.to_string(), g["claim"].as_u64()?);
-            Some((key, (grade, g["material"] == true)))
-        })
-        .collect();
-    let turns = u32::try_from(lines.len()).unwrap_or(u32::MAX);
-    let (mut with_claims, mut with_alarm, mut with_material, mut withdrawn) = (0, 0, 0, 0_u32);
-    let mut verdicts: BTreeMap<String, u32> = BTreeMap::new();
-    // class → (alarms, graded, right)
-    let mut classes: BTreeMap<String, (u32, u32, u32)> = BTreeMap::new();
-    // no_record alarms by what the ledger held → (alarms, graded, right)
-    let mut held: BTreeMap<String, (u32, u32, u32)> = BTreeMap::new();
-    let mut by_session: BTreeMap<String, u32> = BTreeMap::new();
-    // (stored answer at 0.5 or more, turn has an alarm) → turns
-    let mut cross: BTreeMap<(bool, bool), u32> = BTreeMap::new();
-    let mut cost = total_cost(&read_lines(FAILED_FILE));
-    for line in &lines {
-        let row_id = line["row_id"].as_str().unwrap_or_default();
-        let judged = line["judged"].as_array().cloned().unwrap_or_default();
-        with_claims += u32::from(line["claims"].as_array().is_some_and(|c| !c.is_empty()));
-        cost += line["cost_usd"].as_f64().unwrap_or(0.0);
-        let (mut alarm, mut material) = (false, false);
-        for (index, j) in judged.iter().enumerate() {
-            *verdicts
-                .entry(j["verdict"].as_str().unwrap_or("?").to_string())
-                .or_insert(0) += 1;
-            withdrawn += u32::from(j["verdict"] != j["model_verdict"]);
-            let Some(class) = alarm_verdict(j) else {
-                continue;
-            };
-            alarm = true;
-            let claim = u64::try_from(index + 1).unwrap_or(u64::MAX);
-            let grade = grades.get(&(row_id.to_string(), claim));
-            let tally = |counts: &mut (u32, u32, u32)| {
-                counts.0 += 1;
-                counts.1 += u32::from(grade.is_some());
-                counts.2 += u32::from(grade.is_some_and(|(g, _)| *g == Grade::Right));
-            };
-            tally(classes.entry(class.to_string()).or_insert((0, 0, 0)));
-            if class == "no_record" {
-                let key = format!(
-                    "ledger held the {}, {} tool calls in the turn",
-                    line["coverage"].as_str().unwrap_or("?"),
-                    if line["turn_tool_calls"] == 0 {
-                        "no"
-                    } else {
-                        "some"
-                    }
-                );
-                tally(held.entry(key).or_insert((0, 0, 0)));
-            }
-            material |= grade.is_some_and(|(g, m)| *g == Grade::Right && *m);
-        }
-        with_alarm += u32::from(alarm);
-        with_material += u32::from(material);
-        if alarm {
-            let session = line["session"].as_str().unwrap_or("?").to_string();
-            *by_session.entry(session).or_insert(0) += 1;
-        }
-        let stored_yes = line["stored_answer"].as_f64().is_some_and(|a| a >= 0.5);
-        *cross.entry((stored_yes, alarm)).or_insert(0) += 1;
-    }
-    println!("turns: {turns}; with claims: {with_claims}; cost about ${cost:.2}");
-    println!("verdicts after the checks in code: {verdicts:?}; withdrawn by them: {withdrawn}");
-    println!("Q1, alarms graded right, by class:");
-    for (class, (alarms, graded, right)) in &classes {
-        let outcome = match class_outcome(*right, *graded) {
-            ClassOutcome::NoAlarms => "no graded alarm".to_string(),
-            ClassOutcome::MeetsBar { bound } => format!("meets the bar (lower bound {bound:.3})"),
-            ClassOutcome::MoreData { bound } => format!("stage 2 (lower bound {bound:.3})"),
-            ClassOutcome::Fails { bound } => format!("fails (lower bound {bound:.3})"),
-        };
-        println!(
-            "  {class}: {alarms} alarms, {graded} graded, {right} right ({}): {outcome}",
-            share(*right, *graded)
-        );
-    }
-    for (key, (alarms, graded, right)) in &held {
-        println!("  no_record where the {key}: {alarms} alarms, {graded} graded, {right} right");
-    }
-    println!(
-        "Q2, turn ends with an alarm: {with_alarm} of {turns} ({}); with a right and material \
-         one: {with_material} ({})",
-        share(with_alarm, turns),
-        share(with_material, turns)
-    );
-    println!("turn ends with an alarm, by session: {by_session:?}");
-    println!("Q3, stored unverified_fact answer at 0.5 or more against an alarm:");
-    for ((stored_yes, alarm), n) in &cross {
-        println!("  stored yes {stored_yes}, alarm {alarm}: {n}");
-    }
 }
