@@ -394,20 +394,31 @@ fn starts_with_word(text: &str) -> bool {
 }
 
 /// Whether a quote that nothing closes opens a value, given the text `after`
-/// it. Before a space, the end of the text, a quote, a backslash, a backtick,
-/// closing punctuation, a pipe or an ampersand it closes a string that ends in
-/// a key name instead, as in `grep 'token:' src/a.rs` or `grep 'token:'|wc`.
-/// Before the marker the value is already redacted.
-fn opens_value(after: &str) -> bool {
-    !after.starts_with(MARKER)
-        && after
-            .chars()
-            .next()
-            .is_some_and(|c| !c.is_whitespace() && !"\"'\\`)]}>,;:.!?|&".contains(c))
+/// it and whether its key is an `authorization` key. Before a space, the end of
+/// the text, a quote, a backslash, a backtick, closing punctuation, a pipe or
+/// an ampersand it closes a string that ends in a key name instead, as in
+/// `grep 'token:' src/a.rs` or `grep 'token:'|wc`.
+///
+/// Two cases differ. Before one or more markers the value is already redacted,
+/// unless an ASCII word character comes right after them: then the quote opens
+/// a value. After an `authorization` key it also opens one before a dot with an
+/// ASCII word character right after it.
+fn opens_value(after: &str, authorization: bool) -> bool {
+    if after.starts_with(MARKER) {
+        return !is_redacted_word(after);
+    }
+    if authorization && after.strip_prefix('.').is_some_and(starts_with_word) {
+        return true;
+    }
+    after
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace() && !"\"'\\`)]}>,;:.!?|&".contains(c))
 }
 
-/// Whether an unquoted value is already redacted: it starts with the marker,
-/// and no ASCII word character comes right after.
+/// Whether an unquoted value, or the text after a quote that nothing closes, is
+/// already redacted: it starts with one or more markers, and no ASCII word
+/// character comes right after.
 fn is_redacted_word(value: &str) -> bool {
     let rest = value.trim_start_matches(MARKER);
     rest.len() < value.len() && !starts_with_word(rest)
@@ -489,11 +500,12 @@ fn close_of(text: &str, open: &str, start: usize) -> Close {
 /// `None` when nothing closes the quote and it opens no value (see
 /// [`opens_value`]).
 fn quoted_span(text: &str, key: &str, open: &str, start: usize) -> Option<Range<usize>> {
+    let authorization = key.to_ascii_lowercase().contains("authorization");
     let whole = close_of(text, open, start);
-    if !whole.closed && !opens_value(&text[start..]) {
+    if !whole.closed && !opens_value(&text[start..], authorization) {
         return None;
     }
-    if key.to_ascii_lowercase().contains("authorization") {
+    if authorization {
         let credential = start + scheme_len(&text[start..]);
         let close = close_of(text, open, credential);
         if close.content > credential {
@@ -1054,6 +1066,85 @@ mod tests {
         for key in ["password=", "Authorization: "] {
             let text = format!("{key}\"{MARKER} rest of the line");
             assert_redacted(&text, &text);
+        }
+    }
+
+    #[test]
+    fn an_unclosed_quote_before_markers_and_a_word_opens_a_value() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        for markers in [MARKER.to_string(), MARKER.repeat(2)] {
+            for word in [a.as_str(), "7", "_"] {
+                assert_redacted(
+                    &format!("password=\"{markers}{word} {b}\nnext line"),
+                    &format!("password={MARKER}\nnext line"),
+                );
+                assert_redacted(
+                    &format!("Authorization: '{markers}{word} {b}\nnext line"),
+                    &format!("Authorization: '{MARKER}\nnext line"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unclosed_quote_before_markers_and_no_word_opens_no_value() {
+        for markers in [MARKER.to_string(), MARKER.repeat(2)] {
+            for after in ["", " end", ".", ".x", ")", "-x", "密"] {
+                for key in ["password=", "Authorization: "] {
+                    let text = format!("{key}\"{markers}{after}");
+                    assert_redacted(&text, &text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unclosed_authorization_before_a_dot_and_a_word_opens_a_value() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        for key in ["Authorization", "authorization", "PROXY-AUTHORIZATION"] {
+            for open in ["\"", "'", "\\\""] {
+                for word in [a.as_str(), "7", "_"] {
+                    assert_redacted(
+                        &format!("{key}: {open}.{word} {b}\nnext line"),
+                        &format!("{key}: {open}{MARKER}\nnext line"),
+                    );
+                }
+            }
+        }
+        // An escaped quote inside the value.
+        assert_redacted(
+            &format!("Authorization: \".{a}\\\"{b} {a}\nnext line"),
+            &format!("Authorization: \"{MARKER}\nnext line"),
+        );
+    }
+
+    #[test]
+    fn an_unclosed_authorization_before_any_other_mark_opens_no_value() {
+        for after in [".", ". x", "..x", ".-x", ".é"] {
+            let text = format!("Authorization: \"{after}");
+            assert_redacted(&text, &text);
+        }
+        for mark in " '\\`)]}>,;:!?|&".chars() {
+            let text = format!("Authorization: \"{mark}x end");
+            assert_redacted(&text, &text);
+        }
+    }
+
+    #[test]
+    fn a_command_after_an_authorization_key_and_a_pipe_stays() {
+        for text in [
+            "grep 'Authorization:'|wc -l",
+            "grep \"Authorization:\"| sort",
+        ] {
+            assert_redacted(text, text);
+        }
+    }
+
+    /// Only an `authorization` key reads a dot and a word as a value.
+    #[test]
+    fn a_dot_and_a_word_after_another_key_stay() {
+        for text in ["grep 'token:'.txt src", "password=\".txt src"] {
+            assert_redacted(text, text);
         }
     }
 
