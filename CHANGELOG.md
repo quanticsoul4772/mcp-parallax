@@ -502,13 +502,19 @@ arc.
   of the text, a quote, a backslash, a backtick, one of `) ] } > , ; : . ! ? | &` or the `[REDACTED]` marker follows
   it. It does open one before one or more markers with an ASCII letter, digit or underscore right after them. Only for
   a key that contains `authorization` in any letter case, such as `Proxy-Authorization`, does it also open one before
-  a dot with one of those characters right after it. For example, in `password="$ecret` the quote and the value are
-  removed and the key name stays. `grep 'token:' src/a.rs` and `grep 'token:'|wc -l` stay whole unless a later `'`
-  closes the quote. Text right after a removed value goes with it only when it starts with an ASCII letter, digit or
-  underscore: `password="ab"cd` loses `cd`, while `data-key='k1'>Price</a>` keeps `>Price</a>` and Chinese text after a
-  quoted value stays.
+  a dot, `!`, `)`, `]` or `}` with one of those characters right after it. For example, in `password="$ecret` the quote
+  and the value are removed and the key name stays. `grep 'token:' src/a.rs` and `grep 'token:'|wc -l` stay whole
+  unless a later `'` closes the quote. In JSON text an escaped quote with no closing quote of its own follows the same
+  rule, so `grep \"token:\" src/a.rs` stays whole too. When the string around the value cuts it short, the quote also
+  opens a value, for any key, before one or more of `!`, `?`, `)`, `]` and `}` if the text after those marks would open
+  one for a key such as `password`, and the value is removed up to the end of that string. When an unclosed
+  `Authorization` value is already redacted, the text after it stays, so redacting it again removes nothing more. Text
+  right after a removed value goes with it only when it starts with an ASCII letter, digit or underscore:
+  `password="ab"cd` loses `cd`, while `data-key='k1'>Price</a>` keeps `>Price</a>` and Chinese text after a quoted
+  value stays.
   Redacted text is meant to stay the same when it is redacted again; text shortened at the 200,000-character limit can
-  still change, because the cut can split a marker.
+  still change, because the cut can split a marker, and in rare JSON text a second redaction can remove more text after
+  an escaped key name.
 * **Text sent to Voyage is redacted.** Memory text, recall queries, prompts, risk-matched tool input, final messages
   and research pages went to Voyage as written. The Voyage client now runs every text through the redactor the Jev
   requests use, so secrets in recognized forms are replaced with `[REDACTED]` before they leave the machine. Stored
