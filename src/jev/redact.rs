@@ -121,10 +121,11 @@ const AUTH_SCHEMES: [&str; 4] = ["bearer", "basic", "token", "digest"];
 
 /// The pattern rules. A rule with a `v` group finds only that group;
 /// otherwise the whole match. An `s` group is the auth scheme before the
-/// value, or a key named `token` (see [`makes_token_a_key`]). A `q` group is a value's opening quote with the backslashes that
-/// escape it, as in JSON inside a JSON string. [`quoted_span`] finds the quote
-/// that closes it: that needs a backreference, which would move the rule to
-/// the backtracking engine and its step limit.
+/// value, or a key named `token` (see [`makes_token_a_key`]). A `q` group is a
+/// value's opening quote with the backslashes that escape it, as in JSON
+/// inside a JSON string. [`quoted_span`] finds the quote that closes it: that
+/// needs a backreference, which would move the rule to the backtracking engine
+/// and its step limit.
 const PATTERNS: [&str; 5] = [
     // PEM blocks.
     r"(?s)-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----",
@@ -1233,6 +1234,15 @@ mod tests {
     fn a_value_cut_short_before_any_other_mark_and_a_word_stays() {
         let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
         for mark in ".,:;>|&".chars() {
+            let text = format!("{{\"content\": \"password=\\\"{mark}{a} {b}\"}}");
+            assert_redacted(&text, &text);
+        }
+    }
+
+    #[test]
+    fn a_value_cut_short_before_a_quote_a_backslash_or_a_backtick_stays() {
+        let (a, b) = (cat(&["h", "un"]), cat(&["ter", "2x"]));
+        for mark in ["'", "\\\\", "`"] {
             let text = format!("{{\"content\": \"password=\\\"{mark}{a} {b}\"}}");
             assert_redacted(&text, &text);
         }
