@@ -4,6 +4,9 @@ Written 2026-12-27, before any run. The owner chose this experiment the same
 day: test on saved sessions whether Parallax can catch a final message that
 misreports the session's work, and build the feature only if it can.
 
+The run and what it found are in [`results.md`](results.md): 30 turns, 2
+alarms, the bar not reached, the feature not built from this measurement.
+
 Nothing in the server changes. The probe is a `jev_backtest` subcommand; its
 pure parts live in `src/checkpoint/ledger.rs` and
 `src/checkpoint/report_check.rs` so their tests run in the gate.
