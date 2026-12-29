@@ -498,9 +498,12 @@ arc.
   in `-u u:password='a b'`. The key-name and `Authorization` rules now also find keys and values in backslash-escaped
   quotes (JSON inside a JSON string), read past an escaped quote inside a quoted value, find a key at the end of another
   key's value (`key: password='a b'`), read `token` before `=` or `:` as a key and not an auth scheme, and remove a
-  quoted value with no closing quote up to the end of its line. Such a quote opens a value unless a space, the end of
-  the text, a quote, a backslash, a backtick, one of `) ] } > , ; : . ! ? | &` or the `[REDACTED]` marker follows it:
-  `password="$ecret` is removed, and `grep 'token:' src/a.rs` and `grep 'token:'|wc -l` stay whole unless a later `'`
+  quoted value with no closing quote up to the end of its line. Such a quote opens a value unless white space, the end
+  of the text, a quote, a backslash, a backtick, one of `) ] } > , ; : . ! ? | &` or the `[REDACTED]` marker follows
+  it. It does open one before one or more markers with an ASCII letter, digit or underscore right after them. Only for
+  a key that contains `authorization` in any letter case, such as `Proxy-Authorization`, does it also open one before
+  a dot with one of those characters right after it. For example, in `password="$ecret` the quote and the value are
+  removed and the key name stays. `grep 'token:' src/a.rs` and `grep 'token:'|wc -l` stay whole unless a later `'`
   closes the quote. Text right after a removed value goes with it only when it starts with an ASCII letter, digit or
   underscore: `password="ab"cd` loses `cd`, while `data-key='k1'>Price</a>` keeps `>Price</a>` and Chinese text after a
   quoted value stays.
