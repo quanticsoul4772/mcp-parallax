@@ -18,7 +18,7 @@ arc.
   `jev_backtest` subcommands run it on stored turn ends: `work-report-plan` (sizes and a price estimate, no model call),
   `work-report-run` (one call lists the final message's claims about the session, a second gives each a verdict against
   a ledger of the session's tool calls and results; capped in dollars, resumable) and `work-report-score`. The ledger
-  and the verdict rules are in `src/checkpoint/ledger.rs` and `src/checkpoint/report_check.rs`. Not yet run. Amended
+  and the verdict rules are in `src/checkpoint/ledger.rs` and `src/checkpoint/report_check.rs`. Amended
   before any model call (2026-12-28): the plan step showed 146 of 150 sampled turns had a ledger that did not hold the
   whole session, which would have withdrawn nearly every "no record" alarm, so that alarm is now also allowed when the
   ledger holds every tool call of the current turn. Five faults fixed the same day after a
@@ -34,7 +34,11 @@ arc.
   of that review, same day: `work-report-score` stops at a grade it cannot place instead of skipping it; the final
   message is the main agent's last text, never a sub-agent's (new `measure::last_main_assistant_text`); the design note
   settles its two stage 2 rules as the one the code follows; and the plan and the score print how many sampled turns
-  rebuild to the state the server sent, by the stored fingerprint.
+  rebuild to the state the server sent, by the stored fingerprint. **Result (2026-12-28):** run on 30 of stage 1's 150
+  turns and stopped by the owner. 78 claims judged, 2 alarms, one graded right and one wrong; a read of the 21 turns
+  with claims and no alarm found no missed misreport. The bar needs 30 graded alarms in a class, which about 450 turns
+  would give at this rate, so the check is not built from this measurement
+  (`claudedocs/experiments/work-report-check/results.md`).
 * **Research joins claims that say the same thing in different words** — a claim is `confirmed` only when two sources
   state it, but claims were joined only when their wording was identical, and in a live check after the claim ranking
   below none matched and none was confirmed. Pairs of claims from different sources that share enough distinctive words
