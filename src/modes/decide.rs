@@ -1,7 +1,7 @@
 //! The Decide corrective (013) — methodology-driven choice.
 //!
 //! For indecision and gut-feel choices: given a decision and 2 to 10 options, a
-//! single stance-blind pass selects a decision **methodology** (weigh / causal /
+//! stance-blind pass selects a decision **methodology** (weigh / causal /
 //! probabilistic) and emits a numeric **score per option** (plus per-option
 //! rationales and the deciding factors), one named field per option position
 //! (056; parallel arrays before it, which the grammar could not keep the same
@@ -10,10 +10,18 @@
 //! assembles the recommendation: the top option, the runner-up and why it lost,
 //! the surfaced methodology, the deciding factors, and a confidence derived from
 //! the score *margin*. The model scores; the server ranks and reports — so
-//! the choice traces to the factors, never an unexamined preference. Single pass
-//! (closest to `unstick`); it does **not** use `verify`'s vote aggregation.
+//! the choice traces to the factors, never an unexamined preference.
+//!
+//! Every call runs that pass twice in parallel, once with the options as listed
+//! and once reversed, because a score can move with an option's place in the
+//! list. An option's score is the average of the two, and the difference is
+//! reported as its spread. The count is fixed at two: averaging out position
+//! needs both orders, so there is no pass count for a caller to lower. The
+//! spread mixes the effect of order with the ordinary difference between two
+//! runs; one pair of passes cannot tell them apart.
 
 use crate::error::AppError;
+use crate::modes::verify::dominant_failure_metered;
 use crate::modes::{CorrectiveMode, ModeRegistry};
 use crate::schema::validate;
 use crate::traits::client::ModelClient;
@@ -35,18 +43,24 @@ pub const DECIDE_DESCRIPTION: &str = "Choose among two to ten options under trad
     reasoning shown. Applies an explicit decision methodology (weigh named criteria, trace what \
     each option causes, or reason under uncertainty), scores every option, and returns the \
     recommended option, the runner-up and why it lost, the deciding factors, the methodology \
-    used, and a confidence. Confidence restates this run's top-two score gap (0.5 + gap / 200). \
-    Scores come from one pass: an identical call can give different scores and a different winner \
-    (seen on one input with leads of 38 points one way and 33 the other), and the winner has \
-    changed when one sentence of context was removed and when the options were reordered. Report \
-    the lead in points alongside the recommendation, and say when it is small. The choice is \
+    used, and a confidence. Every option is scored twice, once with the options as listed and once \
+    reversed; its score is the average, and its spread is the difference in points. \
+    `order_changed_winner` is true when the recommended option was not on top in both orders. \
+    Confidence restates the top-two gap between the averages (0.5 + gap / 200) and does not \
+    include the spread. A small spread is not proof: an identical call can still give different \
+    scores and a different winner (seen between single passes on one input, with leads of 38 \
+    points one way and 33 the other), and the winner has changed when one sentence of context was \
+    removed. Report the lead and the spread in points alongside the recommendation, and say when \
+    the lead is small or the order changed the winner. The choice is \
     computed from the scores, not asserted - never a menu handed back, never a hidden gut pick. \
     To judge whether a claim is true use verify; for one next step when you are looping use \
     unstick; for a computable comparison use check.";
 
 /// The decision prompt. Placeholders exist for the decision, the options, and the
 /// context ONLY — no slot for the caller's preferred option or stance (blindness
-/// is structural). The model scores option *i* in the listed order.
+/// is structural). The model scores option *i* in the order the prompt lists
+/// them, which is reversed on one of the two passes; option numbers therefore
+/// mean nothing to the caller, and rule 4 keeps them out of the answer.
 const PROMPT_TEMPLATE: &str = "You are an external decision aid. Someone must choose among the \
     options below and is either stalling or about to pick on a gut feel. Assess the options \
     explicitly and score them; you do not pick the winner — the server does, from your scores.\n\
@@ -63,7 +77,8 @@ const PROMPT_TEMPLATE: &str = "You are an external decision aid. Someone must ch
     and `option_02_rationale` for option 2, and so on for every option. A score is an integer \
     in 0–100.\n\
     4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as \
-    it did, in the methodology's terms; NN is the option's number as two digits.\n\
+    it did, in the methodology's terms; NN is the option's number as two digits. In rationales and factors, refer to an option by \
+    its text, never by its number.\n\
     5. Do not state a verdict, and do not name a single winner — only assess and score. The \
     higher score is the better option.\n\
     \n\
@@ -137,7 +152,8 @@ impl DecideParams {
     }
 }
 
-/// One pass's assessment, read from the per-option fields by position.
+/// One pass's assessment, in the caller's option order whichever order the
+/// pass listed the options in.
 ///
 /// The model-facing format (`pass_schema`) names one score and one rationale
 /// field per option, so these vectors always have one entry per option: the
@@ -146,9 +162,9 @@ impl DecideParams {
 pub struct DecidePass {
     /// The methodology the model applied.
     pub methodology: Methodology,
-    /// Score per option (0–100), in input order.
+    /// Score per option (0–100), in the caller's order.
     pub option_scores: Vec<i64>,
-    /// Rationale per option, in input order.
+    /// Rationale per option, in the caller's order.
     pub option_rationales: Vec<String>,
     /// The factors/criteria/effects/likelihoods the methodology used.
     pub deciding_factors: Vec<String>,
@@ -243,33 +259,56 @@ fn parse_pass(
     })
 }
 
-/// One option's server-assembled assessment — the model's score and rationale
-/// paired with the option label.
+/// The order one pass lists the options in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptionOrder {
+    /// As the caller listed them.
+    Listed,
+    /// Last to first.
+    Reversed,
+}
+
+/// One option's server-assembled assessment: its scores and rationales from
+/// both option orders, paired with the option label.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct OptionAssessment {
     /// The option label (from the input).
     pub option: String,
-    /// The model's score (0–100, validated).
-    pub score: i64,
-    /// The model's one-sentence rationale.
+    /// The average of the two scores below (0–100).
+    pub score: f64,
+    /// Difference in points between the two scores below.
+    pub spread: i64,
+    /// The model's score with the options as listed (0–100, validated).
+    pub score_listed: i64,
+    /// The model's score with the options reversed (0–100, validated).
+    pub score_reversed: i64,
+    /// The model's one-sentence rationale for `score_listed`.
     pub rationale: String,
+    /// The model's one-sentence rationale for `score_reversed`.
+    pub rationale_reversed: String,
 }
 
 /// The aggregated tool output (data-model.md) — the server-derived recommendation
 /// with its scored rationale. No verdict, no next step.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DecideResult {
-    /// The top-scored option.
+    /// The option with the highest average score. A tie goes to the one listed first.
     pub recommended: String,
-    /// The second-scored option.
+    /// The option with the second-highest average score.
     pub runner_up: String,
-    /// Why the runner-up lost (server-composed: margin + its rationale).
+    /// Why the runner-up lost (server-composed: margin + its rationale, from the order that favored the recommended option more).
     pub runner_up_reason: String,
-    /// This run's top-two score gap rescaled to [0.5, 1.0] (0.5 + gap / 200). An identical call can score differently.
+    /// The top-two gap between the averaged scores rescaled to [0.5, 1.0] (0.5 + gap / 200). The spread is not included, and an identical call can score differently.
     pub confidence: f64,
-    /// The surfaced methodology.
+    /// The largest `spread` of any option: how far one option's score moved, in points, between the two orders. Ordinary run-to-run variation is part of it.
+    pub largest_spread: i64,
+    /// True when the recommended option did not have the highest score, or a tie for it, in both orders.
+    pub order_changed_winner: bool,
+    /// The methodology used with the options as listed.
     pub methodology: Methodology,
-    /// The factors the methodology used.
+    /// The methodology used with the options reversed. When it differs from `methodology`, the averages mix two ways of judging.
+    pub methodology_reversed: Methodology,
+    /// The factors either pass used; repeats, ignoring case, are dropped.
     pub deciding_factors: Vec<String>,
     /// The full per-option breakdown, in input order (for audit).
     pub assessments: Vec<OptionAssessment>,
@@ -280,9 +319,9 @@ pub struct DecideResult {
 pub struct DecideRun {
     /// The server-assembled recommendation.
     pub result: DecideResult,
-    /// Input tokens for the single pass.
+    /// Input tokens, summed over both passes.
     pub input_tokens: u64,
-    /// Output tokens for the single pass.
+    /// Output tokens, summed over both passes.
     pub output_tokens: u64,
 }
 
@@ -296,8 +335,17 @@ const SCALE: f64 = 100.0;
 /// malformed pass errors loud.
 const DECIDE_ATTEMPTS_MAX: u32 = 2;
 
+/// Passes per call: one for each [`OptionOrder`].
+const DECIDE_PASSES: u8 = 2;
+
+/// Added under the options on the reversed pass, so that "option 2" in the
+/// caller's own decision or context still points at the right option.
+const REVERSED_NOTE: &str = "\n\n(These options are listed in the reverse of the order they were \
+    given in. If the decision or context refers to an option by number or position, it counts in \
+    the order given, where the last option here is option 1.)";
+
 /// Register the decide mode (boot-time; enforces flat+closed for every
-/// accepted option count). Single pass — `ensemble_k = 1`.
+/// accepted option count). One pass per option order.
 ///
 /// # Errors
 ///
@@ -309,7 +357,7 @@ pub fn register(registry: &mut ModeRegistry) -> Result<(), AppError> {
         PROMPT_TEMPLATE,
         DECIDE_OPTIONS_MIN..=DECIDE_OPTIONS_MAX,
         &pass_schema,
-        1,
+        DECIDE_PASSES,
     )
 }
 
@@ -318,14 +366,25 @@ pub fn register(registry: &mut ModeRegistry) -> Result<(), AppError> {
 /// `violation` slot is empty on the first attempt and carries the prior pass's
 /// rejection reason verbatim on the single retry (server-composed message, no
 /// raw model text).
-fn build_prompt(template: &str, params: &DecideParams, violation: Option<&str>) -> String {
-    let options_text = params
-        .options
+fn build_prompt(
+    template: &str,
+    params: &DecideParams,
+    order: OptionOrder,
+    violation: Option<&str>,
+) -> String {
+    let mut listed: Vec<&str> = params.options.iter().map(String::as_str).collect();
+    if order == OptionOrder::Reversed {
+        listed.reverse();
+    }
+    let mut options_text = listed
         .iter()
         .enumerate()
         .map(|(i, opt)| format!("{}. {opt}", i + 1))
         .collect::<Vec<_>>()
         .join("\n");
+    if order == OptionOrder::Reversed {
+        options_text.push_str(REVERSED_NOTE);
+    }
     let violation_clause = violation.map_or(String::new(), |v| {
         format!(
             "\nYOUR PREVIOUS ASSESSMENT WAS REJECTED for this exact reason: {v}. Produce a \
@@ -380,41 +439,74 @@ fn check_input(params: &DecideParams, max_chars: usize) -> Result<(), AppError> 
     Ok(())
 }
 
-/// Run one Decide invocation: a single stance-blind pass, then deterministic
-/// validation + rank + confidence.
+/// Run one Decide invocation: two stance-blind passes in parallel, one per
+/// option order, then deterministic average + rank + confidence.
 ///
 /// # Errors
 ///
-/// `InvalidInput` before any model call; `ValidationFailure` if the assessment
-/// is still malformed after the single violation-fed retry (empty
+/// `InvalidInput` before any model call; `ValidationFailure` if either order's
+/// assessment is still malformed after its single violation-fed retry (empty
 /// `deciding_factors` or a score outside 0–100 — a failed pass, never
-/// normalized); provider classes from the pass.
+/// normalized); provider classes from either pass. One failed order fails the
+/// call: a result from the other alone would carry the position effect this
+/// is here to average out. Both passes' tokens ride out on the error (020).
 pub async fn run(
     client: &dyn ModelClient,
     mode: &CorrectiveMode,
     params: &DecideParams,
     max_chars: usize,
 ) -> Result<DecideRun, AppError> {
+    let mut owned = params.clone();
+    owned.normalize(); // options_text -> options when the array argument was omitted
+    let params = &owned;
+    check_input(params, max_chars)?;
+
+    // Joined, not short-circuited: dropping the second pass when the first
+    // fails would lose the count of tokens it was billed for.
+    let (listed, reversed) = futures::future::join(
+        run_order(client, mode, params, OptionOrder::Listed),
+        run_order(client, mode, params, OptionOrder::Reversed),
+    )
+    .await;
+    match (listed, reversed) {
+        (Ok((listed, in_a, out_a)), Ok((reversed, in_b, out_b))) => Ok(DecideRun {
+            result: assemble(params, listed, reversed),
+            input_tokens: in_a + in_b,
+            output_tokens: out_a + out_b,
+        }),
+        (Err(error), Ok((_, inp, out))) | (Ok((_, inp, out)), Err(error)) => {
+            Err(error.metered(inp, out))
+        }
+        (Err(a), Err(b)) => Err(dominant_failure_metered(vec![a, b], (0, 0))),
+    }
+}
+
+/// One pass over one option order: the assessment in the caller's option order,
+/// plus its input and output tokens.
+async fn run_order(
+    client: &dyn ModelClient,
+    mode: &CorrectiveMode,
+    params: &DecideParams,
+    order: OptionOrder,
+) -> Result<(DecidePass, u64, u64), AppError> {
     // 020: the retry means a failure can follow two complete model calls. The
     // accumulated tokens ride out on the error rather than being discarded
     // with it — "the assessment was malformed twice" is not "the call was
     // free".
     let mut spent = (0_u64, 0_u64);
-    let outcome = run_spent(client, mode, params, max_chars, &mut spent).await;
-    outcome.map_err(|error| error.metered(spent.0, spent.1))
+    match run_order_spent(client, mode, params, order, &mut spent).await {
+        Ok(pass) => Ok((pass, spent.0, spent.1)),
+        Err(error) => Err(error.metered(spent.0, spent.1)),
+    }
 }
 
-async fn run_spent(
+async fn run_order_spent(
     client: &dyn ModelClient,
     mode: &CorrectiveMode,
     params: &DecideParams,
-    max_chars: usize,
+    order: OptionOrder,
     spent: &mut (u64, u64),
-) -> Result<DecideRun, AppError> {
-    let mut owned = params.clone();
-    owned.normalize(); // options_text -> options when the array argument was omitted
-    let params = &owned;
-    check_input(params, max_chars)?;
+) -> Result<DecidePass, AppError> {
     let n = params.options.len();
     // `check_input` already admitted `n`, so a missing format is a server
     // wiring fault, never the caller's (review finding 4).
@@ -424,15 +516,13 @@ async fn run_spent(
         ))
     })?;
 
-    let (mut input_tokens, mut output_tokens) = (0_u64, 0_u64);
     let mut violation: Option<String> = None;
 
     for _ in 1..=DECIDE_ATTEMPTS_MAX {
-        let prompt = build_prompt(mode.prompt_template, params, violation.as_deref());
+        let prompt = build_prompt(mode.prompt_template, params, order, violation.as_deref());
         let completion = client.complete(&prompt, sanitized_schema).await?;
-        input_tokens += completion.input_tokens;
-        output_tokens += completion.output_tokens;
-        *spent = (input_tokens, output_tokens);
+        spent.0 += completion.input_tokens;
+        spent.1 += completion.output_tokens;
 
         // A missing or wrong-type per-option field feeds the retry (review
         // finding 2). Any other breach of the constrained-output contract is a
@@ -447,19 +537,16 @@ async fn run_spent(
             }
         };
         validate(output_schema, &completion.value)?;
-        let pass = parse_pass(&completion.value, options)?;
-
-        match assemble(params, pass) {
-            Ok(result) => {
-                return Ok(DecideRun {
-                    result,
-                    input_tokens,
-                    output_tokens,
-                });
-            }
-            Err(AppError::ValidationFailure(v)) => violation = Some(v),
-            Err(other) => return Err(other),
+        let mut pass = parse_pass(&completion.value, options)?;
+        if let Err(v) = check_pass(&pass) {
+            violation = Some(v);
+            continue;
         }
+        if order == OptionOrder::Reversed {
+            pass.option_scores.reverse();
+            pass.option_rationales.reverse();
+        }
+        return Ok(pass);
     }
 
     Err(AppError::ValidationFailure(format!(
@@ -468,61 +555,94 @@ async fn run_spent(
     )))
 }
 
-/// Validate well-formedness, then pair + rank + confidence (research D2/D3).
-/// A malformed assessment is a failed pass (loud) — empty `deciding_factors`
-/// or a score outside 0–100 (analyze M1: never clamped). One score and
-/// rationale per option is guaranteed by the per-option format (056).
-fn assemble(params: &DecideParams, pass: DecidePass) -> Result<DecideResult, AppError> {
-    let n = params.options.len();
+/// The checks the grammar cannot express: a non-empty factor list and scores
+/// within 0–100 (analyze M1: never clamped). The message feeds the retry. One
+/// score and rationale per option is guaranteed by the per-option format (056).
+fn check_pass(pass: &DecidePass) -> Result<(), String> {
     if pass.deciding_factors.iter().all(|f| f.trim().is_empty()) {
-        return Err(AppError::ValidationFailure(
-            "deciding_factors is empty — the methodology's terms are required".to_string(),
-        ));
+        return Err("deciding_factors is empty — the methodology's terms are required".to_string());
     }
     if let Some(bad) = pass
         .option_scores
         .iter()
         .find(|&&s| !(0..=100).contains(&s))
     {
-        return Err(AppError::ValidationFailure(format!(
+        return Err(format!(
             "score {bad} is outside the 0-100 range — a malformed assessment is a failed pass"
-        )));
+        ));
     }
+    Ok(())
+}
 
-    // Per-option assessments in input order.
+/// Average the two checked passes, then rank + confidence (research D2/D3).
+/// Ranking uses the sum of the two scores, which orders options exactly as
+/// their average does and stays in integers.
+fn assemble(params: &DecideParams, listed: DecidePass, reversed: DecidePass) -> DecideResult {
+    #[allow(clippy::cast_precision_loss)] // sums are 0..=200, exact in f64
+    let halve = |sum: i64| sum as f64 / 2.0;
+    let (a, b) = (&listed.option_scores, &reversed.option_scores);
+    let sums: Vec<i64> = a.iter().zip(b).map(|(x, y)| x + y).collect();
+
+    // Rank by average descending; stable sort preserves input order on ties.
+    let mut order: Vec<usize> = (0..sums.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(sums[i]));
+    let (top, runner) = (order[0], order[1]);
+
+    let margin = halve(sums[top] - sums[runner]);
+    let confidence = (0.5 + 0.5 * margin.min(SCALE) / SCALE).clamp(0.5, 1.0);
+    // The averaged margin is never negative, so the order with the larger lead
+    // never scored the runner-up higher; the other order may have, and its
+    // rationale would then argue against the result it is quoted for.
+    let runner_rationale = if a[top] - a[runner] >= b[top] - b[runner] {
+        &listed.option_rationales[runner]
+    } else {
+        &reversed.option_rationales[runner]
+    };
+    let runner_up_reason = format!(
+        "scored {margin} below {}: {runner_rationale}",
+        params.options[top]
+    );
+    let on_top = |scores: &[i64]| scores.iter().all(|&s| s <= scores[top]);
+    let order_changed_winner = !(on_top(a) && on_top(b));
+
     let assessments: Vec<OptionAssessment> = params
         .options
         .iter()
-        .zip(pass.option_scores.iter())
-        .zip(pass.option_rationales.iter())
-        .map(|((option, &score), rationale)| OptionAssessment {
+        .enumerate()
+        .map(|(i, option)| OptionAssessment {
             option: option.clone(),
-            score,
-            rationale: rationale.clone(),
+            score: halve(sums[i]),
+            spread: (a[i] - b[i]).abs(),
+            score_listed: a[i],
+            score_reversed: b[i],
+            rationale: listed.option_rationales[i].clone(),
+            rationale_reversed: reversed.option_rationales[i].clone(),
         })
         .collect();
 
-    // Rank by score descending; stable sort preserves input order on ties.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| assessments[b].score.cmp(&assessments[a].score));
-    let top = &assessments[order[0]];
-    let runner = &assessments[order[1]];
-
-    let margin = top.score - runner.score;
-    #[allow(clippy::cast_precision_loss)] // margin is 0..=100, exact in f64
-    let margin_f = margin as f64;
-    let confidence = (0.5 + 0.5 * margin_f.min(SCALE) / SCALE).clamp(0.5, 1.0);
-    let runner_up_reason = format!("scored {margin} below {}: {}", top.option, runner.rationale);
-
-    Ok(DecideResult {
-        recommended: top.option.clone(),
-        runner_up: runner.option.clone(),
+    DecideResult {
+        recommended: params.options[top].clone(),
+        runner_up: params.options[runner].clone(),
         runner_up_reason,
         confidence,
-        methodology: pass.methodology,
-        deciding_factors: pass.deciding_factors,
+        largest_spread: assessments.iter().map(|a| a.spread).max().unwrap_or(0),
+        order_changed_winner,
+        methodology: listed.methodology,
+        methodology_reversed: reversed.methodology,
+        deciding_factors: merge_factors(listed.deciding_factors, reversed.deciding_factors),
         assessments,
-    })
+    }
+}
+
+/// Both passes' factors, listed order's first; a repeat that differs only in
+/// case or surrounding space is dropped.
+fn merge_factors(listed: Vec<String>, reversed: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    listed
+        .into_iter()
+        .chain(reversed)
+        .filter(|factor| seen.insert(factor.trim().to_lowercase()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -568,30 +688,88 @@ mod tests {
         Value::Object(answer)
     }
 
+    /// The answer a model gives when it judges each option the same wherever it
+    /// is listed: the per-option fields swap places with the options.
+    fn mirrored(value: &Value) -> Value {
+        let mut answer = value.as_object().unwrap().clone();
+        for field in ["score", "rationale"] {
+            let n = value
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with("option_") && k.ends_with(field))
+                .count();
+            for i in 1..=n {
+                answer.insert(
+                    format!("option_{i:02}_{field}"),
+                    value[format!("option_{:02}_{field}", n + 1 - i)].clone(),
+                );
+            }
+        }
+        Value::Object(answer)
+    }
+
+    fn is_reversed(prompt: &str) -> bool {
+        prompt.contains(REVERSED_NOTE)
+    }
+
+    fn completion(value: Value) -> Completion {
+        Completion {
+            value,
+            input_tokens: 90,
+            output_tokens: 30,
+            reported_cost_micros: None,
+        }
+    }
+
+    /// A model whose scores do not depend on the option order. `value` is
+    /// written in the caller's order.
     fn client_returning(value: Value) -> MockModelClient {
+        let reversed = mirrored(&value);
+        client_per_order(value, reversed)
+    }
+
+    /// One answer per option order, each written in the order that pass lists
+    /// the options.
+    fn client_per_order(listed: Value, reversed: Value) -> MockModelClient {
         let mut mock = MockModelClient::new();
-        mock.expect_complete().times(1).returning(move |_, _| {
-            Ok(Completion {
-                value: value.clone(),
-                input_tokens: 90,
-                output_tokens: 30,
-                reported_cost_micros: None,
-            })
+        mock.expect_complete().times(2).returning(move |prompt, _| {
+            Ok(completion(if is_reversed(prompt) {
+                reversed.clone()
+            } else {
+                listed.clone()
+            }))
         });
         mock
     }
 
-    /// A mock that returns the same (malformed) body on both attempts — the
-    /// initial pass and the single retry — to exercise the post-retry failure.
-    fn client_returning_twice(value: Value) -> MockModelClient {
+    /// A mock that returns the same (malformed) body on every attempt: the
+    /// initial pass and the single retry, in both option orders.
+    fn client_always_malformed(value: Value) -> MockModelClient {
         let mut mock = MockModelClient::new();
-        mock.expect_complete().times(2).returning(move |_, _| {
-            Ok(Completion {
-                value: value.clone(),
-                input_tokens: 90,
-                output_tokens: 30,
-                reported_cost_micros: None,
-            })
+        mock.expect_complete()
+            .times(4)
+            .returning(move |_, _| Ok(completion(value.clone())));
+        mock
+    }
+
+    /// A mock whose first answer in each order is `bad` and whose retry is
+    /// `good`; the retry prompt must carry `violation`.
+    fn client_recovering(bad: Value, good: Value, violation: &'static str) -> MockModelClient {
+        let mut mock = MockModelClient::new();
+        mock.expect_complete().times(4).returning(move |prompt, _| {
+            let retry = prompt.contains("WAS REJECTED");
+            assert_eq!(
+                retry,
+                prompt.contains(violation),
+                "only a retry carries the violation: {prompt}"
+            );
+            let value = if retry { &good } else { &bad };
+            Ok(completion(if is_reversed(prompt) {
+                mirrored(value)
+            } else {
+                value.clone()
+            }))
         });
         mock
     }
@@ -599,9 +777,9 @@ mod tests {
     // ---- T005: schema, prompt, confidence (pure) ---------------------------
 
     #[test]
-    fn mode_registers_flat_closed_with_single_pass() {
+    fn mode_registers_flat_closed_with_one_pass_per_order() {
         let mode = test_mode();
-        assert_eq!(mode.ensemble_k, 1);
+        assert_eq!(mode.ensemble_k, 2);
         assert_eq!(mode.sanitized_schema["additionalProperties"], json!(false));
         assert_eq!(
             mode.sanitized_schema["properties"]["methodology"]["enum"],
@@ -621,7 +799,7 @@ mod tests {
     #[test]
     fn prompt_has_only_subject_and_violation_slots_no_stance() {
         let p = params("pick one", &["A", "B"]);
-        let prompt = build_prompt(PROMPT_TEMPLATE, &p, None);
+        let prompt = build_prompt(PROMPT_TEMPLATE, &p, OptionOrder::Listed, None);
         assert!(prompt.contains("1. A") && prompt.contains("2. B"));
         // The four slots: decision / options / context (subject) + the retry
         // violation feedback. No slot for a preferred option or stance.
@@ -790,7 +968,7 @@ mod tests {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let sink = std::sync::Arc::clone(&seen);
         let mut mock = MockModelClient::new();
-        mock.expect_complete().times(1).returning(move |_, schema| {
+        mock.expect_complete().times(2).returning(move |_, schema| {
             sink.lock().unwrap().push(schema.clone());
             Ok(Completion {
                 value: per_field_answer(&[70, 20, 40], &["cost"]),
@@ -807,7 +985,7 @@ mod tests {
         let (_, sanitized) = mode.schemas_for(3).unwrap();
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            std::slice::from_ref(sanitized)
+            [sanitized.clone(), sanitized.clone()]
         );
     }
 
@@ -856,7 +1034,7 @@ mod tests {
             .await
             .unwrap()
             .result;
-        let got: Vec<(String, i64)> = result
+        let got: Vec<(String, f64)> = result
             .assessments
             .iter()
             .map(|a| (a.option.clone(), a.score))
@@ -864,22 +1042,21 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                ("option 1".into(), 10),
-                ("option 2".into(), 90),
-                ("option 3".into(), 50),
-                ("option 4".into(), 30)
+                ("option 1".into(), 10.0),
+                ("option 2".into(), 90.0),
+                ("option 3".into(), 50.0),
+                ("option 4".into(), 30.0)
             ]
         );
         assert_eq!(result.recommended, "option 2");
     }
 
-    /// T011 (US2): callers see no change. The same scores and rationales,
-    /// sent in the per-field shape, give the whole `DecideResult` the
-    /// list-shaped pass gave before 056 — ranking out of input order,
-    /// runner-up reason, margin confidence, methodology, factors, and
-    /// assessments kept in input order.
+    /// The whole `DecideResult` when order makes no difference: the ranking,
+    /// runner-up reason, confidence and methodology are what one pass gave
+    /// before both orders were scored (T011/US2 of 056 pinned them), with zero
+    /// spread and factors not repeated.
     #[tokio::test]
-    async fn the_per_field_shape_gives_the_same_result_as_before() {
+    async fn scores_that_ignore_order_give_the_single_pass_result() {
         let mode = test_mode();
         let mock = client_returning(assessment(
             "causal",
@@ -903,12 +1080,27 @@ mod tests {
                 "runner_up": "canary",
                 "runner_up_reason": "scored 50 below ramp: slow to learn",
                 "confidence": 0.75,
+                "largest_spread": 0,
+                "order_changed_winner": false,
                 "methodology": "causal",
+                "methodology_reversed": "causal",
                 "deciding_factors": ["blast radius", "time to signal"],
                 "assessments": [
-                    { "option": "big-bang", "score": 30, "rationale": "all at once" },
-                    { "option": "ramp", "score": 90, "rationale": "safe and reversible" },
-                    { "option": "canary", "score": 40, "rationale": "slow to learn" }
+                    {
+                        "option": "big-bang", "score": 30.0, "spread": 0,
+                        "score_listed": 30, "score_reversed": 30,
+                        "rationale": "all at once", "rationale_reversed": "all at once"
+                    },
+                    {
+                        "option": "ramp", "score": 90.0, "spread": 0,
+                        "score_listed": 90, "score_reversed": 90,
+                        "rationale": "safe and reversible", "rationale_reversed": "safe and reversible"
+                    },
+                    {
+                        "option": "canary", "score": 40.0, "spread": 0,
+                        "score_listed": 40, "score_reversed": 40,
+                        "rationale": "slow to learn", "rationale_reversed": "slow to learn"
+                    }
                 ]
             })
         );
@@ -998,7 +1190,7 @@ mod tests {
     async fn a_missing_per_option_field_twice_is_a_failed_pass_after_the_retry() {
         let mode = test_mode();
         // 2 options, but option 2's score and rationale are absent — twice.
-        let mock = client_returning_twice(assessment("weigh", &[80], &["a"], &["f"]));
+        let mock = client_always_malformed(assessment("weigh", &[80], &["a"], &["f"]));
         let err = run(&mock, &mode, &params("d", &["x", "y"]), 50_000)
             .await
             .unwrap_err();
@@ -1015,37 +1207,33 @@ mod tests {
     #[tokio::test]
     async fn a_missing_per_option_field_then_a_good_answer_succeeds() {
         let mode = test_mode();
-        let calls = std::sync::atomic::AtomicUsize::new(0);
+        // The bad answer lacks option 2's fields, so it cannot be mirrored:
+        // send it as it is in both orders.
         let mut mock = MockModelClient::new();
-        mock.expect_complete().times(2).returning(move |prompt, _| {
-            let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let value = if n == 0 {
-                assessment("weigh", &[80], &["a"], &["f"])
+        mock.expect_complete().times(4).returning(|prompt, _| {
+            let good = assessment("weigh", &[80, 40], &["a", "b"], &["f"]);
+            Ok(completion(if prompt.contains("WAS REJECTED") {
+                assert!(prompt.contains("option_02_score is missing"), "{prompt}");
+                if is_reversed(prompt) {
+                    mirrored(&good)
+                } else {
+                    good
+                }
             } else {
-                assert!(
-                    prompt.contains("WAS REJECTED") && prompt.contains("option_02_score"),
-                    "retry must carry the violation: {prompt}"
-                );
-                assessment("weigh", &[80, 40], &["a", "b"], &["f"])
-            };
-            Ok(Completion {
-                value,
-                input_tokens: 10,
-                output_tokens: 5,
-                reported_cost_micros: None,
-            })
+                assessment("weigh", &[80], &["a"], &["f"])
+            }))
         });
         let out = run(&mock, &mode, &params("d", &["x", "y"]), 50_000)
             .await
             .unwrap();
         assert_eq!(out.result.recommended, "x");
-        assert_eq!(out.input_tokens, 20);
+        assert_eq!(out.input_tokens, 360);
     }
 
     #[tokio::test]
     async fn out_of_range_score_after_retry_is_a_failed_pass_not_clamped() {
         let mode = test_mode();
-        let mock = client_returning_twice(assessment("weigh", &[105, 40], &["a", "b"], &["f"]));
+        let mock = client_always_malformed(assessment("weigh", &[105, 40], &["a", "b"], &["f"]));
         let err = run(&mock, &mode, &params("d", &["x", "y"]), 50_000)
             .await
             .unwrap_err();
@@ -1062,7 +1250,7 @@ mod tests {
     #[tokio::test]
     async fn empty_deciding_factors_after_retry_is_a_failed_pass() {
         let mode = test_mode();
-        let mock = client_returning_twice(assessment("weigh", &[80, 40], &["a", "b"], &[]));
+        let mock = client_always_malformed(assessment("weigh", &[80, 40], &["a", "b"], &[]));
         let err = run(&mock, &mode, &params("d", &["x", "y"]), 50_000)
             .await
             .unwrap_err();
@@ -1079,65 +1267,165 @@ mod tests {
     #[tokio::test]
     async fn a_malformed_assessment_triggers_one_retry_then_succeeds() {
         let mode = test_mode();
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let mut mock = MockModelClient::new();
-        mock.expect_complete().times(2).returning(move |_, _| {
-            let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let value = if n == 0 {
-                // First pass: a score outside 0–100 → rejected (056: was an
-                // arity mismatch, which the per-option format rules out).
-                assessment("weigh", &[180, 50], &["a", "b"], &["f"])
-            } else {
-                // Retry: well-formed.
-                assessment("weigh", &[80, 40], &["a", "b"], &["f"])
-            };
-            Ok(Completion {
-                value,
-                input_tokens: 10,
-                output_tokens: 5,
-                reported_cost_micros: None,
-            })
-        });
+        // First pass: a score outside 0–100 → rejected (056: was an arity
+        // mismatch, which the per-option format rules out). The retry prompt
+        // carries the violation verbatim, in both orders.
+        let mock = client_recovering(
+            assessment("weigh", &[180, 50], &["a", "b"], &["f"]),
+            assessment("weigh", &[80, 40], &["a", "b"], &["f"]),
+            "score 180",
+        );
         let out = run(&mock, &mode, &params("d", &["x", "y"]), 50_000)
             .await
             .unwrap();
         assert_eq!(out.result.recommended, "x");
-        // Both attempts are metered.
-        assert_eq!(out.input_tokens, 20);
-        assert_eq!(out.output_tokens, 10);
+        // Both attempts of both orders are metered.
+        assert_eq!((out.input_tokens, out.output_tokens), (360, 120));
     }
 
+    // ---- both option orders ----------------------------------------------
+
+    /// The reversed pass lists the options last to first and says so; the
+    /// listed pass carries no such note.
+    #[test]
+    fn the_reversed_prompt_lists_the_options_last_to_first() {
+        let p = params("pick one", &["A", "B", "C"]);
+        let listed = build_prompt(PROMPT_TEMPLATE, &p, OptionOrder::Listed, None);
+        let reversed = build_prompt(PROMPT_TEMPLATE, &p, OptionOrder::Reversed, None);
+        assert!(listed.contains("1. A\n2. B\n3. C\n") && !is_reversed(&listed));
+        assert!(reversed.contains("1. C\n2. B\n3. A\n") && is_reversed(&reversed));
+    }
+
+    /// The scores are averaged per option, not per position, and each option's
+    /// spread is the difference between its own two scores.
     #[tokio::test]
-    async fn the_retry_prompt_carries_the_violation_verbatim() {
+    async fn scores_are_averaged_per_option_with_the_spread_reported() {
         let mode = test_mode();
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let mut mock = MockModelClient::new();
-        mock.expect_complete().times(2).returning(move |prompt, _| {
-            let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let value = if n == 0 {
-                assert!(
-                    !prompt.contains("WAS REJECTED"),
-                    "first prompt is clean: {prompt}"
-                );
-                // 056: an out-of-range score, not an arity mismatch.
-                assessment("weigh", &[180, 50], &["a", "b"], &["f"])
-            } else {
-                assert!(
-                    prompt.contains("WAS REJECTED") && prompt.contains("score 180"),
-                    "retry must carry the violation: {prompt}"
-                );
-                assessment("weigh", &[80, 40], &["a", "b"], &["f"])
-            };
-            Ok(Completion {
-                value,
-                input_tokens: 1,
-                output_tokens: 1,
-                reported_cost_micros: None,
-            })
-        });
-        run(&mock, &mode, &params("d", &["x", "y"]), 50_000)
+        // Reversed pass lists c, b, a: so a = 61, b = 72, c = 20 there.
+        let mock = client_per_order(
+            assessment(
+                "weigh",
+                &[80, 52, 20],
+                &["a1", "b1", "c1"],
+                &["Cost", "risk"],
+            ),
+            assessment(
+                "causal",
+                &[20, 72, 61],
+                &["c2", "b2", "a2"],
+                &["cost ", "speed"],
+            ),
+        );
+        let out = run(&mock, &mode, &params("d", &["a", "b", "c"]), 50_000)
             .await
             .unwrap();
+        assert_eq!((out.input_tokens, out.output_tokens), (180, 60));
+        let out = out.result;
+        let got: Vec<_> = out
+            .assessments
+            .iter()
+            .map(|a| (a.score, a.spread, a.score_listed, a.score_reversed))
+            .collect();
+        assert_eq!(
+            got,
+            [(70.5, 19, 80, 61), (62.0, 20, 52, 72), (20.0, 0, 20, 20)]
+        );
+        assert_eq!(out.largest_spread, 20);
+        assert_eq!(
+            (out.recommended.as_str(), out.runner_up.as_str()),
+            ("a", "b")
+        );
+        // Averaged gap 8.5 → 0.5 + 8.5 / 200.
+        assert!((out.confidence - 0.5425).abs() < 1e-9);
+        // b won the reversed pass, so its rationale there would argue for it;
+        // the reason quotes the listed pass.
+        assert_eq!(out.runner_up_reason, "scored 8.5 below a: b1");
+        assert!(out.order_changed_winner);
+        assert_eq!(out.assessments[0].rationale_reversed, "a2");
+        assert_eq!(out.methodology, Methodology::Weigh);
+        assert_eq!(out.methodology_reversed, Methodology::Causal);
+        assert_eq!(out.deciding_factors, ["Cost", "risk", "speed"]);
+    }
+
+    /// When the reversed pass is the one that favored the winner, its
+    /// rationale for the runner-up is the one quoted.
+    #[tokio::test]
+    async fn the_runner_up_reason_comes_from_the_order_that_favored_the_winner() {
+        let mode = test_mode();
+        let mock = client_per_order(
+            assessment("weigh", &[50, 60], &["a1", "b1"], &["f"]),
+            assessment("weigh", &[40, 90], &["b2", "a2"], &["f"]),
+        );
+        let out = run(&mock, &mode, &params("d", &["a", "b"]), 50_000)
+            .await
+            .unwrap()
+            .result;
+        assert_eq!(out.runner_up_reason, "scored 20 below a: b2");
+        assert!(out.order_changed_winner);
+    }
+
+    /// A pure position effect (first place always gets the same bonus) cancels:
+    /// the result is a tie, not a win for whichever option came first.
+    #[tokio::test]
+    async fn a_pure_position_effect_averages_out() {
+        let mode = test_mode();
+        let by_place = assessment("weigh", &[72, 52], &["first", "second"], &["f"]);
+        let mock = client_per_order(by_place.clone(), by_place);
+        let out = run(&mock, &mode, &params("d", &["a", "b"]), 50_000)
+            .await
+            .unwrap()
+            .result;
+        assert!((out.confidence - 0.5).abs() < f64::EPSILON);
+        assert_eq!(out.largest_spread, 20);
+        assert!(out.order_changed_winner);
+    }
+
+    /// A tie for the top in one order is not a changed winner.
+    #[tokio::test]
+    async fn a_tie_for_the_top_in_one_order_is_not_a_changed_winner() {
+        let mode = test_mode();
+        let mock = client_per_order(
+            assessment("weigh", &[70, 70], &["a", "b"], &["f"]),
+            assessment("weigh", &[40, 80], &["b", "a"], &["f"]),
+        );
+        let out = run(&mock, &mode, &params("d", &["a", "b"]), 50_000)
+            .await
+            .unwrap()
+            .result;
+        assert_eq!(out.recommended, "a");
+        assert!(!out.order_changed_winner);
+    }
+
+    /// One failed order fails the call: the other's scores alone would carry
+    /// the position effect. The successful pass was still billed.
+    #[tokio::test]
+    async fn one_failed_order_fails_the_call_with_both_passes_metered() {
+        for fail_reversed in [false, true] {
+            let mode = test_mode();
+            let mut mock = MockModelClient::new();
+            mock.expect_complete().returning(move |prompt, _| {
+                let scores = if is_reversed(prompt) == fail_reversed {
+                    [180, 40]
+                } else {
+                    [80, 40]
+                };
+                Ok(completion(assessment(
+                    "weigh",
+                    &scores,
+                    &["a", "b"],
+                    &["f"],
+                )))
+            });
+            let err = run(&mock, &mode, &params("d", &["x", "y"]), 50_000)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err.root(), AppError::ValidationFailure(_)),
+                "{err}"
+            );
+            // Two attempts in the failing order, one in the other.
+            assert_eq!(err.billed(), (270, 90));
+        }
     }
 
     #[test]
@@ -1145,17 +1433,13 @@ mod tests {
         // Build assessments directly and exercise the confidence via assemble.
         let p = params("d", &["x", "y"]);
         let mk = |a: i64, b: i64| {
-            assemble(
-                &p,
-                DecidePass {
-                    methodology: Methodology::Weigh,
-                    option_scores: vec![a, b],
-                    option_rationales: vec!["a".into(), "b".into()],
-                    deciding_factors: vec!["f".into()],
-                },
-            )
-            .unwrap()
-            .confidence
+            let pass = DecidePass {
+                methodology: Methodology::Weigh,
+                option_scores: vec![a, b],
+                option_rationales: vec!["a".into(), "b".into()],
+                deciding_factors: vec!["f".into()],
+            };
+            assemble(&p, pass.clone(), pass).confidence
         };
         assert!((mk(50, 50) - 0.5).abs() < f64::EPSILON); // margin 0
         assert!((mk(75, 25) - 0.75).abs() < 1e-9); // margin 50
@@ -1238,8 +1522,8 @@ mod tests {
 
     /// The prompt as built for one fixed input, the same with the retry
     /// wording, and the schema the request carries, as they were before 054.
-    const PIN_PROMPT: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n";
-    const PIN_PROMPT_RETRY: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n\nYOUR PREVIOUS ASSESSMENT WAS REJECTED for this exact reason: score 180 is outside the 0-100 range — a malformed assessment is a failed pass. Produce a corrected assessment — every score an integer 0-100, and non-empty deciding_factors.";
+    const PIN_PROMPT: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits. In rationales and factors, refer to an option by its text, never by its number.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n";
+    const PIN_PROMPT_RETRY: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits. In rationales and factors, refer to an option by its text, never by its number.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n\nYOUR PREVIOUS ASSESSMENT WAS REJECTED for this exact reason: score 180 is outside the 0-100 range — a malformed assessment is a failed pass. Produce a corrected assessment — every score an integer 0-100, and non-empty deciding_factors.";
     const PIN_SCHEMA: &str = "{\"additionalProperties\":false,\"description\":\"What the single pass is grammar-constrained to produce: one named score and rationale field per option (056).\",\"properties\":{\"deciding_factors\":{\"description\":\"The factors/criteria/effects/likelihoods the methodology used.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"methodology\":{\"description\":\"The methodology the model applied.\",\"enum\":[\"weigh\",\"causal\",\"probabilistic\"],\"type\":\"string\"},\"option_01_rationale\":{\"description\":\"One sentence on why option 1 scored as it did.\",\"type\":\"string\"},\"option_01_score\":{\"description\":\"Score for option 1 (0–100).\",\"type\":\"integer\"},\"option_02_rationale\":{\"description\":\"One sentence on why option 2 scored as it did.\",\"type\":\"string\"},\"option_02_score\":{\"description\":\"Score for option 2 (0–100).\",\"type\":\"integer\"}},\"required\":[\"deciding_factors\",\"methodology\",\"option_01_rationale\",\"option_01_score\",\"option_02_rationale\",\"option_02_score\"],\"type\":\"object\"}";
 
     /// 054 changes words callers read, never what the model is sent. Nothing
@@ -1251,14 +1535,21 @@ mod tests {
         let mode = test_mode();
         let mut p = params("Which database?", &["Postgres", "SQLite"]);
         p.context = Some("Single user, local.".to_string());
+        // Re-taken when both option orders came to be scored: rule 4 now keeps
+        // option numbers, which differ between the orders, out of the answer.
         // 056: the pins were re-taken for the per-option prompt and format; the
         // retry pin now carries a score violation (arity can no longer occur).
         let violation =
             "score 180 is outside the 0-100 range — a malformed assessment is a failed pass";
         assert_eq!(
             (
-                build_prompt(mode.prompt_template, &p, None),
-                build_prompt(mode.prompt_template, &p, Some(violation)),
+                build_prompt(mode.prompt_template, &p, OptionOrder::Listed, None),
+                build_prompt(
+                    mode.prompt_template,
+                    &p,
+                    OptionOrder::Listed,
+                    Some(violation)
+                ),
                 serde_json::to_string(&mode.sanitized_schema).unwrap(),
             ),
             (
@@ -1275,9 +1566,11 @@ mod tests {
     #[test]
     fn decide_description_states_what_was_measured() {
         let required = [
-            "Confidence restates this run's top-two score gap (0.5 + gap / 200).",
-            "Scores come from one pass: an identical call can give different scores and a different winner (seen on one input with leads of 38 points one way and 33 the other), and the winner has changed when one sentence of context was removed and when the options were reordered.",
-            "Report the lead in points alongside the recommendation, and say when it is small.",
+            "Every option is scored twice, once with the options as listed and once reversed; its score is the average, and its spread is the difference in points.",
+            "`order_changed_winner` is true when the recommended option was not on top in both orders.",
+            "Confidence restates the top-two gap between the averages (0.5 + gap / 200) and does not include the spread.",
+            "A small spread is not proof: an identical call can still give different scores and a different winner (seen between single passes on one input, with leads of 38 points one way and 33 the other), and the winner has changed when one sentence of context was removed.",
+            "Report the lead and the spread in points alongside the recommendation, and say when the lead is small or the order changed the winner.",
         ];
         let mut problems = Vec::new();
         for sentence in required {
@@ -1298,7 +1591,7 @@ mod tests {
     /// contract file.
     #[test]
     fn decide_description_of_confidence_matches_the_contract() {
-        let expected = "This run's top-two score gap rescaled to [0.5, 1.0] (0.5 + gap / 200). An identical call can score differently.";
+        let expected = "The top-two gap between the averaged scores rescaled to [0.5, 1.0] (0.5 + gap / 200). The spread is not included, and an identical call can score differently.";
         let derived = serde_json::to_value(schemars::schema_for!(DecideResult)).unwrap();
         let derived = derived["properties"]["confidence"]["description"]
             .as_str()

@@ -20,10 +20,11 @@ agreement-derived confidence — 010), **`unstick`** (one committed next
 step, single pass), **`diverge`** (k stance-blind passes under distinct
 *generative* lenses — invert/actor/horizon/assumption/class — returning a
 deterministically deduplicated set of distinct problem framings; the
-divergence counterpart to verify, always on — 012), **`decide`** (single
-scored pass over 2 to 10 options — the model picks a methodology
-(weigh/causal/probabilistic) and scores each option, the server argmax-picks the
-top and derives confidence from the score margin; choose-among-options, always
+divergence counterpart to verify, always on — 012), **`decide`** (one
+scored pass per option order, listed and reversed, over 2 to 10 options — the model
+picks a methodology (weigh/causal/probabilistic) and scores each option, the server
+averages the two scores, argmax-picks the top, derives confidence from the averaged
+margin, and reports the spread between the orders; choose-among-options, always
 on — 013), **`elicit`** (the wrong-objective corrective: a single stance-blind
 pass surfaces the assumed objective, the governing preferences traced to their
 signals (revealed>stated), and the divergence points worth resolving before
@@ -255,7 +256,7 @@ src/
 │   ├── correctives.rs  # the five single-shape corrective handlers (032)
 │   └── record.rs       # RecordGuard: one invocation record per call, on every exit path
 ├── client/           # AnthropicClient, VoyageClient (embeddings), ExaClient (search + page text)
-├── modes/            # mode registry + verify (per-pass lenses, 010) / unstick / diverge (generative lenses + deterministic dedup, 012) / decide (scored single pass → argmax + margin confidence, 013) / elicit (wrong-objective: surface objective + preferences, optional memory recall, 014) / grounded_verify (010 abstain → 011 compute-settle: count line/byte/match over read bytes, arithmetic engine decides, executed form)
+├── modes/            # mode registry + verify (per-pass lenses, 010) / unstick / diverge (generative lenses + deterministic dedup, 012) / decide (scored in both option orders → average, argmax + margin confidence + spread, 013) / elicit (wrong-objective: surface objective + preferences, optional memory recall, 014) / grounded_verify (010 abstain → 011 compute-settle: count line/byte/match over read bytes, arithmetic engine decides, executed form)
 ├── deterministic/    # check: translate -> execute (evalexpr/Z3) -> assembled verdict
 ├── memory/           # Memory/Kind/Trust, pure ranking, save/recall/forget logic
 ├── research/         # five-phase pipeline, pure verdict/grounding
@@ -416,7 +417,9 @@ confidence restates the run's score gap, and states what was measured, the
 design document carries a dated amendment, and the evidence is in
 `claudedocs/experiments/decide-stability`. Deferred, each needing its own
 measurement first: running more than one pass, and any change to the
-confidence number.
+confidence number. Since 2026-12-30 `decide` does run two passes, one per
+option order, at the owner's request and without that measurement; the
+confidence formula is unchanged (`NEW_SERVER_DESIGN.md` §4, same date).
 
 **055 (`055-grounded-verify-secret-refusal`) followed, as a full Spec Kit run;
 all 47 tasks closed** ([plan](specs/055-grounded-verify-secret-refusal/plan.md)).
