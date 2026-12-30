@@ -3516,27 +3516,48 @@ fn decide_assessment(methodology: &str, scores: Value, rationales: Value, factor
     Value::Object(answer)
 }
 
-// 013 US1 + FR-002/004/005/007 + SC-001/003: a scored single pass yields a
-// server-derived recommendation with margin-derived confidence, the full
+/// Answer both of a `decide` call's passes. The reversed pass lists the
+/// options last to first, so its answer is given separately.
+async fn mount_decide(mock: &MockServer, listed: Value, reversed: Value) {
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("listed in the reverse of the order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&reversed)))
+        .mount(mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&listed)))
+        .mount(mock)
+        .await;
+}
+
+// 013 US1 + FR-002/004/005/007 + SC-001/003: one scored pass per option order
+// yields a server-derived recommendation with margin-derived confidence, the full
 // breakdown, the surfaced methodology, no verdict/next_step, and one record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decide_returns_margin_derived_recommendation_and_one_record() {
     let mock = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(end_turn(&decide_assessment(
-                "weigh",
-                json!([85, 40]),
-                json!([
-                    "safe and reversible at each step",
-                    "fast but no incremental rollback"
-                ]),
-                json!(["blast radius", "rollback speed"]),
-            ))),
-        )
-        .mount(&mock)
-        .await;
+    let factors = json!(["blast radius", "rollback speed"]);
+    mount_decide(
+        &mock,
+        decide_assessment(
+            "weigh",
+            json!([85, 40]),
+            json!([
+                "safe and reversible at each step",
+                "fast but no incremental rollback"
+            ]),
+            factors.clone(),
+        ),
+        decide_assessment(
+            "weigh",
+            json!([50, 75]),
+            json!(["fast but all at once", "each step can be undone"]),
+            factors,
+        ),
+    )
+    .await;
     let (client, storage, _server) = serve(&mock, 2_000).await;
 
     let result = client
@@ -3554,8 +3575,11 @@ async fn decide_returns_margin_derived_recommendation_and_one_record() {
     assert!(tool_names(&client).await.contains(&"decide".to_string()));
     assert_eq!(s["recommended"], "feature-flag ramp");
     assert_eq!(s["runner_up"], "big-bang cutover");
-    assert!(s["runner_up_reason"].as_str().unwrap().contains("45 below"));
-    assert!((s["confidence"].as_f64().unwrap() - 0.725).abs() < 1e-9); // margin 45
+    assert!(s["runner_up_reason"].as_str().unwrap().contains("35 below"));
+    // Averages 80 and 45: margin 35.
+    assert!((s["confidence"].as_f64().unwrap() - 0.675).abs() < 1e-9);
+    assert_eq!(s["largest_spread"], 10);
+    assert_eq!(s["order_changed_winner"], false);
     assert_eq!(s["methodology"], "weigh");
     assert_eq!(
         s["deciding_factors"],
@@ -3569,7 +3593,7 @@ async fn decide_returns_margin_derived_recommendation_and_one_record() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].tool, "decide");
     assert_eq!(records[0].outcome, Outcome::Success);
-    assert_eq!(records[0].input_tokens, 100); // single pass, not x3
+    assert_eq!(records[0].input_tokens, 200); // one pass per option order
     client.cancel().await.unwrap();
 }
 
@@ -3618,18 +3642,22 @@ async fn decide_rejects_fewer_than_two_options() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn decide_reads_the_question_under_the_name_question() {
     let mock = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(end_turn(&decide_assessment(
-                "weigh",
-                json!([85, 40]),
-                json!(["first", "second"]),
-                json!(["a factor"]),
-            ))),
-        )
-        .mount(&mock)
-        .await;
+    mount_decide(
+        &mock,
+        decide_assessment(
+            "weigh",
+            json!([85, 40]),
+            json!(["first", "second"]),
+            json!(["a factor"]),
+        ),
+        decide_assessment(
+            "weigh",
+            json!([40, 85]),
+            json!(["second", "first"]),
+            json!(["a factor"]),
+        ),
+    )
+    .await;
     let (client, _storage, _server) = serve(&mock, 2_000).await;
     let call = |question: &str| {
         let mut params = CallToolRequestParams::new("decide");

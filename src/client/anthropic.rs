@@ -59,8 +59,10 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 ///
 /// **A future re-derivation cannot read `invocation_records.output_tokens` as
 /// a per-call figure.** One record covers a whole tool call summed over every
-/// model hop, so it bounds this constant only for single-pass tools like
-/// `decide`, the tool that truncated. The counts below rot; the query is what
+/// model hop, so it bounds this constant only for tools that make one call.
+/// `decide`, the tool that truncated, was one until 2026-12-30; its records
+/// since then sum two calls, one per option order, so restrict the second
+/// query to rows from before that. The counts below rot; the query is what
 /// to re-run, against the operator's own `DATABASE_PATH`:
 ///
 /// ```sql
