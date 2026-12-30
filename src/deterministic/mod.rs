@@ -11,13 +11,20 @@ pub mod bundle;
 pub mod check;
 pub mod contract;
 mod exact;
+pub mod goal;
+pub mod optimize;
 pub mod solver;
+mod terms;
 pub mod translate;
 
 use serde::{Deserialize, Serialize};
 
 /// In-engine solver timeout (research.md 005 D6 — a constant, not config).
 pub const SOLVER_TIMEOUT_MS: u32 = 10_000;
+/// Clock-time budget for finding and proving one goal's best value: the
+/// feasibility run, the optimizer's proposal and the proofs together, each
+/// single run also under [`SOLVER_TIMEOUT_MS`].
+pub const OPTIMIZE_TIMEOUT_MS: u32 = 20_000;
 /// Maximum arithmetic expression length.
 pub const EXPRESSION_MAX_CHARS: usize = 2_000;
 /// Maximum SMT-LIB 2 script length.
@@ -69,6 +76,43 @@ pub enum Polarity {
     Satisfiable,
     /// The claim asserts the constraints cannot be satisfied.
     Unsatisfiable,
+}
+
+/// Which end of a goal's quantity is best.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    /// The smallest value is best.
+    Minimize,
+    /// The largest value is best.
+    Maximize,
+}
+
+impl Direction {
+    /// The SMT-LIB command name.
+    #[must_use]
+    pub const fn command(self) -> &'static str {
+        match self {
+            Self::Minimize => "minimize",
+            Self::Maximize => "maximize",
+        }
+    }
+}
+
+/// What the solver proved about a goal's best value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimumStatus {
+    /// The value is reached, and no assignment gives a better one.
+    ProvenBest,
+    /// The value is approached as closely as wanted and never reached.
+    NotReached,
+    /// The goal has no limit in its direction.
+    Unbounded,
+    /// A value was found, but not proved to be the best.
+    NotProven,
+    /// No assignment meets the constraints.
+    Infeasible,
 }
 
 /// A REAL engine/validation violation — the only signal that triggers the

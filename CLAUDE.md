@@ -32,7 +32,9 @@ preferences via the recall seam and injects them; surfaces only, no enforcement;
 always on — 014), **`check`** (always on, no gate — pure in-process
 engines: the model classifies checkability and translates to a small typed
 formal target, evalexpr or Z3 executes, and verdict + explanation are
-server-assembled; one violation-fed retry on real engine signals only), the
+server-assembled; one violation-fed retry on real engine signals only; an optional `goal`
+returns the best value in `optimum`, called best only when a solver run proves
+nothing beats it), the
 memory tools **`save`/`recall`/`forget`** (gated on `VOYAGE_API_KEY`;
 verified-before-stored trust, brute-force cosine ranking — the named
 sqlite-vec deviation, `SDK_LANDSCAPE.md` §memory), and **`research`** (gated
