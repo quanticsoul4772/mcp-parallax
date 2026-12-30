@@ -362,6 +362,13 @@ arc.
 
 ### Changed
 
+* **`decide` scores the options in both orders** — a score can move with an option's place in the list (the same six
+  options, scored in opposite orders, moved by up to 20 points). Each call now runs two passes in parallel, one with the
+  options as listed and one reversed, and an option's `score` is their average, so it can end in .5. New result fields:
+  per option `spread`, `score_listed`, `score_reversed` and `rationale_reversed`; overall `largest_spread`,
+  `order_changed_winner` and `methodology_reversed`. The confidence formula is unchanged and does not include the
+  spread, which also holds ordinary run-to-run variation. **Each call makes two model calls instead of one**; if either
+  order fails, the call fails. How much steadier the recommendation becomes is not measured.
 * **`diverge` runs all five lenses by default** — it shared `VERIFY_ENSEMBLE_K` (default 3), so a default call never
   denied the load-bearing assumption or reframed the problem class. It now has its own `DIVERGE_ENSEMBLE_K`, default 5;
   `VERIFY_ENSEMBLE_K` sets only `verify` and `grounded_verify`. A default `diverge` call makes five model calls instead

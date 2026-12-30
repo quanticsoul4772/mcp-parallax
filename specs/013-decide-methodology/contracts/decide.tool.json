@@ -1,5 +1,5 @@
 {
-  "$comment": "MCP tool contract for `decide`. inputSchema/outputSchema are what the server advertises in its tool catalog. Scored single pass over 2 to 10 options; the server argmax-picks the winner and derives confidence from the score margin. The model never asserts the choice. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately.",
+  "$comment": "MCP tool contract for `decide`. inputSchema/outputSchema are what the server advertises in its tool catalog. Scored over 2 to 10 options in two passes, one with the options as listed and one reversed (2026-12-30); the server averages each option's two scores, argmax-picks the winner and derives confidence from the averaged margin. The model never asserts the choice. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately.",
   "name": "decide",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -81,18 +81,37 @@
   "outputSchema": {
     "$defs": {
       "OptionAssessment": {
-        "description": "One option's server-assembled assessment \u2014 the model's score and rationale\npaired with the option label.",
+        "description": "One option's server-assembled assessment: its scores and rationales from\nboth option orders, paired with the option label.",
         "properties": {
           "option": {
             "description": "The option label (from the input).",
             "type": "string"
           },
           "rationale": {
-            "description": "The model's one-sentence rationale.",
+            "description": "The model's one-sentence rationale for `score_listed`.",
+            "type": "string"
+          },
+          "rationale_reversed": {
+            "description": "The model's one-sentence rationale for `score_reversed`.",
             "type": "string"
           },
           "score": {
-            "description": "The model's score (0\u2013100, validated).",
+            "description": "The average of the two scores below (0\u2013100).",
+            "format": "double",
+            "type": "number"
+          },
+          "score_listed": {
+            "description": "The model's score with the options as listed (0\u2013100, validated).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "score_reversed": {
+            "description": "The model's score with the options reversed (0\u2013100, validated).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "spread": {
+            "description": "Difference in points between the two scores below.",
             "format": "int64",
             "type": "integer"
           }
@@ -100,7 +119,11 @@
         "required": [
           "option",
           "score",
-          "rationale"
+          "spread",
+          "score_listed",
+          "score_reversed",
+          "rationale",
+          "rationale_reversed"
         ],
         "type": "object"
       }
@@ -116,19 +139,24 @@
         "type": "array"
       },
       "confidence": {
-        "description": "This run's top-two score gap rescaled to [0.5, 1.0] (0.5 + gap / 200). An identical call can score differently.",
+        "description": "The top-two gap between the averaged scores rescaled to [0.5, 1.0] (0.5 + gap / 200). The spread is not included, and an identical call can score differently.",
         "format": "double",
         "type": "number"
       },
       "deciding_factors": {
-        "description": "The factors the methodology used.",
+        "description": "The factors either pass used; repeats, ignoring case, are dropped.",
         "items": {
           "type": "string"
         },
         "type": "array"
       },
+      "largest_spread": {
+        "description": "The largest `spread` of any option: how far one option's score moved, in points, between the two orders. Ordinary run-to-run variation is part of it.",
+        "format": "int64",
+        "type": "integer"
+      },
       "methodology": {
-        "description": "The surfaced methodology.",
+        "description": "The methodology used with the options as listed.",
         "oneOf": [
           {
             "const": "weigh",
@@ -147,16 +175,40 @@
           }
         ]
       },
+      "methodology_reversed": {
+        "description": "The methodology used with the options reversed. When it differs from `methodology`, the averages mix two ways of judging.",
+        "oneOf": [
+          {
+            "const": "weigh",
+            "description": "The decision turns on several named criteria.",
+            "type": "string"
+          },
+          {
+            "const": "causal",
+            "description": "The decision turns on what each option causes or prevents.",
+            "type": "string"
+          },
+          {
+            "const": "probabilistic",
+            "description": "The decision turns on uncertainty about which outcome obtains.",
+            "type": "string"
+          }
+        ]
+      },
+      "order_changed_winner": {
+        "description": "True when the recommended option did not have the highest score, or a tie for it, in both orders.",
+        "type": "boolean"
+      },
       "recommended": {
-        "description": "The top-scored option.",
+        "description": "The option with the highest average score. A tie goes to the one listed first.",
         "type": "string"
       },
       "runner_up": {
-        "description": "The second-scored option.",
+        "description": "The option with the second-highest average score.",
         "type": "string"
       },
       "runner_up_reason": {
-        "description": "Why the runner-up lost (server-composed: margin + its rationale).",
+        "description": "Why the runner-up lost (server-composed: margin + its rationale, from the order that favored the recommended option more).",
         "type": "string"
       }
     },
@@ -165,7 +217,10 @@
       "runner_up",
       "runner_up_reason",
       "confidence",
+      "largest_spread",
+      "order_changed_winner",
       "methodology",
+      "methodology_reversed",
       "deciding_factors",
       "assessments"
     ],
