@@ -283,6 +283,16 @@ pub async fn mount_check_translation(mock: &MockServer, translation: Value) {
         .await;
 }
 
+/// Answers the translation prompt `check` uses when the call has a goal.
+pub async fn mount_goal_translation(mock: &MockServer, translation: Value) {
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("deterministic optimizer"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&translation)))
+        .mount(mock)
+        .await;
+}
+
 /// A translator reply in its index-aligned wire shape, one tuple per part:
 /// (text, checkable, reason, engine, form, polarity — sent as `stated`).
 pub fn check_parts(parts: &[(&str, bool, &str, &str, &str, &str)]) -> Value {

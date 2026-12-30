@@ -1,7 +1,7 @@
 {
   "$comment": "MCP tool contract for `check`. The verdict comes only from deterministic engine execution; the model classifies checkability and translates - it never decides. formal_form and engine_result make every verdict auditable (FR-007). not_checkable is a successful, honest outcome (FR-004).",
   "name": "check",
-  "description": "Settle a checkable claim by execution, not judgment. The claim is translated into a small formal problem - an arithmetic comparison or a logic/constraint system - and a deterministic engine executes it: no judge to fool, no calibration, no sycophancy. Returns the verdict with the executed formal form and the engine's raw result so the check is auditable, plus a solver witness when one exists. A claim that bundles several statements is checked part by part: parts holds each part's own verdict, form and result, and the top-level verdict of a bundle is refuted if any part is refuted and not_checkable otherwise - never supported, because nothing can confirm the parts cover every statement of the claim; every_listed_part_held says whether every part the translator listed held as formalized, and each part's verdict is in parts. The executed comparison is in formal_form: an equality (==) was checked exactly, a tolerance form (<= a bound) only to within that bound. Claims that cannot be formalized honestly (judgment, taste, open questions) return not_checkable with the reason - route those to verify instead.",
+  "description": "Settle a checkable claim by execution, not judgment. The claim is translated into a small formal problem - an arithmetic comparison or a logic/constraint system - and a deterministic engine executes it: no judge to fool, no calibration, no sycophancy. Returns the verdict with the executed formal form and the engine's raw result so the check is auditable, plus a solver witness when one exists. A claim that bundles several statements is checked part by part: parts holds each part's own verdict, form and result, and the top-level verdict of a bundle is refuted if any part is refuted and not_checkable otherwise - never supported, because nothing can confirm the parts cover every statement of the claim; every_listed_part_held says whether every part the translator listed held as formalized, and each part's verdict is in parts. The executed comparison is in formal_form: an equality (==) was checked exactly, a tolerance form (<= a bound) only to within that bound. To find a best value rather than any value that fits, pass goal (for example 'smallest number of rounds' or 'largest damage per cost'): optimum then holds the best value, the assignment that reaches it, and whether the solver proved it is the best, found that the goal is unbounded, or could not prove it. Claims that cannot be formalized honestly (judgment, taste, open questions) return not_checkable with the reason - route those to verify instead.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -16,6 +16,13 @@
           "null"
         ],
         "description": "Optional background the claim depends on (definitions, given values)."
+      },
+      "goal": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Optional quantity to make as small or as large as possible while the claim's conditions hold, for example \"smallest number of rounds\" or \"largest damage per cost\". The best value and the assignment that reaches it come back in optimum. State the conditions in claim or context."
       },
       "effort": {
         "type": "string",
@@ -170,6 +177,59 @@
           ],
           "additionalProperties": false
         }
+      },
+      "optimum": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The goal's best value; null when no goal was given or the claim and goal could not be formalized.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "proven_best",
+              "not_reached",
+              "unbounded",
+              "not_proven",
+              "infeasible"
+            ],
+            "description": "proven_best: value is reached and no assignment gives a better one. not_reached: value is approached as closely as wanted but never reached. unbounded: the goal has no limit. not_proven: value is the best found, and a better one may exist. infeasible: no assignment meets the constraints."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "minimize",
+              "maximize"
+            ]
+          },
+          "objective": {
+            "type": "string",
+            "description": "The SMT-LIB term that was optimized."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact value, a fraction written as n/d; an irrational value starts with \"about\". Null when unbounded or infeasible."
+          },
+          "assignment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The assignment that gives value; for not_reached and unbounded, one example that meets the constraints."
+          }
+        },
+        "required": [
+          "status",
+          "direction",
+          "objective",
+          "value",
+          "assignment"
+        ],
+        "additionalProperties": false
       }
     },
     "required": [
@@ -182,7 +242,8 @@
       "reason",
       "translation_attempts",
       "every_listed_part_held",
-      "parts"
+      "parts",
+      "optimum"
     ],
     "additionalProperties": false
   }

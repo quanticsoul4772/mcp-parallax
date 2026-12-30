@@ -17,6 +17,7 @@ use mcp_parallax::client::AnthropicClient;
 use mcp_parallax::config::Config;
 use mcp_parallax::deterministic::check::{run_with, CheckDeps};
 use mcp_parallax::deterministic::contract::CheckParams;
+use mcp_parallax::deterministic::goal;
 use mcp_parallax::deterministic::translate::{register, TRANSLATE_MODE_ID};
 use mcp_parallax::deterministic::Verdict;
 use mcp_parallax::modes::ModeRegistry;
@@ -190,9 +191,11 @@ const BUNDLES: &[(&str, Verdict, &[Verdict])] = &[
 fn deps(config: &Config) -> CheckDeps {
     let mut registry = ModeRegistry::new();
     register(&mut registry).expect("register translate mode");
+    goal::register(&mut registry).expect("register goal mode");
     CheckDeps {
         model_client: Arc::new(AnthropicClient::new(config)),
         translate_mode: registry.get(TRANSLATE_MODE_ID).unwrap().clone(),
+        goal_mode: registry.get(goal::GOAL_MODE_ID).unwrap().clone(),
         input_max_chars: config.input_max_chars,
     }
 }
@@ -200,6 +203,7 @@ fn deps(config: &Config) -> CheckDeps {
 fn params(claim: &str) -> CheckParams {
     CheckParams {
         claim: claim.to_string(),
+        goal: None,
         context: None,
         effort: None,
     }

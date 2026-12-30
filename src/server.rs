@@ -14,6 +14,7 @@ use crate::client::{ExaClient, VoyageClient};
 use crate::config::Config;
 use crate::deterministic::check::{self as check_tool, CheckDeps};
 use crate::deterministic::contract::{CheckParams, CheckResult};
+use crate::deterministic::goal as deterministic_goal;
 use crate::deterministic::translate as deterministic_translate;
 use crate::error::{AppError, Outcome};
 use crate::memory::consolidate as memory_consolidate;
@@ -322,6 +323,7 @@ impl Parallax {
         // assertion belongs at boot whether or not the capability is on.
         pipeline::register(&mut registry)?;
         deterministic_translate::register(&mut registry)?;
+        deterministic_goal::register(&mut registry)?;
         checkpoint_review::register(&mut registry)?;
         memory_consolidate::register(&mut registry)?;
         // Grounded-verify's mode registers unconditionally (its flat+closed
@@ -640,6 +642,7 @@ impl Parallax {
         let deterministic = Arc::new(CheckDeps {
             model_client: pool.for_site(CallSite::CheckTranslate),
             translate_mode: mode(deterministic_translate::TRANSLATE_MODE_ID)?,
+            goal_mode: mode(deterministic_goal::GOAL_MODE_ID)?,
             input_max_chars: config.input_max_chars,
         });
 
@@ -935,7 +938,7 @@ impl Parallax {
     /// The `check` tool: checkable claims settled by execution, not judgment.
     #[tool(
         name = "check",
-        description = "Settle a checkable claim by execution, not judgment. The claim is translated into a small formal problem - an arithmetic comparison or a logic/constraint system - and a deterministic engine executes it: no judge to fool, no calibration, no sycophancy. Returns the verdict with the executed formal form and the engine's raw result so the check is auditable, plus a solver witness when one exists. A claim that bundles several statements is checked part by part: parts holds each part's own verdict, form and result, and the top-level verdict of a bundle is refuted if any part is refuted and not_checkable otherwise - never supported, because nothing can confirm the parts cover every statement of the claim; every_listed_part_held says whether every part the translator listed held as formalized, and each part's verdict is in parts. The executed comparison is in formal_form: an equality (==) was checked exactly, a tolerance form (<= a bound) only to within that bound. Claims that cannot be formalized honestly (judgment, taste, open questions) return not_checkable with the reason - route those to verify instead."
+        description = "Settle a checkable claim by execution, not judgment. The claim is translated into a small formal problem - an arithmetic comparison or a logic/constraint system - and a deterministic engine executes it: no judge to fool, no calibration, no sycophancy. Returns the verdict with the executed formal form and the engine's raw result so the check is auditable, plus a solver witness when one exists. A claim that bundles several statements is checked part by part: parts holds each part's own verdict, form and result, and the top-level verdict of a bundle is refuted if any part is refuted and not_checkable otherwise - never supported, because nothing can confirm the parts cover every statement of the claim; every_listed_part_held says whether every part the translator listed held as formalized, and each part's verdict is in parts. The executed comparison is in formal_form: an equality (==) was checked exactly, a tolerance form (<= a bound) only to within that bound. To find a best value rather than any value that fits, pass goal (for example 'smallest number of rounds' or 'largest damage per cost'): optimum then holds the best value, the assignment that reaches it, and whether the solver proved it is the best, found that the goal is unbounded, or could not prove it. Claims that cannot be formalized honestly (judgment, taste, open questions) return not_checkable with the reason - route those to verify instead."
     )]
     pub async fn check(
         &self,

@@ -10,8 +10,8 @@ use crate::deterministic::contract::{CheckParams, CheckResult, PartResult};
 use crate::deterministic::solver::SolverOutcome;
 use crate::deterministic::translate::{self, Part, Translation};
 use crate::deterministic::{
-    arithmetic, solver, Engine, Polarity, Verdict, Violation, PARTS_CONCURRENCY, SOLVER_TIMEOUT_MS,
-    TRANSLATION_ATTEMPTS_MAX,
+    arithmetic, goal, solver, Engine, Polarity, Verdict, Violation, PARTS_CONCURRENCY,
+    SOLVER_TIMEOUT_MS, TRANSLATION_ATTEMPTS_MAX,
 };
 use crate::error::AppError;
 use crate::modes::CorrectiveMode;
@@ -24,6 +24,8 @@ pub struct CheckDeps {
     pub model_client: Arc<dyn ModelClient>,
     /// The registered translation mode.
     pub translate_mode: CorrectiveMode,
+    /// The registered translation mode for a call with a goal.
+    pub goal_mode: CorrectiveMode,
     /// Generic input bound (`INPUT_MAX_CHARS`).
     pub input_max_chars: usize,
 }
@@ -68,7 +70,7 @@ async fn run_spent(
     client: &dyn ModelClient,
     spent: &mut (u64, u64),
 ) -> Result<(CheckResult, u64, u64), AppError> {
-    // Both fields build one prompt (`translate.rs`: `Claim: <<claim>>\nContext:
+    // The fields all build one prompt (`translate.rs`: `Claim: <<claim>>\nContext:
     // <<context>>`), so the bound is on their sum. Per-field admitted twice the
     // configured maximum, and the violation-fed retry sends it again.
     //
@@ -80,7 +82,11 @@ async fn run_spent(
     // `content` builds an embedding, `origin` builds a stored metadata row, and
     // two independent artifacts are two independent bounds.
     check_text("claim", &params.claim, deps.input_max_chars)?;
+    if let Some(goal) = &params.goal {
+        check_text("goal", goal, deps.input_max_chars)?;
+    }
     let total = params.claim.chars().count()
+        + params.goal.as_deref().unwrap_or_default().chars().count()
         + params
             .context
             .as_deref()
@@ -93,6 +99,13 @@ async fn run_spent(
              (INPUT_MAX_CHARS); it was not trimmed",
             deps.input_max_chars
         )));
+    }
+
+    if let Some(goal) = &params.goal {
+        let context = params.context.as_deref();
+        let result =
+            goal::run(&deps.goal_mode, client, &params.claim, goal, context, spent).await?;
+        return Ok((result, spent.0, spent.1));
     }
 
     let (mut input_tokens, mut output_tokens) = (0_u64, 0_u64);
@@ -249,10 +262,7 @@ async fn execute(part: Part) -> Result<Result<Checked, Violation>, AppError> {
                     });
                 }
             };
-            let engine_result = match proven {
-                Proven::Sat { .. } => "sat",
-                Proven::Unsat => "unsat",
-            };
+            let engine_result = proven.engine_result();
             let (verdict, witness) = constraint_verdict(proven, asserted);
             Ok(Ok(Checked {
                 explanation: explain_constraints(asserted, verdict, witness.is_some()),
@@ -273,15 +283,24 @@ async fn execute(part: Part) -> Result<Result<Checked, Violation>, AppError> {
 /// A PROVEN solver outcome — `Unknown` is unrepresentable here, so a verdict
 /// can only exist when the engine actually proved something (FR-002/FR-005;
 /// review finding: the invariant is in the types, not statement order).
-enum Proven {
+pub(super) enum Proven {
     Sat { witness: String },
     Unsat,
+}
+
+impl Proven {
+    pub(super) const fn engine_result(&self) -> &'static str {
+        match self {
+            Self::Sat { .. } => "sat",
+            Self::Unsat => "unsat",
+        }
+    }
 }
 
 /// Pure verdict mapping for the solver (data-model.md §4): the proven result
 /// crossed with the claim's asserted polarity; the witness rides on
 /// whichever side holds a model.
-fn constraint_verdict(proven: Proven, asserted: Polarity) -> (Verdict, Option<String>) {
+pub(super) fn constraint_verdict(proven: Proven, asserted: Polarity) -> (Verdict, Option<String>) {
     match (proven, asserted) {
         (Proven::Sat { witness }, Polarity::Satisfiable) => (Verdict::Supported, Some(witness)),
         (Proven::Sat { witness }, Polarity::Unsatisfiable) => (Verdict::Refuted, Some(witness)),
@@ -315,7 +334,11 @@ fn explain_arithmetic(expression: &str, verdict: Verdict, exact_root_equality: b
     )
 }
 
-fn explain_constraints(asserted: Polarity, verdict: Verdict, has_witness: bool) -> String {
+pub(super) fn explain_constraints(
+    asserted: Polarity,
+    verdict: Verdict,
+    has_witness: bool,
+) -> String {
     let proved = if has_witness {
         "satisfiable (a concrete assignment exists — see witness)"
     } else {
@@ -364,9 +387,11 @@ mod tests {
     fn deps_with(client: MockModelClient) -> CheckDeps {
         let mut registry = ModeRegistry::new();
         register(&mut registry).unwrap();
+        goal::register(&mut registry).unwrap();
         CheckDeps {
             model_client: Arc::new(client),
             translate_mode: registry.get(TRANSLATE_MODE_ID).unwrap().clone(),
+            goal_mode: registry.get(goal::GOAL_MODE_ID).unwrap().clone(),
             input_max_chars: 50_000,
         }
     }
@@ -411,6 +436,7 @@ mod tests {
     fn params(claim: &str) -> CheckParams {
         CheckParams {
             claim: claim.to_string(),
+            goal: None,
             context: None,
             effort: None,
         }

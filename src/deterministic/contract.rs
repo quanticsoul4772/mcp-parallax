@@ -12,7 +12,7 @@
 //! `not_checkable` verdict — and `engine` is set only when every part ran on
 //! the same engine.
 
-use crate::deterministic::{Engine, Verdict};
+use crate::deterministic::{Direction, Engine, OptimumStatus, Verdict};
 use serde::{Deserialize, Serialize};
 
 /// `check` input.
@@ -24,6 +24,13 @@ pub struct CheckParams {
     pub claim: String,
     /// Optional background the claim depends on (definitions, given values).
     pub context: Option<String>,
+    /// Optional quantity to make as small or as large as possible while the
+    /// claim's conditions hold, for example "smallest number of rounds" or
+    /// "largest damage per cost". The best value and the assignment that
+    /// reaches it come back in optimum. State the conditions in claim or
+    /// context.
+    #[serde(default)]
+    pub goal: Option<String>,
     /// Reasoning effort for this call alone. Omit to use the deployment's
     /// configured level. Not every model family accepts this; when one rejects
     /// it the error names the model, the level, and the remedies.
@@ -86,6 +93,30 @@ pub struct CheckResult {
     /// claim — so which parts held is visible only in this list.
     #[schemars(length(min = 1, max = crate::deterministic::PARTS_MAX))]
     pub parts: Vec<PartResult>,
+    /// The goal's best value; null when no goal was given or the claim and
+    /// goal could not be formalized.
+    pub optimum: Option<Optimum>,
+}
+
+/// The best value of the goal, and what was proved about it.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct Optimum {
+    /// proven_best: value is reached and no assignment gives a better one.
+    /// not_reached: value is approached as closely as wanted but never
+    /// reached. unbounded: the goal has no limit. not_proven: value is the
+    /// best found, and a better one may exist. infeasible: no assignment
+    /// meets the constraints.
+    pub status: OptimumStatus,
+    /// Whether the goal was minimized or maximized.
+    pub direction: Direction,
+    /// The SMT-LIB term that was optimized.
+    pub objective: String,
+    /// The exact value, a fraction written as n/d; an irrational value starts
+    /// with "about". Null when unbounded or infeasible.
+    pub value: Option<String>,
+    /// The assignment that gives value; for not_reached and unbounded, one
+    /// example that meets the constraints.
+    pub assignment: Option<String>,
 }
 
 /// One separately checked part of the claim.
@@ -147,6 +178,43 @@ mod tests {
             .map(|v| v.as_str().unwrap().to_string())
             .collect();
         assert_eq!(verdict_values, ["supported", "refuted", "not_checkable"]);
+    }
+
+    /// `optimum` is bound to the contract structurally too: field names both
+    /// ways, and the values `status` and `direction` can take.
+    #[test]
+    fn the_optimum_matches_the_contract_file() {
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../specs/005-deterministic-layer/contracts/check.tool.json"
+        ))
+        .unwrap();
+        let contract = &contract["outputSchema"]["properties"]["optimum"];
+        let derived = serde_json::to_value(schemars::schema_for!(Optimum)).unwrap();
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        let keys = |schema: &Value| {
+            let object = schema["properties"].as_object().unwrap();
+            sorted(object.keys().cloned().collect())
+        };
+        assert_eq!(keys(&derived), keys(contract));
+        let listed = |field: &str| {
+            let values = contract["properties"][field]["enum"].as_array().unwrap();
+            sorted(values.iter().map(|v| v.as_str().unwrap().into()).collect())
+        };
+        // Documented variants derive as `oneOf` consts.
+        let derived_values = |name: &str| {
+            let variants = derived["$defs"][name]["oneOf"].as_array().unwrap();
+            sorted(
+                variants
+                    .iter()
+                    .map(|v| v["const"].as_str().unwrap().into())
+                    .collect(),
+            )
+        };
+        assert_eq!(derived_values("OptimumStatus"), listed("status"));
+        assert_eq!(derived_values("Direction"), listed("direction"));
     }
 
     /// `every_listed_part_held` is published as a required boolean, in the
