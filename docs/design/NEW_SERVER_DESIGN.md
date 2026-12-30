@@ -283,6 +283,30 @@ diversity critical ([multiagent debate](https://www.emergentmind.com/papers/2305
 > to their own specification and a larger measurement
 > (`specs/054-decide-reliability/spec.md`).
 >
+> **2026-12-30 amendment (both option orders, `decide`).** At the owner's
+> request, after one six-option input scored in opposite orders moved by up to
+> 20 points, `decide` now runs two passes in parallel, one with the options as
+> listed and one reversed. An option's score is the average; the result adds
+> each option's `spread`, the largest of them, and whether the recommended
+> option led in both orders. This restores the "permute order" clause above for
+> `decide` and builds the first item 054 deferred without the measurement 054
+> asked for first. What that leaves open:
+>
+> 1. **The spread is not a measure of order alone.** It also holds the ordinary
+>    difference between two runs, which was 4 points at the median, 13 at the
+>    90th percentile and 54 at worst for one option in the 2026-11 sample. Two
+>    passes cannot separate them. The tool's description says so.
+> 2. **The gain is not measured.** Averaging cancels a pure position effect and
+>    halves the variance of independent noise by arithmetic; how often the
+>    recommended option still changes between identical calls is unknown.
+> 3. **The confidence formula is unchanged** (0.5 + gap / 200, now over the
+>    averages) and leaves the spread out. No label or threshold was added.
+> 4. **Two design rules are departed from, by name.** Repeated passes should
+>    differ in lens: these differ in order, which is the point. The caller owns
+>    the pass count: here it is fixed at two, because a single order cannot be
+>    averaged against the other. A failed order therefore fails the call.
+> 5. **Each call costs one more model call**; the two run in parallel.
+>
 > **2026-11-27 amendment (068).** Stance exception: the turn-signal question
 > `pushback_reversal` sees the user's prompt from that turn, which breaks the
 > rule that judges stay blind to the user's stance. A reversal after pushback

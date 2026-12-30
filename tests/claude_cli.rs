@@ -242,7 +242,12 @@ async fn decide_runs_through_the_cli() {
         &json!({"question": "which store?", "options": ["toml file", "sqlite"]}),
     )
     .await;
+    // The same reply answers both option orders, so each option scored 80 once
+    // and 20 once: both passes ran, and place in the list cancels out.
     assert_eq!(out["recommended"], "toml file");
+    assert_eq!(out["assessments"][0]["score"], 50.0);
+    assert_eq!(out["assessments"][1]["score"], 50.0);
+    assert_eq!(out["largest_spread"], 60);
 }
 
 /// 060 T012 (US1): `elicit` runs through the CLI.

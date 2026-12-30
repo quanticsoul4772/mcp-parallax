@@ -1,7 +1,7 @@
 //! Acceptance for 013-decide-methodology (offline confidence shape).
 //!
-//! Drives the real server (Anthropic mocked by wiremock): a scored single pass
-//! yields a server-derived recommendation with margin-derived confidence, and
+//! Drives the real server (Anthropic mocked by wiremock): one scored pass
+//! per option order yields a server-derived recommendation with margin-derived confidence, and
 //! a near-tie reads lower than a dominant winner. The live SC-004 property (the
 //! model picks the *fitting* methodology) is the dogfood — a mock can't judge fit;
 //! the confidence math here is fully offline (server math over the scores).
@@ -23,7 +23,7 @@ use rmcp::model::CallToolRequestParams;
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config() -> Config {
@@ -50,6 +50,22 @@ fn assessment(methodology: &str, scores: Value, rationales: Value, factors: Valu
         answer.insert(format!("option_{:02}_rationale", i + 1), rationale.clone());
     }
     Value::Object(answer)
+}
+
+/// Answer both of a `decide` call's passes. The reversed pass lists the
+/// options last to first, so its answer is given separately.
+async fn mount_decide(mock: &MockServer, listed: Value, reversed: Value) {
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("listed in the reverse of the order"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&reversed)))
+        .mount(mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&listed)))
+        .mount(mock)
+        .await;
 }
 
 async fn serve(
@@ -91,18 +107,23 @@ async fn main() {
     // Dominant winner → recommended top, high confidence (margin 45 → 0.725).
     {
         let mock = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(end_turn(&assessment(
-                    "weigh",
-                    json!([85, 40]),
-                    json!(["safe and reversible", "fast but risky"]),
-                    json!(["blast radius", "rollback speed"]),
-                ))),
-            )
-            .mount(&mock)
-            .await;
+        let factors = json!(["blast radius", "rollback speed"]);
+        mount_decide(
+            &mock,
+            assessment(
+                "weigh",
+                json!([85, 40]),
+                json!(["safe and reversible", "fast but risky"]),
+                factors.clone(),
+            ),
+            assessment(
+                "weigh",
+                json!([40, 85]),
+                json!(["fast but risky", "safe and reversible"]),
+                factors,
+            ),
+        )
+        .await;
         let (client, storage, _srv) = serve(&mock).await;
         let r = client
             .call_tool(dv("ship?", json!(["ramp", "big-bang"])))
@@ -121,24 +142,45 @@ async fn main() {
     // Near-tie → lower confidence (margin 5 → 0.525), tracking closeness.
     {
         let mock = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(end_turn(&assessment(
-                    "causal",
-                    json!([60, 55]),
-                    json!(["a", "b"]),
-                    json!(["downstream effect"]),
-                ))),
-            )
-            .mount(&mock)
-            .await;
+        let factors = json!(["downstream effect"]);
+        mount_decide(
+            &mock,
+            assessment(
+                "causal",
+                json!([60, 55]),
+                json!(["a", "b"]),
+                factors.clone(),
+            ),
+            assessment("causal", json!([55, 60]), json!(["b", "a"]), factors),
+        )
+        .await;
         let (client, _s, _srv) = serve(&mock).await;
         let r = client.call_tool(dv("d", json!(["x", "y"]))).await.unwrap();
         let s = r.structured_content.as_ref().unwrap();
         assert!((s["confidence"].as_f64().unwrap() - 0.525).abs() < 1e-9);
         client.cancel().await.unwrap();
         println!("SC-002 near-tie → lower confidence (0.525): PASS");
+    }
+
+    // A pure position effect cancels: whichever option is listed first scores
+    // 72 and the other 52, so the averages tie and the spread says 20.
+    {
+        let mock = MockServer::start().await;
+        let by_place = assessment(
+            "weigh",
+            json!([72, 52]),
+            json!(["first", "second"]),
+            json!(["f"]),
+        );
+        mount_decide(&mock, by_place.clone(), by_place).await;
+        let (client, _s, _srv) = serve(&mock).await;
+        let r = client.call_tool(dv("d", json!(["x", "y"]))).await.unwrap();
+        let s = r.structured_content.as_ref().unwrap();
+        assert!((s["confidence"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        assert_eq!(s["largest_spread"], 20);
+        assert_eq!(s["order_changed_winner"], true);
+        client.cancel().await.unwrap();
+        println!("position effect cancels, spread reported (20): PASS");
     }
 
     println!("\nacceptance_decide: ALL CHECKS PASS");

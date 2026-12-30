@@ -742,22 +742,26 @@ impl Parallax {
             .await
     }
 
-    /// The `decide` tool: a single scored pass; the server picks the top option
-    /// and derives confidence from the score margin.
+    /// The `decide` tool: one scored pass per option order; the server averages
+    /// them, picks the top option and derives confidence from the score margin.
     #[tool(
         name = "decide",
-        description = "Choose among two to ten options under tradeoffs, with the reasoning shown. \
-        Applies an explicit decision methodology (weigh named criteria, trace what each option \
-        causes, or reason under uncertainty), scores every option, and returns the recommended \
-        option, the runner-up and why it lost, the deciding factors, the methodology used, and a \
-        confidence. Confidence restates this run's top-two score gap (0.5 + gap / 200). Scores \
-        come from one pass: an identical call can give different scores and a different winner \
-        (seen on one input with leads of 38 points one way and 33 the other), and the winner has \
-        changed when one sentence of context was removed and when the options were reordered. \
-        Report the lead in points alongside the recommendation, and say when it is small. The \
-        choice is computed from the scores, not asserted - never a menu handed back, never a \
-        hidden gut pick. To judge whether a claim is true use verify; for one next step when \
-        you are looping use unstick; for a computable comparison use check."
+        description = "Choose among two to ten options under tradeoffs, with the \
+        reasoning shown. Applies an explicit decision methodology (weigh named criteria, trace what \
+        each option causes, or reason under uncertainty), scores every option, and returns the \
+        recommended option, the runner-up and why it lost, the deciding factors, the methodology \
+        used, and a confidence. Every option is scored twice, once with the options as listed and once \
+        reversed; its score is the average, and its spread is the difference in points. \
+        `order_changed_winner` is true when the recommended option was not on top in both orders. \
+        Confidence restates the top-two gap between the averages (0.5 + gap / 200) and does not \
+        include the spread. A small spread is not proof: an identical call can still give different \
+        scores and a different winner (seen between single passes on one input, with leads of 38 \
+        points one way and 33 the other), and the winner has changed when one sentence of context was \
+        removed. Report the lead and the spread in points alongside the recommendation, and say when \
+        the lead is small or the order changed the winner. The choice is \
+        computed from the scores, not asserted - never a menu handed back, never a hidden gut pick. \
+        To judge whether a claim is true use verify; for one next step when you are looping use \
+        unstick; for a computable comparison use check."
     )]
     pub async fn decide(
         &self,
