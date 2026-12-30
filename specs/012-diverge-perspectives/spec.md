@@ -153,6 +153,17 @@ contradict) the stated preference — the caller's leaning does not dominate the
   statement before any model call (consistent with the family; no silent trimming).
 - **FR-009**: `Diverge` MUST be **always in the catalog** — no new capability gate or env
   flag (like `verify` and `unstick`).
+- **FR-010** (2026-12-30): `Diverge` MUST accept an optional `already_have` list. Passes are
+  told not to repeat it, framings that repeat or reword an entry MUST be dropped and
+  reported with the entry they repeat, and when nothing new remains the result MUST be an
+  empty list with a reason. Rewordings are found by **one** model call; this is the one
+  exception to FR-004's "no model hop", which still holds between passes. The list reaches
+  a pass as neutral ideas, with nothing about which one the caller prefers (FR-005).
+- **FR-011** (2026-12-30): Every number a returned perspective states MUST carry the
+  phrase(s) of `problem` or `context` it came from, or a mark that there is none. The
+  server finds the numbers and checks each phrase against the text; whether the phrase was
+  read correctly is not judged. A bare "one", digits inside a name ("utf8") and words such
+  as "half" are not counted as numbers.
 
 ### Key Entities
 

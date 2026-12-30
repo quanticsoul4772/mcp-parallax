@@ -168,6 +168,9 @@ impl Parallax {
         let mode = self.registry.get(DIVERGE_ID).ok_or_else(|| {
             ErrorData::internal_error("diverge mode not registered".to_string(), None)
         })?;
+        let repeats_mode = self.registry.get(diverge::REPEATS_MODE_ID).ok_or_else(|| {
+            ErrorData::internal_error("diverge repeats mode not registered".to_string(), None)
+        })?;
         self.run_recorded(
             DIVERGE_ID,
             self.attributed(CallSite::Diverge),
@@ -180,6 +183,7 @@ impl Parallax {
                         .for_site_with_effort(CallSite::Diverge, effort)
                         .as_ref(),
                     mode,
+                    repeats_mode,
                     &params,
                     self.max_claim_chars,
                 )

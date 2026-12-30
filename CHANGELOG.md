@@ -13,6 +13,15 @@ arc.
 
 ### Added
 
+* **`diverge` leaves out what you already have** — a new optional input, `already_have`, lists ideas the caller holds.
+  Each pass is told not to repeat them and may answer that its lens adds nothing; one extra model call then drops
+  framings that only reword a listed idea. Every dropped or declined lens is in `left_out`, with the framing and the
+  idea it repeats. When nothing is new, `perspectives` is empty and `nothing_new_reason` says why. If the comparison
+  call fails, the framings are kept and `repeat_check_skipped` says so. Not yet measured live.
+* **`diverge` shows where its numbers came from** — each perspective has `numbers`: every number it states, with the
+  phrases of `problem` or `context` it was taken from, or `unsourced: true`. The server finds the numbers itself and
+  checks that each phrase is really in the caller's text; whether it was read correctly is still for the caller to
+  judge. Not yet measured live.
 * **Work report check, first measurement** — an experiment, not a feature: nothing in the server changes. The design
   (`claudedocs/experiments/work-report-check/design.md`) fixes the questions and the bar before any data. Three
   `jev_backtest` subcommands run it on stored turn ends: `work-report-plan` (sizes and a price estimate, no model call),

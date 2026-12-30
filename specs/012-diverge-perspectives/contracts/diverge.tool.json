@@ -1,10 +1,21 @@
 {
-  "$comment": "MCP tool contract for `diverge`. inputSchema/outputSchema are what the server advertises in its tool catalog. k stance-blind passes under distinct generative lenses; the server deduplicates deterministically and labels each framing with its lens. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately. Neither `problem` nor `context` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the two fields **combined**, since both reach the prompt (052; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
+  "$comment": "MCP tool contract for `diverge`. inputSchema/outputSchema are what the server advertises in its tool catalog. k stance-blind passes under distinct generative lenses; the server deduplicates deterministically and labels each framing with its lens. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately. 2026-12-30: `already_have`, `numbers`, `nothing_new_reason`, `left_out` and `repeat_check_skipped` added. None of `problem`, `context` and `already_have` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the three fields **combined**, since all reach the prompt (052; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
   "name": "diverge",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Tool input: the problem the caller is anchored on, plus optional neutral context.",
     "properties": {
+      "already_have": {
+        "default": null,
+        "description": "Ideas or framings you already have, one per entry. The passes are told\nnot to repeat them, and a framing that only rewords one is dropped and\nlisted in `left_out`. State them neutrally, without saying which you\nprefer. Adds one model call, which compares the framings with this list.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "context": {
         "description": "Optional neutral context a pass may consult \u2014 the only extra information a\npass receives. There is no slot for the caller's stance or preferred answer.",
         "type": [
@@ -74,6 +85,64 @@
   },
   "outputSchema": {
     "$defs": {
+      "LeftOut": {
+        "description": "A lens that ran but added nothing to `perspectives` because of the ideas in\n`already_have`.",
+        "properties": {
+          "framing": {
+            "description": "The dropped framing; null when the lens returned none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lens": {
+            "description": "The lens name.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why there is no perspective from it.",
+            "type": "string"
+          },
+          "repeats": {
+            "description": "The `already_have` idea the framing repeats; null when it returned none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "lens",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "NumberSource": {
+        "description": "One number a perspective states, with the caller's words behind it.",
+        "properties": {
+          "number": {
+            "description": "The number as the framing or implication writes it.",
+            "type": "string"
+          },
+          "source_phrases": {
+            "description": "Phrases from `problem` or `context`, word for word, that hold this\nnumber. Compare them with how the framing uses the number: the server\nchecks that the phrase exists, not that it was read correctly.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unsourced": {
+            "description": "True when no phrase was found: the number may be worked out, assumed\nor invented.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "number",
+          "source_phrases",
+          "unsourced"
+        ],
+        "type": "object"
+      },
       "Perspective": {
         "description": "One returned framing \u2014 a [`DivergePass`] labeled with the lens that produced\nit (server-assembled).",
         "properties": {
@@ -88,12 +157,20 @@
           "lens": {
             "description": "The assigned lens name (server-labeled).",
             "type": "string"
+          },
+          "numbers": {
+            "description": "Every number the framing or implication states, each with the phrases\nof `problem` or `context` it was taken from, or marked `unsourced`.",
+            "items": {
+              "$ref": "#/$defs/NumberSource"
+            },
+            "type": "array"
           }
         },
         "required": [
           "lens",
           "framing",
-          "implication"
+          "implication",
+          "numbers"
         ],
         "type": "object"
       }
@@ -101,12 +178,26 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "The aggregated tool output (data-model.md) \u2014 the deduplicated set of distinct\nframings. No verdict, no confidence: `diverge` scatters, it does not converge.",
     "properties": {
+      "left_out": {
+        "description": "Lenses left out because of `already_have`. Always empty without it.",
+        "items": {
+          "$ref": "#/$defs/LeftOut"
+        },
+        "type": "array"
+      },
       "lenses_not_run": {
         "description": "Lenses never assigned to a pass, because the pass count was below the\nnumber of lenses. Empty when every lens was assigned. A lens whose pass\nfailed, or whose framing was dropped as a duplicate, is not listed.",
         "items": {
           "type": "string"
         },
         "type": "array"
+      },
+      "nothing_new_reason": {
+        "description": "Why `perspectives` is empty; null when it is not.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "passes": {
         "description": "Number of passes that completed.",
@@ -115,15 +206,23 @@
         "type": "integer"
       },
       "perspectives": {
-        "description": "The deduplicated perspectives, in pass order (\u2264 k distinct).",
+        "description": "The deduplicated perspectives, in pass order (\u2264 k distinct). Empty only\nwhen nothing was new compared with `already_have`.",
         "items": {
           "$ref": "#/$defs/Perspective"
         },
         "type": "array"
+      },
+      "repeat_check_skipped": {
+        "description": "Why the framings were not compared with `already_have` for rewordings:\nthe extra call failed, so a perspective may repeat an idea. Null when\nthe comparison ran or was not needed.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
       "perspectives",
+      "left_out",
       "passes",
       "lenses_not_run"
     ],

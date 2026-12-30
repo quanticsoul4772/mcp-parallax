@@ -14,7 +14,7 @@ A named generative perspective assigned to a `diverge` pass.
 - A fixed `LENSES: &[Lens]` array (research D1).
 - Assignment: pass *i* uses `LENSES[i % LENSES.len()]` (research D2).
 - The prompt template has a `<<lens>>` slot plus `<<problem>>` / `<<context>>` — the only
-  subject inputs (stance-blindness, FR-005).
+  subject inputs (stance-blindness, FR-005), and since 2026-12-30 the `already_have` ideas.
 
 ## DivergePass (per-pass constrained output) — flat + closed
 
@@ -75,6 +75,17 @@ Over the completed passes' perspectives, in pass order:
 3. Else dedup (the rule above) and return `DivergeResult { perspectives, passes, lenses_not_run }`.
 
 No quorum, no majority, no confidence — a scatter tool has no minority to protect.
+
+## Ideas already held and number sources (2026-12-30)
+
+- `DivergePass` gains `number_phrases: Vec<String>` and `nothing_new: Option<String>`.
+- `Perspective` gains `numbers: Vec<NumberSource>`, where `NumberSource` is
+  `{ number, source_phrases, unsourced }` (`src/modes/diverge/numbers.rs`).
+- `DivergeResult` gains `nothing_new_reason`, `left_out: Vec<LeftOut>` (`{ lens, reason,
+  framing, repeats }`) and `repeat_check_skipped`.
+- After the dedup rule, and only with a non-empty `already_have`: framings at or above
+  `DEDUP_THRESHOLD` against an idea are dropped in code, then one call names the rewordings
+  among the rest (`src/modes/diverge/repeats.rs`). A failed call keeps the framings.
 
 ## Configuration
 

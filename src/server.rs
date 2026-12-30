@@ -726,10 +726,12 @@ impl Parallax {
         passes, each attacking the problem from a distinct angle (invert the goal, change whose \
         problem it is, shift the time horizon, deny the load-bearing assumption, reframe the \
         problem class), and returns a deduplicated set of genuinely different framings - each a \
-        one-line reframing plus what it changes, labeled with the angle that produced it. Use \
-        when you are anchored or tunnel-visioned and need real alternatives, not a more confident \
-        version of the framing you already hold. To judge whether a claim is true use verify; to \
-        commit to one next step use unstick."
+        one-line reframing plus what it changes, labeled with the angle that produced it. Pass \
+        the ideas you already have in already_have and they are kept out of the answer. Each \
+        number a framing states comes with the phrase of your text it was taken from, or is \
+        marked unsourced. Use when you are anchored or tunnel-visioned and need real \
+        alternatives, not a more confident version of the framing you already hold. To judge \
+        whether a claim is true use verify; to commit to one next step use unstick."
     )]
     pub async fn diverge(
         &self,
