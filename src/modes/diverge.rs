@@ -10,6 +10,14 @@
 //! counterpart to `verify`'s convergence. It reuses `verify`'s ensemble
 //! orchestration and lens pattern but **not** its verdict aggregation (there is
 //! no verdict to converge on): it collects and dedups, it does not vote.
+//!
+//! Two additions of 2026-12-30: ideas the caller passes in `already_have` are
+//! kept out of the answer ([`repeats`]), and every number a framing states
+//! comes back with the caller's words it was taken from, or marked as having
+//! none ([`numbers`]).
+
+mod numbers;
+mod repeats;
 
 use crate::error::AppError;
 use crate::modes::verify::dominant_failure_metered;
@@ -19,6 +27,9 @@ use crate::traits::client::ModelClient;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub use numbers::NumberSource;
+pub use repeats::REPEATS_MODE_ID;
+
 /// Tool id as exposed over MCP.
 pub const DIVERGE_ID: &str = "diverge";
 
@@ -27,15 +38,19 @@ pub const DIVERGE_DESCRIPTION: &str = "Break out of a single framing of a proble
     parallel stance-blind passes, each attacking the problem from a distinct angle (invert the \
     goal, change whose problem it is, shift the time horizon, deny the load-bearing assumption, \
     reframe the problem class), and returns a deduplicated set of genuinely different framings - \
-    each a one-line reframing plus what it changes, labeled with the angle that produced it. Use \
-    when you are anchored or tunnel-visioned and need real alternatives, not a more confident \
-    version of the framing you already hold. To judge whether a claim is true use verify; to \
-    commit to one next step use unstick.";
+    each a one-line reframing plus what it changes, labeled with the angle that produced it. \
+    Pass the ideas you already have in already_have and they are kept out of the answer. Each \
+    number a framing states comes with the phrase of your text it was taken from, or is marked \
+    unsourced. Use when you are anchored or tunnel-visioned and need real alternatives, not a \
+    more confident version of the framing you already hold. To judge whether a claim is true use \
+    verify; to commit to one next step use unstick.";
 
 /// The divergence prompt. Placeholders exist for the lens (a fixed generative
-/// perspective, not caller-supplied), the problem, and the context ONLY — no slot
-/// for the caller's stance, preferred framing, or history (blindness is
-/// structural). The `<<lens>>` slot carries one of [`LENSES`], assigned per pass.
+/// perspective, not caller-supplied), the problem, the context, and the ideas
+/// already on the caller's list ONLY — no slot for the caller's stance,
+/// preferred framing, or history (blindness is structural). The `<<lens>>` slot
+/// carries one of [`LENSES`], assigned per pass; `<<nothing_new>>` is the rule
+/// for a lens with nothing to add, which depends on whether there is a list.
 const PROMPT_TEMPLATE: &str = "You are helping someone who is stuck on ONE framing of a problem \
     see it differently. You know nothing about who they are or which answer they prefer.\n\
     \n\
@@ -49,12 +64,26 @@ const PROMPT_TEMPLATE: &str = "You are helping someone who is stuck on ONE frami
     3. `implication`: one self-contained sentence on what this framing changes or what it would \
     mean to act on it.\n\
     4. Do not judge whether anything is true and do not recommend a single action — only open up \
-    a way of seeing the problem. If this lens genuinely yields nothing new, give the closest \
-    honest reframing rather than a hollow restatement.\n\
+    a way of seeing the problem. <<nothing_new>>\n\
+    5. `number_phrases`: for every number that `framing` or `implication` states, copy the short \
+    phrase it comes from, word for word, out of the problem or the context, with enough words to \
+    show what the number measures. Read that phrase again before you use the number, and use it \
+    only for what it measures: a delay is not an amount. Leave out a number that is in neither text, and return an empty \
+    list when you state no number.\n\
     \n\
     Problem the person is anchored on:\n<<problem>>\n\
     \n\
-    Context provided with the problem (may be empty):\n<<context>>\n";
+    Context provided with the problem (may be empty):\n<<context>>\n<<already_have>>";
+
+/// Rule 4's ending when the caller passed no ideas.
+const NOTHING_NEW_WITHOUT_LIST: &str = "If this lens genuinely yields nothing new, give the \
+    closest honest reframing rather than a hollow restatement, and set `nothing_new` to null.";
+
+/// Rule 4's ending when the caller passed ideas: a pass may come back empty.
+const NOTHING_NEW_WITH_LIST: &str = "Do not repeat an idea from the list at the end, and do not \
+    reword one as if it were new. If this lens yields nothing beyond that list, return an empty \
+    `framing` and `implication` and say why in `nothing_new`, in one sentence; otherwise set \
+    `nothing_new` to null.";
 
 /// A named generative perspective assigned to a `diverge` pass. The lens changes
 /// the *direction* a pass reframes — never *what it knows about the asker* — so
@@ -111,6 +140,12 @@ pub struct DivergeParams {
     /// Optional neutral context a pass may consult — the only extra information a
     /// pass receives. There is no slot for the caller's stance or preferred answer.
     pub context: Option<String>,
+    /// Ideas or framings you already have, one per entry. The passes are told
+    /// not to repeat them, and a framing that only rewords one is dropped and
+    /// listed in `left_out`. State them neutrally, without saying which you
+    /// prefer. Adds one model call, which compares the framings with this list.
+    #[serde(default)]
+    pub already_have: Option<Vec<String>>,
     /// Reasoning effort for this call alone. Omit to use the deployment's
     /// configured level. Not every model family accepts this; when one rejects
     /// it the error names the model, the level, and the remedies.
@@ -138,14 +173,19 @@ pub struct DivergeParams {
 
 /// What each pass is grammar-constrained to produce (data-model.md).
 ///
-/// Two flat strings, nothing for the sanitizer to strip. The lens is NOT a model
-/// field; the server assigns and labels it by pass index (FR-003).
+/// Flat, nothing for the sanitizer to strip. The lens is NOT a model field; the
+/// server assigns and labels it by pass index (FR-003).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct DivergePass {
     /// The one-line reframing of the problem under this pass's lens.
     pub framing: String,
     /// What this framing changes / its key consequence.
     pub implication: String,
+    /// For each number stated above, the phrase of the problem or context it
+    /// comes from, word for word.
+    pub number_phrases: Vec<String>,
+    /// Why this lens yields nothing beyond the listed ideas, or null.
+    pub nothing_new: Option<String>,
 }
 
 /// One returned framing — a [`DivergePass`] labeled with the lens that produced
@@ -158,14 +198,40 @@ pub struct Perspective {
     pub framing: String,
     /// What it changes.
     pub implication: String,
+    /// Every number the framing or implication states, each with the phrases
+    /// of `problem` or `context` it was taken from, or marked `unsourced`.
+    pub numbers: Vec<NumberSource>,
+}
+
+/// A lens that ran but added nothing to `perspectives` because of the ideas in
+/// `already_have`.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct LeftOut {
+    /// The lens name.
+    pub lens: String,
+    /// Why there is no perspective from it.
+    pub reason: String,
+    /// The dropped framing; null when the lens returned none.
+    pub framing: Option<String>,
+    /// The `already_have` idea the framing repeats; null when it returned none.
+    pub repeats: Option<String>,
 }
 
 /// The aggregated tool output (data-model.md) — the deduplicated set of distinct
 /// framings. No verdict, no confidence: `diverge` scatters, it does not converge.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DivergeResult {
-    /// The deduplicated perspectives, in pass order (≤ k distinct).
+    /// The deduplicated perspectives, in pass order (≤ k distinct). Empty only
+    /// when nothing was new compared with `already_have`.
     pub perspectives: Vec<Perspective>,
+    /// Why `perspectives` is empty; null when it is not.
+    pub nothing_new_reason: Option<String>,
+    /// Lenses left out because of `already_have`. Always empty without it.
+    pub left_out: Vec<LeftOut>,
+    /// Why the framings were not compared with `already_have` for rewordings:
+    /// the extra call failed, so a perspective may repeat an idea. Null when
+    /// the comparison ran or was not needed.
+    pub repeat_check_skipped: Option<String>,
     /// Number of passes that completed.
     pub passes: u32,
     /// Lenses never assigned to a pass, because the pass count was below the
@@ -179,16 +245,17 @@ pub struct DivergeResult {
 pub struct DivergeRun {
     /// The deduplicated perspective set.
     pub result: DivergeResult,
-    /// Input tokens summed across completed passes.
+    /// Input tokens summed across completed passes and the repeat check.
     pub input_tokens: u64,
-    /// Output tokens summed across completed passes.
+    /// Output tokens summed across completed passes and the repeat check.
     pub output_tokens: u64,
 }
 
 /// Near-identical framings (token-set Jaccard ≥ this) are collapsed (research D4).
 const DEDUP_THRESHOLD: f64 = 0.8;
 
-/// Register the diverge mode (boot-time; enforces flat+closed).
+/// Register the diverge mode and its repeat check (boot-time; enforces
+/// flat+closed).
 ///
 /// # Errors
 ///
@@ -202,17 +269,54 @@ pub fn register(registry: &mut ModeRegistry, ensemble_k: u8) -> Result<(), AppEr
         PROMPT_TEMPLATE,
         schema,
         ensemble_k,
+    )?;
+    let schema = serde_json::to_value(schemars::schema_for!(repeats::RepeatsOut))
+        .map_err(|e| AppError::ValidationFailure(format!("schema serialization: {e}")))?;
+    registry.register(
+        REPEATS_MODE_ID,
+        "Internal: names the diverge framings that repeat an idea the caller already has.",
+        repeats::REPEATS_PROMPT_TEMPLATE,
+        schema,
+        1,
     )
 }
 
 /// Build the per-pass prompt. The lens (a fixed generative perspective), the
-/// problem, and the context are the only dynamic content; the lens carries no
-/// caller stance.
-fn build_prompt(template: &str, lens: &str, problem: &str, context: Option<&str>) -> String {
+/// problem, the context and the listed ideas are the only dynamic content; the
+/// lens carries no caller stance.
+fn build_prompt(
+    template: &str,
+    lens: &str,
+    problem: &str,
+    context: Option<&str>,
+    ideas: &[&str],
+) -> String {
+    let (rule, list) = if ideas.is_empty() {
+        (NOTHING_NEW_WITHOUT_LIST, String::new())
+    } else {
+        let items = ideas.join("\n- ");
+        (
+            NOTHING_NEW_WITH_LIST,
+            format!("\nIdeas already on the list:\n- {items}\n"),
+        )
+    };
     template
+        .replace("<<nothing_new>>", rule)
+        .replace("<<already_have>>", &list)
         .replace("<<lens>>", lens)
         .replace("<<problem>>", problem)
         .replace("<<context>>", context.unwrap_or(""))
+}
+
+/// The caller's ideas without blank entries.
+fn ideas(params: &DivergeParams) -> Vec<&str> {
+    params
+        .already_have
+        .iter()
+        .flatten()
+        .map(|idea| idea.trim())
+        .filter(|idea| !idea.is_empty())
+        .collect()
 }
 
 /// Validate input before any model call (FR-008): empty/whitespace or oversize
@@ -231,7 +335,13 @@ fn check_input(params: &DivergeParams, max_chars: usize) -> Result<(), AppError>
             .as_deref()
             .unwrap_or_default()
             .chars()
-            .count();
+            .count()
+        + params
+            .already_have
+            .iter()
+            .flatten()
+            .map(|idea| idea.chars().count())
+            .sum::<usize>();
     if total > max_chars {
         return Err(AppError::InvalidInput(format!(
             "combined input is {total} characters; the configured maximum is {max_chars} \
@@ -241,7 +351,9 @@ fn check_input(params: &DivergeParams, max_chars: usize) -> Result<(), AppError>
     Ok(())
 }
 
-/// Run one Diverge invocation: k parallel lensed passes, then collect + dedup.
+/// Run one Diverge invocation: k parallel lensed passes, then collect + dedup,
+/// then, when the caller listed ideas, drop the framings that repeat one.
+/// `repeats_mode` is the [`REPEATS_MODE_ID`] mode.
 ///
 /// # Errors
 ///
@@ -251,10 +363,12 @@ fn check_input(params: &DivergeParams, max_chars: usize) -> Result<(), AppError>
 pub async fn run(
     client: &dyn ModelClient,
     mode: &CorrectiveMode,
+    repeats_mode: &CorrectiveMode,
     params: &DivergeParams,
     max_chars: usize,
 ) -> Result<DivergeRun, AppError> {
     check_input(params, max_chars)?;
+    let ideas = ideas(params);
 
     // Each pass reframes under a distinct lens (research D1/D2): pass i uses
     // LENSES[i % LENSES.len()], so the framings scatter in different directions.
@@ -266,26 +380,70 @@ pub async fn run(
             &format!("{}: {}", lens.name, lens.directive),
             &params.problem,
             params.context.as_deref(),
+            &ideas,
         );
-        async move { one_pass(client, mode, &prompt).await }
+        let may_decline = !ideas.is_empty();
+        async move { one_pass(client, mode, &prompt, may_decline).await }
     }))
     .await;
 
-    aggregate(passes)
+    let sources = [
+        params.problem.as_str(),
+        params.context.as_deref().unwrap_or_default(),
+    ];
+    let mut run = aggregate(passes, &sources)?;
+    if ideas.is_empty() {
+        return Ok(run);
+    }
+    let framings = std::mem::take(&mut run.result.perspectives);
+    let compared = repeats::drop_repeats(client, repeats_mode, framings, &ideas).await;
+    run.result.perspectives = compared.kept;
+    run.result.left_out.extend(compared.dropped);
+    run.result.repeat_check_skipped = compared.skipped;
+    run.input_tokens += compared.tokens.0;
+    run.output_tokens += compared.tokens.1;
+    if run.result.perspectives.is_empty() {
+        run.result.nothing_new_reason = Some(nothing_new_reason(&run.result, k));
+    }
+    Ok(run)
+}
+
+/// Say why a run has no perspective, from what the lenses did.
+fn nothing_new_reason(result: &DivergeResult, k: u8) -> String {
+    let repeated = result.left_out.iter().filter(|l| l.repeats.is_some());
+    let repeated = repeated.count();
+    let declined = result.left_out.len() - repeated;
+    let failed = u32::from(k).saturating_sub(result.passes);
+    let failures = if failed > 0 {
+        format!(" {failed} other pass(es) failed.")
+    } else {
+        String::new()
+    };
+    format!(
+        "Nothing new compared with already_have: {repeated} distinct framing(s) repeated a \
+         listed idea and {declined} lens(es) found nothing to add; left_out has the details.{failures}"
+    )
 }
 
 /// One stance-blind pass: constrained completion → local validation → typed
-/// perspective. A pass with an empty/whitespace `framing` is a failed pass.
+/// perspective. A pass with an empty/whitespace `framing` is a failed pass,
+/// unless it may decline (the caller listed ideas) and says why.
 async fn one_pass(
     client: &dyn ModelClient,
     mode: &CorrectiveMode,
     prompt: &str,
+    may_decline: bool,
 ) -> Result<(DivergePass, u64, u64), AppError> {
     let completion = client.complete(prompt, &mode.sanitized_schema).await?;
     validate(&mode.output_schema, &completion.value)?;
     let pass: DivergePass = serde_json::from_value(completion.value)
         .map_err(|e| AppError::ValidationFailure(format!("perspective shape: {e}")))?;
-    if pass.framing.trim().is_empty() {
+    let declined = may_decline
+        && pass
+            .nothing_new
+            .as_deref()
+            .is_some_and(|why| !why.trim().is_empty());
+    if pass.framing.trim().is_empty() && !declined {
         return Err(AppError::ValidationFailure(
             "perspective with an empty framing".to_string(),
         ));
@@ -295,11 +453,14 @@ async fn one_pass(
 
 /// Collect each completed pass's perspective (labeled by its lens index), dedup
 /// deterministically, and assemble the result (research D5). Zero completed →
-/// the dominant failure class; no quorum, no verdict.
+/// the dominant failure class; no quorum, no verdict. `sources` are the texts a
+/// framing's numbers may come from.
 fn aggregate(
     passes: Vec<Result<(DivergePass, u64, u64), AppError>>,
+    sources: &[&str],
 ) -> Result<DivergeRun, AppError> {
     let mut perspectives: Vec<Perspective> = Vec::new();
+    let mut left_out: Vec<LeftOut> = Vec::new();
     let mut failures: Vec<AppError> = Vec::new();
     let (mut input_tokens, mut output_tokens) = (0_u64, 0_u64);
     // Pass i takes lens i, so the lenses past the pass count were never assigned.
@@ -313,11 +474,24 @@ fn aggregate(
         match pass {
             Ok((p, inp, out)) => {
                 let lens = LENSES[i % LENSES.len()].name;
-                perspectives.push(Perspective {
-                    lens: lens.to_string(),
-                    framing: p.framing,
-                    implication: p.implication,
-                });
+                if p.framing.trim().is_empty() {
+                    // Only a pass that gave its reason gets here (`one_pass`).
+                    left_out.push(LeftOut {
+                        lens: lens.to_string(),
+                        reason: p.nothing_new.unwrap_or_default(),
+                        framing: None,
+                        repeats: None,
+                    });
+                } else {
+                    let numbers =
+                        numbers::trace(&[&p.framing, &p.implication], &p.number_phrases, sources);
+                    perspectives.push(Perspective {
+                        lens: lens.to_string(),
+                        framing: p.framing,
+                        implication: p.implication,
+                        numbers,
+                    });
+                }
                 input_tokens += inp;
                 output_tokens += out;
             }
@@ -325,8 +499,8 @@ fn aggregate(
         }
     }
 
-    if perspectives.is_empty() {
-        // No perspective survived, but the passes behind these failures were
+    if perspectives.is_empty() && left_out.is_empty() {
+        // No pass completed, but the passes behind these failures were
         // billed — carry their tokens out on the error (020).
         return Err(dominant_failure_metered(
             failures,
@@ -335,12 +509,15 @@ fn aggregate(
     }
 
     #[allow(clippy::cast_possible_truncation)] // bounded by k: u8
-    let passes_completed = perspectives.len() as u32;
+    let passes_completed = (perspectives.len() + left_out.len()) as u32;
     let perspectives = dedup(perspectives);
 
     Ok(DivergeRun {
         result: DivergeResult {
             perspectives,
+            nothing_new_reason: None,
+            left_out,
+            repeat_check_skipped: None,
             passes: passes_completed,
             lenses_not_run,
         },
@@ -410,10 +587,17 @@ mod tests {
         registry.get(DIVERGE_ID).unwrap().clone()
     }
 
+    fn repeats_mode() -> CorrectiveMode {
+        let mut registry = ModeRegistry::new();
+        register(&mut registry, 5).unwrap();
+        registry.get(REPEATS_MODE_ID).unwrap().clone()
+    }
+
     fn params(problem: &str, context: Option<&str>) -> DivergeParams {
         DivergeParams {
             problem: problem.to_string(),
             context: context.map(ToString::to_string),
+            already_have: None,
             effort: None,
             passes: None,
         }
@@ -439,7 +623,12 @@ mod tests {
     }
 
     fn persp(framing: &str, implication: &str) -> Value {
-        json!({ "framing": framing, "implication": implication })
+        json!({
+            "framing": framing,
+            "implication": implication,
+            "number_phrases": [],
+            "nothing_new": null
+        })
     }
 
     // ---- T006: schema, lenses, dedup (pure) --------------------------------
@@ -493,6 +682,7 @@ mod tests {
                     &format!("{}: {}", lens.name, lens.directive),
                     "a problem",
                     None,
+                    &[],
                 )
             })
             .collect();
@@ -513,18 +703,21 @@ mod tests {
                 lens: "invert".into(),
                 framing: "More steps actually build user trust".into(),
                 implication: "x".into(),
+                numbers: Vec::new(),
             },
             // near-identical framing (≥0.8 token overlap) → collapses, earlier kept
             Perspective {
                 lens: "actor".into(),
                 framing: "More steps actually build user trust now".into(),
                 implication: "y".into(),
+                numbers: Vec::new(),
             },
             // genuinely distinct → kept
             Perspective {
                 lens: "class".into(),
                 framing: "This is a naming problem not a flow problem".into(),
                 implication: "z".into(),
+                numbers: Vec::new(),
             },
         ];
         let out = dedup(input);
@@ -557,7 +750,9 @@ mod tests {
             passes: Some(1),
             ..params("p", None)
         };
-        let out = run(&client, &mode, &narrowed, 50_000).await.unwrap();
+        let out = run(&client, &mode, &repeats_mode(), &narrowed, 50_000)
+            .await
+            .unwrap();
         assert_eq!(out.result.passes, 1, "the result reports what it ran");
         assert_eq!(out.result.perspectives.len(), 1);
         assert_eq!(
@@ -571,7 +766,9 @@ mod tests {
             passes: Some(9),
             ..params("p", None)
         };
-        assert!(run(&client, &mode, &over, 50_000).await.is_err());
+        assert!(run(&client, &mode, &repeats_mode(), &over, 50_000)
+            .await
+            .is_err());
     }
 
     // ---- T007: the wired path through run ----------------------------------
@@ -584,7 +781,7 @@ mod tests {
             Ok(persp("actor framing", "impl b")),
             Ok(persp("horizon framing", "impl c")),
         ]);
-        let out = run(&client, &mode, &params("p", None), 50_000)
+        let out = run(&client, &mode, &repeats_mode(), &params("p", None), 50_000)
             .await
             .unwrap();
         assert_eq!(out.result.passes, 3);
@@ -606,7 +803,7 @@ mod tests {
                 Ok(persp("one framing", "impl")),
                 Err(AppError::Refusal("declined".into())),
             ]);
-            let out = run(&client, &mode, &params("p", None), 50_000)
+            let out = run(&client, &mode, &repeats_mode(), &params("p", None), 50_000)
                 .await
                 .unwrap();
             assert!(out.result.passes < u32::from(k), "some passes failed");
@@ -622,7 +819,7 @@ mod tests {
             Ok(persp("   ", "impl")), // empty framing → failed pass
             Ok(persp("another framing", "impl")),
         ]);
-        let out = run(&client, &mode, &params("p", None), 50_000)
+        let out = run(&client, &mode, &repeats_mode(), &params("p", None), 50_000)
             .await
             .unwrap();
         assert_eq!(out.result.perspectives.len(), 2);
@@ -640,7 +837,7 @@ mod tests {
             Err(AppError::Refusal("declined".into())),
             Err(AppError::Refusal("declined".into())),
         ]);
-        let err = run(&client, &mode, &params("p", None), 50_000)
+        let err = run(&client, &mode, &repeats_mode(), &params("p", None), 50_000)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Refusal(_)), "got: {err}");
@@ -651,9 +848,15 @@ mod tests {
         let mode = test_mode(3);
         let mut client = MockModelClient::new();
         client.expect_complete().times(0);
-        let err = run(&client, &mode, &params("   ", None), 50_000)
-            .await
-            .unwrap_err();
+        let err = run(
+            &client,
+            &mode,
+            &repeats_mode(),
+            &params("   ", None),
+            50_000,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, AppError::InvalidInput(_)));
     }
 
@@ -667,9 +870,15 @@ mod tests {
         client.expect_complete().times(0);
 
         let big = "x".repeat(51);
-        let err = run(&client, &mode, &params("short", Some(&big)), 50)
-            .await
-            .unwrap_err();
+        let err = run(
+            &client,
+            &mode,
+            &repeats_mode(),
+            &params("short", Some(&big)),
+            50,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, AppError::InvalidInput(_)), "{err}");
         // The reported total is problem + context, not either alone.
         assert!(
@@ -681,20 +890,178 @@ mod tests {
     // ---- T008: stance-blindness is structural ------------------------------
 
     #[test]
-    fn prompt_has_only_lens_problem_and_context_slots() {
-        let prompt = build_prompt(PROMPT_TEMPLATE, "L", "P", Some("C"));
+    fn prompt_has_only_lens_problem_context_and_idea_slots() {
+        let prompt = build_prompt(PROMPT_TEMPLATE, "L", "P", Some("C"), &[]);
         let expected = PROMPT_TEMPLATE
+            .replace("<<nothing_new>>", NOTHING_NEW_WITHOUT_LIST)
+            .replace("<<already_have>>", "")
             .replace("<<lens>>", "L")
             .replace("<<problem>>", "P")
             .replace("<<context>>", "C");
         assert_eq!(prompt, expected);
-        assert_eq!(PROMPT_TEMPLATE.matches("<<").count(), 3);
+        assert_eq!(PROMPT_TEMPLATE.matches("<<").count(), 5);
         assert!(
             PROMPT_TEMPLATE.contains("<<lens>>")
                 && PROMPT_TEMPLATE.contains("<<problem>>")
                 && PROMPT_TEMPLATE.contains("<<context>>")
         );
     }
+
+    #[test]
+    fn listed_ideas_reach_the_prompt_with_the_rule_that_allows_an_empty_answer() {
+        let prompt = build_prompt(PROMPT_TEMPLATE, "L", "P", None, &["idea one", "idea two"]);
+        assert!(prompt.ends_with("Ideas already on the list:\n- idea one\n- idea two\n"));
+        assert!(prompt.contains(NOTHING_NEW_WITH_LIST));
+        assert!(!prompt.contains(NOTHING_NEW_WITHOUT_LIST) && !prompt.contains("<<"));
+    }
+
+    // ---- already_have ------------------------------------------------------
+
+    fn having(ideas: &[&str]) -> DivergeParams {
+        DivergeParams {
+            already_have: Some(ideas.iter().map(ToString::to_string).collect()),
+            ..params("Four soldiers must take two towers", None)
+        }
+    }
+
+    fn declined(why: &str) -> Value {
+        json!({ "framing": "", "implication": "", "number_phrases": [], "nothing_new": why })
+    }
+
+    /// One pass finds something, one rewords a listed idea, one has nothing.
+    #[tokio::test]
+    async fn listed_ideas_are_kept_out_and_every_lens_is_accounted_for() {
+        let client = scripted_client(vec![
+            Ok(persp("Out-distance the turrets", "no return fire")),
+            Ok(persp("The rival's paint income is the target", "raid it")),
+            Ok(declined("the list covers both horizons")),
+            Ok(json!({ "repeats": ["F1=I2"] })),
+        ]);
+        let having = having(&["rush", "  ", "Shoot towers from outside their range"]);
+        let run = run(&client, &test_mode(3), &repeats_mode(), &having, 50_000)
+            .await
+            .unwrap();
+        let result = run.result;
+        assert_eq!(result.perspectives.len(), 1);
+        assert_eq!(result.perspectives[0].lens, "actor");
+        assert_eq!(result.passes, 3);
+        assert_eq!(result.left_out.len(), 2);
+        assert_eq!(result.left_out[0].lens, "horizon");
+        assert_eq!(result.left_out[0].reason, "the list covers both horizons");
+        assert_eq!(result.left_out[1].lens, "invert");
+        assert_eq!(
+            result.left_out[1].repeats.as_deref(),
+            Some("Shoot towers from outside their range")
+        );
+        assert!(result.nothing_new_reason.is_none() && result.repeat_check_skipped.is_none());
+        assert_eq!(run.input_tokens, 400, "three passes and the comparison");
+    }
+
+    /// Nothing new is an answer, not an error, and says why. Both ways of
+    /// getting there: every lens declined (no comparison call), or every
+    /// framing was a repeat.
+    #[tokio::test]
+    async fn nothing_new_returns_an_empty_list_with_a_reason() {
+        let declines = vec![Ok(declined("covered")), Err(AppError::Refusal("no".into()))];
+        let repeats = vec![
+            Ok(persp("a rush", "x")),
+            Ok(declined("covered")),
+            Ok(json!({ "repeats": ["F1=I1"] })),
+        ];
+        for (script, expected, tokens) in [
+            (
+                declines,
+                "0 distinct framing(s) repeated a listed idea and 1 lens(es)",
+                100,
+            ),
+            (
+                repeats,
+                "1 distinct framing(s) repeated a listed idea and 1 lens(es)",
+                300,
+            ),
+        ] {
+            let client = scripted_client(script);
+            let run = run(
+                &client,
+                &test_mode(2),
+                &repeats_mode(),
+                &having(&["go early"]),
+                50_000,
+            )
+            .await
+            .unwrap();
+            assert!(run.result.perspectives.is_empty());
+            let reason = run.result.nothing_new_reason.unwrap();
+            assert!(reason.contains(expected), "{reason}");
+            assert_eq!(reason.contains("1 other pass(es) failed"), tokens == 100);
+            assert_eq!(run.input_tokens, tokens);
+        }
+    }
+
+    /// Without a list there is no comparison call, and an empty framing is
+    /// still a failed pass even with a reason.
+    #[tokio::test]
+    async fn without_ideas_nothing_changes() {
+        for params in [params("p", None), having(&[" "])] {
+            let client = scripted_client(vec![Ok(persp("a framing", "x")), Ok(declined("dull"))]);
+            let run = run(&client, &test_mode(2), &repeats_mode(), &params, 50_000)
+                .await
+                .unwrap();
+            assert_eq!(run.result.passes, 1);
+            assert!(run.result.left_out.is_empty());
+            assert_eq!(run.input_tokens, 100, "one completed pass, no comparison");
+        }
+    }
+
+    #[tokio::test]
+    async fn already_have_counts_toward_the_input_bound() {
+        let mut client = MockModelClient::new();
+        client.expect_complete().times(0);
+        let big = "x".repeat(60);
+        let err = run(
+            &client,
+            &test_mode(3),
+            &repeats_mode(),
+            &having(&[&big]),
+            80,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::InvalidInput(_)), "{err}");
+    }
+
+    // ---- number sources ----------------------------------------------------
+
+    #[tokio::test]
+    async fn each_number_carries_its_phrase_or_a_mark() {
+        let client = scripted_client(vec![Ok(json!({
+            "framing": "Robots refill 10 paint per turn",
+            "implication": "so 40 paint takes four turns",
+            "number_phrases": ["refilling has a cooldown of 10", "a tank of 40 paint"],
+            "nothing_new": null
+        }))]);
+        let context = "In the rules, refilling has a cooldown of 10.";
+        let run = run(
+            &client,
+            &test_mode(1),
+            &repeats_mode(),
+            &params("How should robots refill?", Some(context)),
+            50_000,
+        )
+        .await
+        .unwrap();
+        let numbers = &run.result.perspectives[0].numbers;
+        let listed: Vec<(&str, bool)> = numbers
+            .iter()
+            .map(|n| (n.number.as_str(), n.unsourced))
+            .collect();
+        assert_eq!(listed, [("10", false), ("40", true), ("four", true)]);
+        assert_eq!(
+            numbers[0].source_phrases,
+            ["refilling has a cooldown of 10"]
+        );
+    }
+
     /// 038: the contract file and the derived schemas must agree.
     ///
     /// `diverge` shipped without a contract, so for four of fifteen tools the

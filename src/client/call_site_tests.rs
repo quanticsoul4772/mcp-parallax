@@ -124,16 +124,23 @@ fn call_site_ops() -> Vec<(String, CorrectiveMode)> {
             .unwrap()
             .clone(),
     ));
+    ops.push((
+        "diverge repeat check (unrouted, borrows Diverge's client)".to_string(),
+        registry
+            .get(crate::modes::diverge::REPEATS_MODE_ID)
+            .unwrap()
+            .clone(),
+    ));
     ops
 }
 
 /// The list itself is the coverage claim: 12 sites in `CallSite::ALL` order
-/// plus the unrouted consolidation judge and research claim merge. If a 13th site is ever routed, this
-/// fails until its mode joins the list.
+/// plus the unrouted consolidation judge, research claim merge and diverge repeat check. If
+/// a 13th site is ever routed, this fails until its mode joins the list.
 #[test]
 fn the_op_list_covers_every_site_plus_the_unrouted_modes() {
     let ops = call_site_ops();
-    assert_eq!(ops.len(), CallSite::ALL.len() + 2);
+    assert_eq!(ops.len(), CallSite::ALL.len() + 3);
     for (index, site) in CallSite::ALL.iter().enumerate() {
         assert_eq!(ops[index].0, format!("CallSite::{site:?}"));
     }

@@ -37,7 +37,12 @@ fn end_turn(value: &Value) -> Value {
 }
 
 fn pass(framing: &str, implication: &str) -> Value {
-    json!({ "framing": framing, "implication": implication })
+    json!({
+        "framing": framing,
+        "implication": implication,
+        "number_phrases": [],
+        "nothing_new": null
+    })
 }
 
 async fn serve(

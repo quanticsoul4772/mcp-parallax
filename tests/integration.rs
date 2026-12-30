@@ -3356,7 +3356,12 @@ fn diverge_call(problem: &str, context: Option<&str>) -> CallToolRequestParams {
 }
 
 fn diverge_pass(framing: &str, implication: &str) -> Value {
-    json!({ "framing": framing, "implication": implication })
+    json!({
+        "framing": framing,
+        "implication": implication,
+        "number_phrases": [],
+        "nothing_new": null
+    })
 }
 
 // 012 US1 + FR-009 / SC-002 / FR-007: diverge is always in the catalog; distinct
@@ -3531,6 +3536,87 @@ async fn diverge_accepts_a_stance_in_context_and_stays_blind() {
     let records = storage.list_invocations().await.unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].tool, "diverge");
+    client.cancel().await.unwrap();
+}
+
+// `already_have` over the wire: the ideas reach every pass, the comparison call
+// drops the framing that rewords one, and the call is still one record that
+// carries the comparison's tokens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diverge_keeps_listed_ideas_out_and_names_number_sources() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("You compare new framings"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(end_turn(&json!({ "repeats": ["F1=I1"] }))),
+        )
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("Flip the goal"))
+        .and(body_string_contains("- drop the optional screens"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(end_turn(&diverge_pass(
+                "Remove every screen people may skip.",
+                "Only required steps remain.",
+            ))),
+        )
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("Change whose problem"))
+        .and(body_string_contains("- drop the optional screens"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&json!({
+            "framing": "Support answers the questions that 9 screens fail to.",
+            "implication": "Fix the 2 worst screens.",
+            "number_phrases": ["onboarding has 9 screens"],
+            "nothing_new": null
+        }))))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let (client, storage, _server) = serve(&mock, 2_000).await;
+
+    let mut params = CallToolRequestParams::new("diverge");
+    params.arguments = json!({
+        "problem": "Our onboarding has 9 screens; cut some.",
+        "already_have": ["drop the optional screens"],
+        "passes": 2
+    })
+    .as_object()
+    .cloned();
+    let result = client.call_tool(params).await.unwrap();
+    let s = result
+        .structured_content
+        .as_ref()
+        .expect("structured_content");
+
+    let perspectives = s["perspectives"].as_array().unwrap();
+    assert_eq!(perspectives.len(), 1, "{s}");
+    assert_eq!(perspectives[0]["lens"], "actor");
+    assert_eq!(
+        perspectives[0]["numbers"],
+        json!([
+            { "number": "9", "source_phrases": ["onboarding has 9 screens"], "unsourced": false },
+            { "number": "2", "source_phrases": [], "unsourced": true }
+        ])
+    );
+    assert_eq!(s["left_out"][0]["lens"], "invert");
+    assert_eq!(s["left_out"][0]["repeats"], "drop the optional screens");
+    assert_eq!(s["nothing_new_reason"], Value::Null);
+    assert_eq!(s["repeat_check_skipped"], Value::Null);
+
+    let records = storage.list_invocations().await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].input_tokens, 300,
+        "two passes and the comparison"
+    );
     client.cancel().await.unwrap();
 }
 

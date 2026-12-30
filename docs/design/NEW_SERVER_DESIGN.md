@@ -183,7 +183,7 @@ more failure modes, and the list is as open as the catalog.
 | **Step** | stuck / looping | externalized structured step |
 | **Decide** | indecision, miscalibration | methodology (weigh / causal / probabilistic) |
 | **Verify** | overconfidence, unverified assertion | independent adversarial pass |
-| **Diverge** | anchoring, tunnel vision, perspective-taking | independent perspectives |
+| **Diverge** | anchoring, tunnel vision, perspective-taking | independent perspectives, minus the ideas the caller already has |
 | **Search** | too-large-to-evaluate | parallel independent evaluation |
 | **Recall** | drift, lost prior work | durable memory |
 | **Research** | unverified assertion, at scale | parallel fetch + verify |
