@@ -656,7 +656,7 @@ Full: [`RESEARCH_PRIMITIVE.md`](RESEARCH_PRIMITIVE.md).
   | `CHECKPOINT_GATE_PATTERNS` | operator | the watchdog fires what the model *cannot* self-diagnose; letting the caller tune its triggers inverts the layer |
   | `INPUT_MAX_CHARS` (`VERIFY_MAX_CLAIM_CHARS`) `GROUNDED_VERIFY_MAX_LOCATORS` | operator | server-protection guards. A caller may not raise one, and lowering buys the caller nothing it cannot get by sending less |
   | `MAX_RETRIES` `FETCH_TIMEOUT_MS` | operator | resilience against transport failure, about which the caller has no information |
-  | `VERIFY_ENSEMBLE_K` | **caller** | per-call `passes` (028), lowering-only |
+  | `VERIFY_ENSEMBLE_K` `DIVERGE_ENSEMBLE_K` | **caller** | per-call `passes` (028), lowering-only |
   | `MEMORY_RECALL_LIMIT` | **caller** | per-call `limit` (predates 028) |
   | `RESEARCH_CONCURRENCY` | **caller** | `constraints.concurrency` (028), lowering-only |
 

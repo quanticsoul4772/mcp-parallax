@@ -198,6 +198,7 @@ contradict) the stated preference — the caller's leaning does not dominate the
   approach is settled (clarification): **deterministic, server-side**; the dedup
   *predicate* (how near-identical is detected) is the remaining plan detail.
 - `VERIFY_ENSEMBLE_K` (or an analogous pass count) governs how many passes run; reusing
-  the existing default is assumed unless planning decides otherwise.
+  the existing default is assumed unless planning decides otherwise. *Amended 2026-12-30:
+  `diverge` has its own `DIVERGE_ENSEMBLE_K`, default 5, so every lens runs.*
 - The output is advisory framings for the caller to act on — `Diverge` neither ranks the
   perspectives as better/worse nor selects one (selecting one is `unstick`'s job).

@@ -74,7 +74,7 @@ fn dv(problem: &str) -> CallToolRequestParams {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    // Distinct per-lens framings → 3 lens-labeled perspectives, no verdict.
+    // Distinct per-lens framings → 5 lens-labeled perspectives, no verdict.
     {
         let mock = MockServer::start().await;
         for (needle, framing) in [
@@ -89,6 +89,14 @@ async fn main() {
             (
                 "Shift the time scale",
                 "At a one-year horizon, is length even the lever?",
+            ),
+            (
+                "load-bearing assumption",
+                "Suppose length was never why people leave.",
+            ),
+            (
+                "Reframe the problem's category",
+                "Could this be a naming issue dressed as a flow issue?",
             ),
         ] {
             Mock::given(method("POST"))
@@ -108,9 +116,13 @@ async fn main() {
             .unwrap();
         let s = result.structured_content.as_ref().unwrap();
         let ps = s["perspectives"].as_array().unwrap();
-        assert_eq!(ps.len(), 3);
+        assert_eq!(ps.len(), 5);
         let lenses: Vec<&str> = ps.iter().map(|p| p["lens"].as_str().unwrap()).collect();
-        assert_eq!(lenses, vec!["invert", "actor", "horizon"]);
+        assert_eq!(
+            lenses,
+            vec!["invert", "actor", "horizon", "assumption", "class"]
+        );
+        assert_eq!(s["lenses_not_run"], json!([]));
         assert!(s.get("verdict").is_none());
         assert_eq!(storage.list_invocations().await.unwrap().len(), 1);
         client.cancel().await.unwrap();
@@ -133,9 +145,9 @@ async fn main() {
         let s = result.structured_content.as_ref().unwrap();
         assert_eq!(s["perspectives"].as_array().unwrap().len(), 1);
         assert_eq!(s["perspectives"][0]["lens"], "invert");
-        assert_eq!(s["passes"], 3);
+        assert_eq!(s["passes"], 5);
         client.cancel().await.unwrap();
-        println!("FR-004 deterministic dedup (3 identical -> 1): PASS");
+        println!("FR-004 deterministic dedup (5 identical -> 1): PASS");
     }
 
     println!("\nacceptance_diverge: ALL CHECKS PASS");

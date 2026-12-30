@@ -315,7 +315,7 @@ impl Parallax {
         let mut registry = ModeRegistry::new();
         verify::register(&mut registry, config.verify_ensemble_k)?;
         unstick::register(&mut registry)?;
-        diverge::register(&mut registry, config.verify_ensemble_k)?;
+        diverge::register(&mut registry, config.diverge_ensemble_k)?;
         decide::register(&mut registry)?;
         elicit::register(&mut registry)?;
         // Research-internal modes register unconditionally — their flat+closed
@@ -1876,6 +1876,27 @@ mod tests {
         let instructions = info.instructions.unwrap();
         assert!(!instructions.contains("recall"));
         assert!(!instructions.contains("research"));
+    }
+
+    /// Each pass count reaches only its own tools. `diverge` used to be
+    /// registered with `verify`'s count.
+    #[tokio::test]
+    async fn verify_and_diverge_pass_counts_are_independent() {
+        let mut config = test_config();
+        config.verify_ensemble_k = 2;
+        config.diverge_ensemble_k = 4;
+        let server = Parallax::new(
+            Arc::new(MockModelClient::new()),
+            Arc::new(SqliteStorage::connect(":memory:").await.unwrap()),
+            Arc::new(SystemClock),
+            &config,
+            false,
+        )
+        .unwrap();
+        let k = |id| server.registry.get(id).unwrap().ensemble_k;
+        assert_eq!(k(VERIFY_ID), 2);
+        assert_eq!(k(grounded_verify::GROUNDED_VERIFY_ID), 2);
+        assert_eq!(k(DIVERGE_ID), 4);
     }
 
     #[tokio::test]

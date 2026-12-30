@@ -32,7 +32,7 @@ a per-run override.
 | Property | Value |
 | --- | --- |
 | Range | ≥ 1, and ≤ the configured value (FR-012a) |
-| Default | `VERIFY_ENSEMBLE_K`, default 3 |
+| Default | `VERIFY_ENSEMBLE_K`, default 3 (`diverge`: `DIVERGE_ENSEMBLE_K`, default 5, since 2026-12-30) |
 | Reported | Always, on every result that has one (FR-013) |
 
 ### Concurrency

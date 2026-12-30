@@ -128,8 +128,9 @@ pub struct DivergeParams {
     /// May be **lower** than the configured count, never higher: each pass is
     /// a whole model call, so raising it would buy work the operator did not
     /// authorise. Omit to use the configured count. Each pass applies a distinct
-    /// generative lens, so fewer passes means fewer distinct framings; the
-    /// result reports the count it actually used.
+    /// generative lens in a fixed order (invert, actor, horizon, assumption,
+    /// class), so a lower count leaves out the last ones; the result names them
+    /// in `lenses_not_run`.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub passes: Option<u8>,
@@ -167,6 +168,10 @@ pub struct DivergeResult {
     pub perspectives: Vec<Perspective>,
     /// Number of passes that completed.
     pub passes: u32,
+    /// Lenses never assigned to a pass, because the pass count was below the
+    /// number of lenses. Empty when every lens was assigned. A lens whose pass
+    /// failed, or whose framing was dropped as a duplicate, is not listed.
+    pub lenses_not_run: Vec<String>,
 }
 
 /// One Diverge run: the result plus summed token usage for the record.
@@ -297,6 +302,12 @@ fn aggregate(
     let mut perspectives: Vec<Perspective> = Vec::new();
     let mut failures: Vec<AppError> = Vec::new();
     let (mut input_tokens, mut output_tokens) = (0_u64, 0_u64);
+    // Pass i takes lens i, so the lenses past the pass count were never assigned.
+    let lenses_not_run = LENSES
+        .iter()
+        .skip(passes.len())
+        .map(|lens| lens.name.to_string())
+        .collect();
 
     for (i, pass) in passes.into_iter().enumerate() {
         match pass {
@@ -331,6 +342,7 @@ fn aggregate(
         result: DivergeResult {
             perspectives,
             passes: passes_completed,
+            lenses_not_run,
         },
         input_tokens,
         output_tokens,
@@ -460,6 +472,17 @@ mod tests {
         assert_eq!(LENSES[LENSES.len() % LENSES.len()].name, LENSES[0].name);
     }
 
+    /// The default used to be `verify`'s 3, so `assumption` and `class` never
+    /// ran on a default call. Equality, not `>=`: a larger default would repeat
+    /// a lens, and a new lens must raise the default with it.
+    #[test]
+    fn the_default_pass_count_runs_every_lens_once() {
+        assert_eq!(
+            usize::from(crate::config::DEFAULT_DIVERGE_ENSEMBLE_K),
+            LENSES.len()
+        );
+    }
+
     #[test]
     fn each_pass_prompt_is_pairwise_distinct() {
         let prompts: Vec<String> = (0..LENSES.len())
@@ -537,6 +560,10 @@ mod tests {
         let out = run(&client, &mode, &narrowed, 50_000).await.unwrap();
         assert_eq!(out.result.passes, 1, "the result reports what it ran");
         assert_eq!(out.result.perspectives.len(), 1);
+        assert_eq!(
+            out.result.lenses_not_run,
+            ["actor", "horizon", "assumption", "class"]
+        );
 
         // Above the ceiling: rejected, and no pass runs.
         let client = scripted_client(vec![Ok(persp("invert framing", "impl a"))]);
@@ -565,7 +592,26 @@ mod tests {
         assert_eq!(out.result.perspectives[0].lens, "invert");
         assert_eq!(out.result.perspectives[1].lens, "actor");
         assert_eq!(out.result.perspectives[2].lens, "horizon");
+        assert_eq!(out.result.lenses_not_run, ["assumption", "class"]);
         assert_eq!(out.input_tokens, 300);
+    }
+
+    /// At or past the lens count nothing is left out, and a failed pass does not
+    /// make its lens "not run": it was assigned.
+    #[tokio::test]
+    async fn no_lens_is_reported_unused_once_all_are_assigned() {
+        for k in [5, 6] {
+            let mode = test_mode(k);
+            let client = scripted_client(vec![
+                Ok(persp("one framing", "impl")),
+                Err(AppError::Refusal("declined".into())),
+            ]);
+            let out = run(&client, &mode, &params("p", None), 50_000)
+                .await
+                .unwrap();
+            assert!(out.result.passes < u32::from(k), "some passes failed");
+            assert!(out.result.lenses_not_run.is_empty(), "k = {k}");
+        }
     }
 
     #[tokio::test]

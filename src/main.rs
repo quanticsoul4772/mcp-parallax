@@ -123,7 +123,8 @@ async fn main() {
         database = %config.database_path,
         backend = config.backend.as_str(),
         model = %config.default_model(),
-        ensemble_k = config.verify_ensemble_k,
+        verify_ensemble_k = config.verify_ensemble_k,
+        diverge_ensemble_k = config.diverge_ensemble_k,
         timeout_ms = config.request_timeout_ms,
         max_retries = config.max_retries,
         telemetry = telemetry.is_some(),
@@ -281,8 +282,11 @@ CORE (always read):
     INPUT_MAX_CHARS               Max input length (default: 50000)
                                   VERIFY_MAX_CLAIM_CHARS is honoured as a
                                   deprecated 002-era alias when this is unset
-    VERIFY_ENSEMBLE_K             Verification passes, >= 1 (default: 3).
+    VERIFY_ENSEMBLE_K             Passes per verify and grounded_verify, >= 1 (default: 3).
                                   A call may request fewer via `passes`, never more
+    DIVERGE_ENSEMBLE_K            Passes per diverge, one per lens, >= 1 (default: 5).
+                                  Below 5, the last lenses do not run. A call may
+                                  request fewer via `passes`, never more
     DATABASE_PATH                 SQLite path (default: ./data/parallax.db)
     LOG_LEVEL                     error|warn|info|debug|trace (default: info)
     REQUEST_TIMEOUT_MS            Per-request timeout in ms (default: 120000)

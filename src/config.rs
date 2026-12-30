@@ -63,6 +63,10 @@ pub const DEFAULT_GROUNDED_VERIFY_MAX_LOCATORS: usize = 64;
 /// `PARALLAX_JEV_MODEL`.
 pub const DEFAULT_JEV_MODEL: &str = "jev-1.14.0";
 
+/// Default for `DIVERGE_ENSEMBLE_K`: one pass per `diverge` lens. A test in
+/// `modes::diverge` fails if this and the lens list stop matching.
+pub const DEFAULT_DIVERGE_ENSEMBLE_K: u8 = 5;
+
 /// The reserved Jev mode namespace (064): `PARALLAX_JEV_MODE_<SITE>`.
 const JEV_MODE_PREFIX: &str = "PARALLAX_JEV_MODE_";
 
@@ -623,9 +627,14 @@ pub struct Config {
     /// `PARALLAX_MODEL_*` namespace over [`Self::anthropic_model`]; with
     /// nothing set every call site resolves to that default.
     pub routing: RoutingTable,
-    /// Parallel verification passes per Verify invocation. `VERIFY_ENSEMBLE_K`,
-    /// default `3`; must be ≥ 1.
+    /// Parallel passes per `verify` and `grounded_verify` invocation.
+    /// `VERIFY_ENSEMBLE_K`, default `3`; must be ≥ 1.
     pub verify_ensemble_k: u8,
+    /// Parallel passes per `diverge` invocation. `DIVERGE_ENSEMBLE_K`, default
+    /// `5`; must be ≥ 1. Separate from [`Self::verify_ensemble_k`] because it
+    /// decides which angles exist in the answer, not how much agreement backs
+    /// a verdict.
+    pub diverge_ensemble_k: u8,
     /// Generic per-tool input bound in characters. `INPUT_MAX_CHARS`
     /// (default `50000`); the legacy `VERIFY_MAX_CLAIM_CHARS` is honored as a
     /// fallback alias when the new variable is unset.
@@ -699,7 +708,8 @@ impl Config {
     /// OpenAI endpoint (a custom endpoint may run keyless), for
     /// `openai_compat`), and
     /// [`ConfigError::Invalid`] if a variable is present but fails to parse or
-    /// violates its bounds (`VERIFY_ENSEMBLE_K` ≥ 1, `MEMORY_RECALL_LIMIT` in
+    /// violates its bounds (`VERIFY_ENSEMBLE_K` and
+    /// `DIVERGE_ENSEMBLE_K` ≥ 1, `MEMORY_RECALL_LIMIT` in
     /// 1..=20). A present-but-invalid value is an error, never a silent
     /// default.
     ///
@@ -779,7 +789,12 @@ impl Config {
         let (default_model, default_var) =
             backend_default(backend, &anthropic_model, &openai_model, &claude_cli_model);
         let routing = RoutingTable::from_env(default_model, default_var)?;
-        let verify_ensemble_k = validate_ensemble_k(parse_env("VERIFY_ENSEMBLE_K", 3)?)?;
+        let verify_ensemble_k =
+            validate_ensemble_k("VERIFY_ENSEMBLE_K", parse_env("VERIFY_ENSEMBLE_K", 3)?)?;
+        let diverge_ensemble_k = validate_ensemble_k(
+            "DIVERGE_ENSEMBLE_K",
+            parse_env("DIVERGE_ENSEMBLE_K", DEFAULT_DIVERGE_ENSEMBLE_K)?,
+        )?;
         // INPUT_MAX_CHARS is canonical; VERIFY_MAX_CLAIM_CHARS is the 002-era
         // alias, honored only when the canonical variable is unset.
         let input_max_chars = if std::env::var("INPUT_MAX_CHARS").is_ok() {
@@ -892,6 +907,7 @@ impl Config {
             openai_structured_output,
             routing,
             verify_ensemble_k,
+            diverge_ensemble_k,
             input_max_chars,
             voyage_api_key,
             voyage_model,
@@ -1004,13 +1020,14 @@ fn resolve_openai_api_key(
     Ok(key)
 }
 
-/// `VERIFY_ENSEMBLE_K` must be at least 1 — zero passes cannot produce a
-/// verdict, so it is a configuration error, not a degenerate success.
-fn validate_ensemble_k(k: u8) -> Result<u8, ConfigError> {
+/// A pass count (`VERIFY_ENSEMBLE_K`, `DIVERGE_ENSEMBLE_K`) must be at least 1
+/// — zero passes cannot produce an answer, so it is a configuration error
+/// naming `variable`, not a degenerate success.
+fn validate_ensemble_k(variable: &'static str, k: u8) -> Result<u8, ConfigError> {
     if k >= 1 {
         Ok(k)
     } else {
-        Err(ConfigError::Invalid("VERIFY_ENSEMBLE_K"))
+        Err(ConfigError::Invalid(variable))
     }
 }
 
@@ -1149,6 +1166,7 @@ pub(crate) fn test_config() -> Config {
         anthropic_api_base: "http://127.0.0.1:1".into(),
         routing: crate::routing::RoutingTable::single(DEFAULT_MODEL, DefaultVar::AnthropicModel),
         verify_ensemble_k: 3,
+        diverge_ensemble_k: DEFAULT_DIVERGE_ENSEMBLE_K,
         input_max_chars: 50_000,
         voyage_api_key: None,
         voyage_model: DEFAULT_VOYAGE_MODEL.into(),
@@ -1244,15 +1262,17 @@ mod tests {
 
     #[test]
     fn ensemble_k_zero_is_a_config_error_naming_the_variable() {
-        let err = validate_ensemble_k(0).unwrap_err();
-        assert!(err.to_string().contains("VERIFY_ENSEMBLE_K"));
+        for variable in ["VERIFY_ENSEMBLE_K", "DIVERGE_ENSEMBLE_K"] {
+            let err = validate_ensemble_k(variable, 0).unwrap_err();
+            assert!(err.to_string().contains(variable), "{err}");
+        }
     }
 
     #[test]
     fn ensemble_k_accepts_one_and_above() {
-        assert_eq!(validate_ensemble_k(1).unwrap(), 1);
-        assert_eq!(validate_ensemble_k(3).unwrap(), 3);
-        assert_eq!(validate_ensemble_k(u8::MAX).unwrap(), u8::MAX);
+        for k in [1, 3, u8::MAX] {
+            assert_eq!(validate_ensemble_k("VERIFY_ENSEMBLE_K", k).unwrap(), k);
+        }
     }
 
     #[test]

@@ -88,7 +88,7 @@ Transport is **stdio**. The six always-on tools (the five correctives and `check
 |---|---|---|
 | `verify` | Verify a claim across parallel passes, each applying a distinct critical lens; returns supported/refuted, findings, and a confidence derived from how much the passes agree. | always |
 | `unstick` | Returns exactly one concrete next step with a rationale, not a menu or a plan. | always |
-| `diverge` | Returns alternative framings of a problem: parallel passes each apply a distinct angle (invert the goal, change the actor, shift the horizon, deny a load-bearing assumption, reframe the problem class); the server deduplicates and labels each framing with its angle. | always |
+| `diverge` | Returns alternative framings of a problem: parallel passes each apply a distinct angle (invert the goal, change the actor, shift the horizon, deny a load-bearing assumption, reframe the problem class); the server deduplicates and labels each framing with its angle, and names any angle that did not run. | always |
 | `decide` | Selects among two to ten supplied options: a single pass applies a methodology (weigh / causal / probabilistic) and scores each option; the server picks the highest score and reports the runner-up, the deciding factors, the methodology, and a confidence derived from the score margin. | always |
 | `elicit` | Surfaces the objective a request implies and the preferences that should govern it: returns the assumed objective, the governing preferences (each traced to its signal; revealed and stored preferences outrank stated ones), and the divergence points worth resolving first. Reports when signal is low rather than inventing preferences. With a Voyage key set it also consults stored verified preferences. Surfaces only; it does not block or modify (that is the checkpoint layer). | always |
 | `check` | Settle a checkable claim by execution: the model translates to a small formal target (arithmetic or an SMT/constraint system), a deterministic engine decides, and the executed form and raw result are returned for audit. A claim bundling several statements is checked part by part, each part's verdict returned in `parts`. Unformalizable claims return `not_checkable`. | always |
@@ -121,7 +121,8 @@ All configuration is environment variables, read once at startup by `Config::fro
 | `CLAUDE_CLI_PATH` | no | `claude` | The Claude Code CLI the `claude_cli` backend runs: a command on the path, or a full path |
 | `CLAUDE_CLI_MODEL` | no | `claude-sonnet-5-5` | Default model on the `claude_cli` backend |
 | `CLAUDE_CLI_CONCURRENCY` | no | `4` | Live Claude Code processes allowed at once, server-wide, on the `claude_cli` backend (1–32) |
-| `VERIFY_ENSEMBLE_K` | no | `3` | Parallel passes per `verify` (≥ 1) |
+| `VERIFY_ENSEMBLE_K` | no | `3` | Parallel passes per `verify` and `grounded_verify` (≥ 1) |
+| `DIVERGE_ENSEMBLE_K` | no | `5` | Parallel passes per `diverge` (≥ 1), one per lens. Below 5, the last lenses do not run and the result names them in `lenses_not_run` |
 | `INPUT_MAX_CHARS` | no | `50000` | Max input length; `VERIFY_MAX_CLAIM_CHARS` honored as a fallback alias |
 | `VOYAGE_API_KEY` | no | unset | Presence enables the memory tools and research's page and claim reranking (`rerank-3`); absent, the memory tools are not in the catalog and research reads every fetched page and verifies every claim. With it set, text is sent to Voyage, redacted first (see [Security](#security)) |
 | `VOYAGE_MODEL` | no | `voyage-4` | Embedding model (stay within one family — vectors share a space) |

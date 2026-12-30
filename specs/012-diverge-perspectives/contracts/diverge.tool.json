@@ -52,7 +52,7 @@
       },
       "passes": {
         "default": null,
-        "description": "Independent passes to run for this call alone. **Minimum 1.** The\neffective maximum is the deployment's configured count, not a fixed\nnumber, so it cannot appear in the schema \u2014 a request above it is\nrejected with an error naming the ceiling.\n\nMay be **lower** than the configured count, never higher: each pass is\na whole model call, so raising it would buy work the operator did not\nauthorise. Omit to use the configured count. Each pass applies a distinct\ngenerative lens, so fewer passes means fewer distinct framings; the\nresult reports the count it actually used.",
+        "description": "Independent passes to run for this call alone. **Minimum 1.** The\neffective maximum is the deployment's configured count, not a fixed\nnumber, so it cannot appear in the schema \u2014 a request above it is\nrejected with an error naming the ceiling.\n\nMay be **lower** than the configured count, never higher: each pass is\na whole model call, so raising it would buy work the operator did not\nauthorise. Omit to use the configured count. Each pass applies a distinct\ngenerative lens in a fixed order (invert, actor, horizon, assumption,\nclass), so a lower count leaves out the last ones; the result names them\nin `lenses_not_run`.",
         "format": "uint8",
         "maximum": 255,
         "minimum": 1,
@@ -101,6 +101,13 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "The aggregated tool output (data-model.md) \u2014 the deduplicated set of distinct\nframings. No verdict, no confidence: `diverge` scatters, it does not converge.",
     "properties": {
+      "lenses_not_run": {
+        "description": "Lenses never assigned to a pass, because the pass count was below the\nnumber of lenses. Empty when every lens was assigned. A lens whose pass\nfailed, or whose framing was dropped as a duplicate, is not listed.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "passes": {
         "description": "Number of passes that completed.",
         "format": "uint32",
@@ -117,7 +124,8 @@
     },
     "required": [
       "perspectives",
-      "passes"
+      "passes",
+      "lenses_not_run"
     ],
     "title": "DivergeResult",
     "type": "object"
