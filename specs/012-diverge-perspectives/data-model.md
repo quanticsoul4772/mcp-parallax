@@ -46,6 +46,7 @@ One returned framing — a `DivergePass` labeled with the lens that produced it.
 |---|---|---|
 | perspectives | `Vec<Perspective>` | the deduplicated set, in pass order (≤ k distinct) |
 | passes | u32 | number of passes that completed |
+| lenses_not_run | `Vec<String>` | lenses never assigned to a pass, in lens order; empty when all were assigned. A failed or deduplicated lens is not listed |
 
 - Server-assembled; not grammar-constrained (the output may be nested — like
   `grounded_verify`'s manifest). No verdict, no confidence (Diverge does not converge).
@@ -71,11 +72,16 @@ Over the completed passes' perspectives, in pass order:
 
 1. Collect each completed pass's `(lens, framing, implication)` into a `Perspective`.
 2. If **zero** completed → return the dominant failure class.
-3. Else dedup (the rule above) and return `DivergeResult { perspectives, passes }`.
+3. Else dedup (the rule above) and return `DivergeResult { perspectives, passes, lenses_not_run }`.
 
 No quorum, no majority, no confidence — a scatter tool has no minority to protect.
 
 ## Configuration
 
-No new variables. The pass count reuses `VERIFY_ENSEMBLE_K` (or the registry's
-per-mode `ensemble_k`); `DEDUP_THRESHOLD` is a code constant. No new gate (FR-009).
+`DIVERGE_ENSEMBLE_K` (default 5, one pass per lens; ≥ 1) sets the pass count, and a
+call's `passes` can only lower it. `DEDUP_THRESHOLD` is a code constant. No new gate (FR-009).
+
+**Amendment 2026-12-30 — `DIVERGE_ENSEMBLE_K`.** The pass count first reused
+`VERIFY_ENSEMBLE_K` (default 3), so a default call never ran `assumption` or `class`.
+For `verify` the count sets how much agreement backs a verdict; for `diverge` it sets
+which angles exist in the answer, so the two no longer share a variable.

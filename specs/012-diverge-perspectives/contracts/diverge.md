@@ -39,15 +39,23 @@ labels the perspective with it (FR-003).
   "perspectives": [
     { "lens": "invert",     "framing": "...", "implication": "..." },
     { "lens": "actor",      "framing": "...", "implication": "..." },
-    { "lens": "assumption", "framing": "...", "implication": "..." }
+    { "lens": "horizon",    "framing": "...", "implication": "..." },
+    { "lens": "assumption", "framing": "...", "implication": "..." },
+    { "lens": "class",      "framing": "...", "implication": "..." }
   ],
-  "passes": 3
+  "passes": 5,
+  "lenses_not_run": []
 }
 ```
 
 - `perspectives`: the **deduplicated** set, in pass order, ≤ `k` distinct (FR-004). Near-
   identical framings (token-Jaccard ≥ 0.8) are collapsed, earliest kept.
 - `passes`: how many passes completed.
+- `lenses_not_run`: lenses never assigned to a pass because the pass count was below the
+  number of lenses, in lens order. Empty when all were assigned; a lens whose pass failed
+  or whose framing was deduplicated is not listed.
+- `k` is `DIVERGE_ENSEMBLE_K`, default 5 (one pass per lens). A call's `passes` may lower
+  it, never raise it.
 - **No** `verdict`, `confidence`, or chosen step — `diverge` returns framings only
   (FR-007): not `verify`'s job, not `unstick`'s.
 

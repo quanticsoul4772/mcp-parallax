@@ -144,7 +144,8 @@ openai_compat backend), `OPENAI_API_BASE`
 whole client pool, including the per-effort variants, can be pointed at a test
 double; before it, any call carrying an effort left the `ModelClient` seam and
 reached the live endpoint from inside the suite),
-`VERIFY_ENSEMBLE_K` (default `3`), `INPUT_MAX_CHARS` (default `50000`;
+`VERIFY_ENSEMBLE_K` (default `3`; `verify` and `grounded_verify`),
+`DIVERGE_ENSEMBLE_K` (default `5`, one pass per `diverge` lens), `INPUT_MAX_CHARS` (default `50000`;
 `VERIFY_MAX_CLAIM_CHARS` honored as alias), `VOYAGE_API_KEY` (optional —
 presence enables the memory tools; absent, they are not in the catalog; every
 text sent to Voyage is redacted first, in `VoyageClient`),

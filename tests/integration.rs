@@ -317,14 +317,52 @@ fn startup_without_api_key_exits_naming_the_variable() {
 
 #[test]
 fn startup_with_zero_ensemble_k_exits_naming_the_variable() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_mcp-parallax"))
-        .env("ANTHROPIC_API_KEY", "dummy")
-        .env("VERIFY_ENSEMBLE_K", "0")
-        .output()
-        .expect("binary spawns");
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("VERIFY_ENSEMBLE_K"), "stderr: {stderr}");
+    for variable in ["VERIFY_ENSEMBLE_K", "DIVERGE_ENSEMBLE_K"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_mcp-parallax"))
+            .env("ANTHROPIC_API_KEY", "dummy")
+            .env(variable, "0")
+            .output()
+            .expect("binary spawns");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(variable), "stderr: {stderr}");
+    }
+}
+
+/// Each variable moves only its own pass count, read back from the startup
+/// line of the real binary.
+#[test]
+fn verify_and_diverge_pass_counts_come_from_their_own_variables() {
+    for (set, verify, diverge) in [
+        (None, 3, 5),
+        (Some(("VERIFY_ENSEMBLE_K", "2")), 2, 5),
+        (Some(("DIVERGE_ENSEMBLE_K", "4")), 3, 4),
+    ] {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mcp-parallax"));
+        command
+            .env("ANTHROPIC_API_KEY", "dummy-key-no-model-call-happens")
+            .env("DATABASE_PATH", ":memory:")
+            .env("LOG_LEVEL", "info")
+            .env_remove("RUST_LOG")
+            .env_remove("PARALLAX_BACKEND")
+            .env_remove("VERIFY_ENSEMBLE_K")
+            .env_remove("DIVERGE_ENSEMBLE_K")
+            .stdin(std::process::Stdio::null());
+        if let Some((name, value)) = set {
+            command.env(name, value);
+        }
+        let output = command.output().expect("binary spawns");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for field in [
+            format!(" verify_ensemble_k={verify} "),
+            format!(" diverge_ensemble_k={diverge} "),
+        ] {
+            assert!(
+                stderr.contains(&field),
+                "{set:?}: no{field}in stderr: {stderr}"
+            );
+        }
+    }
 }
 
 // ---- T018: spawn-the-binary stdio smoke test (FR-008) --------------------
@@ -3286,7 +3324,7 @@ fn diverge_pass(framing: &str, implication: &str) -> Value {
 async fn diverge_returns_distinct_lens_labeled_framings_and_one_record() {
     let mock = MockServer::start().await;
     // A distinct framing per lens, matched on the lens directive in the prompt body
-    // (k=3 → invert / actor / horizon).
+    // (default k=5 → every lens, each once).
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .and(body_string_contains("Flip the goal"))
@@ -3320,6 +3358,28 @@ async fn diverge_returns_distinct_lens_labeled_framings_and_one_record() {
         )
         .mount(&mock)
         .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("load-bearing assumption"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(end_turn(&diverge_pass(
+                "Suppose length was never why people leave.",
+                "The work moves from trimming to finding the real cause.",
+            ))),
+        )
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("Reframe the problem's category"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(end_turn(&diverge_pass(
+                "Could this be a naming issue dressed as a flow issue?",
+                "Clearer labels may do more than fewer screens.",
+            ))),
+        )
+        .mount(&mock)
+        .await;
     let (client, storage, _server) = serve(&mock, 2_000).await;
 
     let result = client
@@ -3333,19 +3393,23 @@ async fn diverge_returns_distinct_lens_labeled_framings_and_one_record() {
 
     // Always in the catalog.
     assert!(tool_names(&client).await.contains(&"diverge".to_string()));
-    // Three distinct framings, each lens-labeled; no verdict/confidence.
+    // Five distinct framings, each lens-labeled; no verdict/confidence.
     let perspectives = s["perspectives"].as_array().unwrap();
-    assert_eq!(perspectives.len(), 3);
+    assert_eq!(perspectives.len(), 5);
     let lenses: Vec<&str> = perspectives
         .iter()
         .map(|p| p["lens"].as_str().unwrap())
         .collect();
-    assert_eq!(lenses, vec!["invert", "actor", "horizon"]);
+    assert_eq!(
+        lenses,
+        vec!["invert", "actor", "horizon", "assumption", "class"]
+    );
     for p in perspectives {
         assert!(!p["framing"].as_str().unwrap().is_empty());
         assert!(!p["implication"].as_str().unwrap().is_empty());
     }
-    assert_eq!(s["passes"], 3);
+    assert_eq!(s["passes"], 5);
+    assert_eq!(s["lenses_not_run"], json!([]));
     assert!(s.get("verdict").is_none());
     assert!(s.get("confidence").is_none());
 
@@ -3384,9 +3448,9 @@ async fn diverge_deduplicates_identical_framings() {
         .as_ref()
         .expect("structured_content");
     let perspectives = s["perspectives"].as_array().unwrap();
-    assert_eq!(perspectives.len(), 1); // 3 identical → deduped to 1
+    assert_eq!(perspectives.len(), 1); // 5 identical → deduped to 1
     assert_eq!(perspectives[0]["lens"], "invert"); // earliest kept
-    assert_eq!(s["passes"], 3); // all 3 completed; dedup is post-collection
+    assert_eq!(s["passes"], 5); // all 5 completed; dedup is post-collection
     client.cancel().await.unwrap();
 }
 

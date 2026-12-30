@@ -355,6 +355,12 @@ arc.
 
 ### Changed
 
+* **`diverge` runs all five lenses by default** — it shared `VERIFY_ENSEMBLE_K` (default 3), so a default call never
+  denied the load-bearing assumption or reframed the problem class. It now has its own `DIVERGE_ENSEMBLE_K`, default 5;
+  `VERIFY_ENSEMBLE_K` sets only `verify` and `grounded_verify`. A default `diverge` call makes five model calls instead
+  of three. **If you lowered `VERIFY_ENSEMBLE_K` to save money, `diverge` rises to 5 on upgrade: set
+  `DIVERGE_ENSEMBLE_K` too.** The result gains `lenses_not_run`, which names the lenses a lower count left out. The
+  startup log line's `ensemble_k` field is now `verify_ensemble_k`, beside a new `diverge_ensemble_k`.
 * Dependencies: z3 0.24, evalexpr 14, jsonschema 0.63.2, sqlx 0.9.1, uuid
   1.29.3 and walkdir 2.5.1 (in place of Dependabot PR #179). `check` now
   reports Z3's own parse error for an SMT-LIB script that does not parse.

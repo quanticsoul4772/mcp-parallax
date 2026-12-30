@@ -67,6 +67,7 @@ pub fn config() -> Config {
             mcp_parallax::routing::DefaultVar::AnthropicModel,
         ),
         verify_ensemble_k: 3,
+        diverge_ensemble_k: mcp_parallax::config::DEFAULT_DIVERGE_ENSEMBLE_K,
         input_max_chars: 50_000,
         voyage_api_key: None,
         voyage_model: DEFAULT_VOYAGE_MODEL.into(),
