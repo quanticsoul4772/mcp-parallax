@@ -1462,6 +1462,48 @@ async fn check_refuted_impossibility_carries_the_solver_witness() {
     client.cancel().await.unwrap();
 }
 
+/// A goal reaches the translator, and the optimum comes back through the real
+/// server in the contracted shape.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_with_a_goal_returns_the_best_value() {
+    let mock = MockServer::start().await;
+    mount_goal_translation(
+        &mock,
+        json!({
+            "checkable": true,
+            "direction": "minimize",
+            "form": "(declare-const n Int)\n(assert (>= (* 100 n) 2450))\n(assert (<= n 30))",
+            "objective": "n",
+            "reason": "",
+            "stated": "satisfiable",
+            "stated_best": "",
+        }),
+    )
+    .await;
+    let (client, _storage, _server) = serve(&mock, 5_000).await;
+
+    let result = client
+        .call_tool(tool_call(
+            "check",
+            &json!({
+                "claim": "a 2450 health tower falls within 30 hits of 100",
+                "goal": "fewest hits",
+            }),
+        ))
+        .await
+        .unwrap();
+    let structured = result.structured_content.as_ref().unwrap();
+    let contract: Value = serde_json::from_str(CHECK_CONTRACT).unwrap();
+    mcp_parallax::schema::validate(&contract["outputSchema"], structured).unwrap();
+    assert_eq!(structured["verdict"], "supported");
+    assert_eq!(structured["optimum"]["status"], "proven_best");
+    assert_eq!(structured["optimum"]["value"], "25");
+    let requests = mock.received_requests().await.unwrap();
+    assert!(String::from_utf8_lossy(&requests[0].body).contains("Goal: fewest hits"));
+
+    client.cancel().await.unwrap();
+}
+
 // ---- T009: the honest decline path ------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

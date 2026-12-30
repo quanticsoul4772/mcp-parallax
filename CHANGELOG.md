@@ -22,6 +22,13 @@ arc.
   phrases of `problem` or `context` it was taken from, or `unsourced: true`. The server finds the numbers itself and
   checks that each phrase is really in the caller's text; whether it was read correctly is still for the caller to
   judge. Not yet measured live.
+* **`check` finds the best value, not just one that fits** — an optional `goal` ("smallest number of rounds", "largest
+  damage per cost") returns `optimum`: the best value, the assignment that reaches it, and a status. `proven_best`
+  means a solver run showed nothing beats the value; `unbounded`, `not_reached` (a limit approached but never met),
+  `infeasible` and `not_proven` (the best found, which may not be the best) say what else can happen. The verdict is
+  still about the claim, and a claim that states the best value ("the fewest rounds is 25") is judged against the
+  proven one. A call with a goal takes up to 20 s of solver time. Calls without a goal send the same prompt and schema
+  as before and get `optimum: null`. Tested with stand-in translations, not yet with a live model.
 * **Work report check, first measurement** — an experiment, not a feature: nothing in the server changes. The design
   (`claudedocs/experiments/work-report-check/design.md`) fixes the questions and the bar before any data. Three
   `jev_backtest` subcommands run it on stored turn ends: `work-report-plan` (sizes and a price estimate, no model call),

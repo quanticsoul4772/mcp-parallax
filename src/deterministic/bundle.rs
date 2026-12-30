@@ -51,6 +51,7 @@ pub fn assemble(checked: Vec<Checked>, translation_attempts: u32) -> CheckResult
             translation_attempts,
             every_listed_part_held: part.verdict == Verdict::Supported,
             parts: vec![part.clone()],
+            optimum: None,
         };
     }
 
@@ -85,6 +86,7 @@ pub fn assemble(checked: Vec<Checked>, translation_attempts: u32) -> CheckResult
         translation_attempts,
         every_listed_part_held,
         parts,
+        optimum: None,
     }
 }
 

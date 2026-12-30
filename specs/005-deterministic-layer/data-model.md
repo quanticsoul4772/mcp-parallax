@@ -10,6 +10,7 @@ persists except the standard invocation record.
 |---|---|---|
 | claim | string | required; non-empty after trim; ≤ INPUT_MAX_CHARS (FR-008) |
 | context | string (nullable) | optional background the claim depends on; same bound |
+| goal | string (nullable) | optional quantity to make smallest or largest while the claim's conditions hold; non-empty after trim; counts toward the same bound |
 
 ## 2. Response (tool output)
 
@@ -25,6 +26,7 @@ persists except the standard invocation record.
 | translation_attempts | integer | 1 or 2 (the violation-fed retry — FR-005) |
 | every_listed_part_held | boolean | true when every listed part's verdict is supported; can be true beside a not_checkable bundle verdict; says nothing about statements the translator did not list |
 | parts | array (1–12) of part results | one per separately checked part, in claim order: claim, verdict, engine, formal_form, engine_result, witness, reason |
+| optimum | object \| null | with a goal: status (proven_best, not_reached, unbounded, not_proven, infeasible), direction, objective, value, assignment; null without a goal or when declined |
 
 Field consistency (server-guaranteed), for every entry of `parts` and for the
 top level of a one-part claim: verdict ≠ not_checkable ⇒ engine, formal_form,
@@ -57,6 +59,26 @@ Cross-field consistency is checked by a pure validator after parse; a
 violation is a translation violation (fed to the single retry, like an
 engine parse error — D5).
 
+### With a goal
+
+A call with a goal uses its own prompt and schema (`goal.rs`), so a call without
+one is unchanged. The reply is seven scalars: `checkable`, `direction`, `form`
+(the script), `objective` (the term to optimize), `reason`, `stated`
+("satisfiable", "unsatisfiable" or "best") and `stated_best` (the claim's
+condition on the best value, over the constant `best`). The whole situation is
+one part.
+
+- The verdict is still about what the claim states: whether the constraints can
+  be met, or, for `best`, whether the proven best value meets the condition. A
+  claim about a best value is refuted when there is none, and not_checkable when
+  the best value was found but not proved.
+- Z3's optimizer only proposes a value (`optimize.rs`). `proven_best` needs an
+  ordinary solver run showing that no assignment gives a better value;
+  `unbounded` and `not_reached` need a proof that no bound (short of the limit)
+  holds. Otherwise the status is `not_proven`.
+- A divisor the constraints allow to be zero is a translation violation: Z3 lets
+  such a quotient take any value.
+
 ## 4. Pure functions (`check.rs`, engine wrappers)
 
 - `arithmetic::evaluate(expr) -> Result<ArithmeticOutcome, Violation>` —
@@ -81,6 +103,8 @@ engine parse error — D5).
 
 - `SOLVER_TIMEOUT_MS = 10_000` (in-engine; exceeded → existing `timeout`
   class, message names the solver).
+- `OPTIMIZE_TIMEOUT_MS = 20_000` (clock time for one goal: feasibility,
+  proposal and proofs together).
 - `EXPRESSION_MAX_CHARS = 2_000`; `SMTLIB_MAX_CHARS = 10_000`.
 - `TRANSLATION_ATTEMPTS_MAX = 2` (initial + one violation-fed retry).
 - `PARTS_MAX = 12` (parts per claim; more is a translation violation).

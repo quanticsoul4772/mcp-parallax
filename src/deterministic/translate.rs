@@ -226,7 +226,7 @@ fn build_prompt(
 /// placeholder-like text inside substituted values (a hostile claim
 /// containing `<<context>>`, an engine violation echoing model output) is
 /// NEVER re-expanded (review finding: template-injection seam).
-fn fill(template: &str, substitutions: &[(&str, &str)]) -> String {
+pub(super) fn fill(template: &str, substitutions: &[(&str, &str)]) -> String {
     let mut output = String::with_capacity(template.len());
     let mut rest = template;
     while !rest.is_empty() {
@@ -373,6 +373,51 @@ pub fn part_violation(index: usize, count: usize, text: &str, violation: &Violat
     format!("part {} (\"{quoted}{cut}\"): {violation}", index + 1)
 }
 
+/// The rules every constraint script must meet before the engine sees it.
+pub(super) fn validate_script(smtlib: &str) -> Result<(), Violation> {
+    if smtlib.is_empty() {
+        return Err(Violation(
+            "engine=constraints requires a non-empty form (the SMT-LIB script)".to_string(),
+        ));
+    }
+    if smtlib.chars().count() > SMTLIB_MAX_CHARS {
+        return Err(Violation(format!(
+            "the SMT-LIB script exceeds {SMTLIB_MAX_CHARS} characters"
+        )));
+    }
+    if smtlib.contains('\0') {
+        return Err(Violation(
+            "the SMT-LIB script contains a NUL byte".to_string(),
+        ));
+    }
+    if crate::deterministic::solver::count_asserts(smtlib) == 0 {
+        return Err(Violation(
+            "the SMT-LIB script contains no (assert ...) form".to_string(),
+        ));
+    }
+    // The prompt restricts scripts to declares + asserts; comments
+    // and stateful commands would desynchronize the parse-detection
+    // count (review finding) and are rejected up front.
+    for forbidden in [
+        ";",
+        "(check-sat",
+        "(push",
+        "(pop",
+        "(reset",
+        "(set-option",
+        "(assert-soft",
+        "(minimize",
+        "(maximize",
+    ] {
+        if smtlib.contains(forbidden) {
+            return Err(Violation(format!(
+                "the SMT-LIB script must contain only (declare-const ...) and (assert ...) forms; {forbidden:?} is not allowed"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Validate one part's fields into a translation for exactly one engine.
 fn validate_part(
     checkable: bool,
@@ -425,44 +470,7 @@ fn validate_part(
         }
         "constraints" => {
             let smtlib = form;
-            if smtlib.is_empty() {
-                return Err(Violation(
-                    "engine=constraints requires a non-empty form (the SMT-LIB script)".to_string(),
-                ));
-            }
-            if smtlib.chars().count() > SMTLIB_MAX_CHARS {
-                return Err(Violation(format!(
-                    "the SMT-LIB script exceeds {SMTLIB_MAX_CHARS} characters"
-                )));
-            }
-            if smtlib.contains('\0') {
-                return Err(Violation(
-                    "the SMT-LIB script contains a NUL byte".to_string(),
-                ));
-            }
-            if crate::deterministic::solver::count_asserts(smtlib) == 0 {
-                return Err(Violation(
-                    "the SMT-LIB script contains no (assert ...) form".to_string(),
-                ));
-            }
-            // The prompt restricts scripts to declares + asserts; comments
-            // and stateful commands would desynchronize the parse-detection
-            // count (review finding) and are rejected up front.
-            for forbidden in [
-                ";",
-                "(check-sat",
-                "(push",
-                "(pop",
-                "(reset",
-                "(set-option",
-                "(assert-soft",
-            ] {
-                if smtlib.contains(forbidden) {
-                    return Err(Violation(format!(
-                        "the SMT-LIB script must contain only (declare-const ...) and (assert ...) forms; {forbidden:?} is not allowed"
-                    )));
-                }
-            }
+            validate_script(smtlib)?;
             let asserted = match asserted {
                 "satisfiable" => Polarity::Satisfiable,
                 "unsatisfiable" => Polarity::Unsatisfiable,
