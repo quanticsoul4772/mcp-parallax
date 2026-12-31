@@ -13,6 +13,10 @@ arc.
 
 ### Added
 
+* **Mutation testing** — a new `Mutants` workflow runs cargo-mutants 27.1.0 on the lines a pull request changes and
+  fails on a bug that no test catches; a weekly run (`mutants-report.yml`) reports on `src/grounded/secrets.rs`, `src/grounded/reader.rs` and
+  `src/jev/redact.rs`. New tests catch the seven bugs that every earlier test let through in
+  `src/grounded/secrets.rs`. See "Mutation testing" in `CONTRIBUTING.md`.
 * **`verify` says how the claim was worded, and what is left of a refuted absolute** — four new nullable result
   fields: `claim_form` (`testable`, `absolute` or `cannot_fail`), `caution`, `claim_to_test` and
   `claim_check_skipped`. A `verify` call now makes **one more model call**, beside the passes, and **two for a refuted

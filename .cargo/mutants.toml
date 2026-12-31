@@ -1,0 +1,17 @@
+# cargo-mutants 27.1.0, used by mutants.yml and mutants-report.yml in
+# .github/workflows/, and locally (see CONTRIBUTING.md, "Mutation testing").
+
+all_features = true
+
+# Lib, bin and integration tests; no examples (linking all of them exhausts a CI
+# runner). Not `additional_cargo_test_args`: cargo-mutants passes that to the
+# test run only, so the build before it would still build every example.
+additional_cargo_args = ["--tests"]
+
+# To exclude a mutant that no test can catch, add a regex that matches its name
+# (as `cargo mutants --list` prints it), with the reason above each entry:
+#
+# exclude_re = [
+#     # <why no test can tell the mutant from the original>
+#     "src/path\\.rs.*replace == with != in function_name",
+# ]

@@ -136,6 +136,10 @@ advisories. `pre-commit install` adds hooks that format the code and run clippy
 and the markdown and file checks; they run no tests, so the full gate is still
 run before each commit.
 
+Mutation testing: `mutants.yml` runs cargo-mutants on a pull request's changed
+lines and fails on a missed mutant; write a test, or exclude it in
+`.cargo/mutants.toml` with the reason (local use: `CONTRIBUTING.md`).
+
 ## Runtime configuration (`Config::from_env()`)
 
 All config is environment variables: `PARALLAX_BACKEND` (default `anthropic`;
