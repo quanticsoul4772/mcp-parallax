@@ -94,9 +94,11 @@ pub fn parse_turn(lines: &[String]) -> TurnData {
 }
 
 /// The `uuid` of the last assistant line (outside subagents) holding a text
-/// block: the turn's final message in the lines read. `None` when there is
-/// no such line, or it carries no `uuid`. In a pi file it is the `id` of the
-/// last such message that did not error and was not aborted.
+/// block: the turn's final message in the lines read.
+///
+/// `None` when there is no such line, or it carries no `uuid`. In a pi file
+/// it is the `id` of the last such message that did not error and was not
+/// aborted.
 #[must_use]
 pub fn final_uuid(lines: &[String]) -> Option<String> {
     lines
