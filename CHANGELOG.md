@@ -558,6 +558,12 @@ arc.
 
 ### Fixed
 
+* **`verify` no longer says a refuted `cannot_fail` verdict says little** — when the passes refuted the claim, the
+  `caution` now says that the refutation rests on a measure the passes supplied and to read the findings for what they
+  measured. A supported verdict keeps the old sentence. The form call's prompt has two new rules: a term with an
+  established technical meaning names what would be observed, and a claim that only says something could or might
+  help is `cannot_fail` unless it says which possibilities, how many, or by when. The two prompt rules are not yet
+  tried on a live model.
 * **The loop screen leaves an edit-and-retest loop alone** — `checkpoint_batch` counted identical actions and
   consecutive failures whatever files had changed in between, so fixing and rerunning `cargo test` was flagged.
   A successful file change (`edit`, `write`, `multiedit`, `notebookedit`) now clears the counts of every action

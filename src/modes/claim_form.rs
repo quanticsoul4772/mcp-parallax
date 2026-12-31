@@ -41,6 +41,10 @@ claim_form is one of:
 
 A word of praise or blame on its own is not an observation. Do not supply a measure of your own: if the claim and context name none, do not assume one. This applies to a guarantee too: if what is guaranteed is only praise or blame, it is cannot_fail. A cautiously worded sentence that says what would be observed is testable.
 
+A term with an established technical meaning, such as a sound statistical test or a thread-safe function, names what would be observed.
+
+A claim that only says something among open-ended possibilities could or might help (some layout could improve the bot) is cannot_fail unless it says which possibilities, how many, or by when: no number of failed tries counts against it. This holds even when it names what would be observed.
+
 reason: one sentence.
 
 Claim:
@@ -77,6 +81,9 @@ Findings:
 
 const CANNOT_FAIL: &str = "Nothing in the claim or its context says what would be observed, so \
     this verdict says little.";
+const CANNOT_FAIL_REFUTED: &str = "Nothing in the claim or its context says what would be \
+    observed, so the refutation rests on a measure the passes supplied: read the findings for what \
+    they measured.";
 const NARROWED: &str = "The claim is stated as an absolute, so the refutation may concern only \
     the guarantee, not the idea behind it. claim_to_test is a narrower claim worth testing next; \
     it is a proposal and has not been verified.";
@@ -264,11 +271,16 @@ fn narrows(form: ClaimForm, refuted: bool) -> bool {
 fn caution(form: ClaimForm, refuted: bool, reason: &str, narrowed: bool) -> Option<String> {
     match form {
         ClaimForm::CannotFail => {
+            let sentence = if refuted {
+                CANNOT_FAIL_REFUTED
+            } else {
+                CANNOT_FAIL
+            };
             let reason = reason.trim();
             Some(if reason.is_empty() {
-                CANNOT_FAIL.to_string()
+                sentence.to_string()
             } else {
-                format!("{CANNOT_FAIL} The form check's reason: {reason}")
+                format!("{sentence} The form check's reason: {reason}")
             })
         }
         ClaimForm::Absolute if refuted => {
