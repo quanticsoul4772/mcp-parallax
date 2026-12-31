@@ -1,5 +1,5 @@
-# cargo-mutants 27.1.0, used by .github/workflows/mutants.yml and locally
-# (see CONTRIBUTING.md, "Mutation testing").
+# cargo-mutants 27.1.0, used by mutants.yml and mutants-report.yml in
+# .github/workflows/, and locally (see CONTRIBUTING.md, "Mutation testing").
 
 all_features = true
 

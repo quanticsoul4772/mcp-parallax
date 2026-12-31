@@ -33,7 +33,7 @@ the ones no test catches ("missed").
 On a pull request, the `Mutants` workflow mutates only the changed lines, in
 four shards. A missed mutant fails it: write a test that catches it or, when no
 test can, exclude it in `.cargo/mutants.toml` with the reason. A weekly run
-(also startable by hand) reports on the security-relevant files without failing
+(`mutants-report.yml`, also startable by hand) reports on the security-relevant files without failing
 on what it finds.
 
 Locally:
