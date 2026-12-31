@@ -21,9 +21,13 @@ env:
 # (z3-src 504.1.0 bundles 5.4.1): move it, and the version_* keys, with it.
 jobs:
   security-files:
-    name: Mutants (security files, report only)
+    name: Mutants (security files, report only) ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
@@ -51,12 +55,14 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0
       - name: Mutate the security files
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           code=0
           cargo mutants --no-shuffle -vV --in-place \
             -f src/grounded/secrets.rs \
             -f src/grounded/reader.rs \
-            -f src/jev/redact.rs || code=$?
+            -f src/jev/redact.rs --shard "$SHARD/4" || code=$?
           # 2 (missed) and 3 (timeout) are findings to report, not failures.
           case "$code" in
             0 | 2 | 3) exit 0 ;;
@@ -82,6 +88,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mutants-out-security-files
+          name: mutants-out-security-files-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: ignore
