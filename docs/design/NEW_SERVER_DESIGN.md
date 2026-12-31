@@ -329,6 +329,10 @@ diversity critical ([multiagent debate](https://www.emergentmind.com/papers/2305
 > fail `verify`; `claim_check_skipped` says what did not run. Only the `verify`
 > tool makes them. How well a real model sorts claims under the shipped prompts,
 > and how much time the calls add, are not yet measured live.
+>
+> The narrowing call also gives the form of its own proposal, and only a
+> `testable` one is offered. That is the same model's label of its own proposal,
+> so an absolute can still get through.
 
 ---
 

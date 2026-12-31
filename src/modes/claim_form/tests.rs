@@ -16,6 +16,7 @@ fn secs(n: u64) -> Duration {
 struct Timed {
     form: (u64, &'static str),
     narrow_after: u64,
+    narrow_form: &'static str,
     calls: Mutex<Vec<&'static str>>,
 }
 
@@ -24,6 +25,7 @@ impl Timed {
         Self {
             form: (form_after, form),
             narrow_after,
+            narrow_form: "testable",
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -37,7 +39,10 @@ impl Timed {
 impl ModelClient for Timed {
     async fn complete(&self, _: &str, schema: &Value) -> Result<Completion, AppError> {
         let (name, after, value) = if schema["properties"].get("claim_to_test").is_some() {
-            let value = json!({ "claim_to_test": "A narrower claim." });
+            let value = json!({
+                "claim_to_test": "A narrower claim.",
+                "claim_to_test_form": self.narrow_form,
+            });
             (CLAIM_NARROW_ID, self.narrow_after, value)
         } else {
             let value = json!({ "claim_form": self.form.1, "reason": "why" });
@@ -136,6 +141,26 @@ async fn the_narrowing_call_gets_what_is_left_and_is_skipped_under_5_s() {
             "{case:?}"
         );
         assert_eq!(elapsed, took, "{case:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_proposal_labelled_not_testable_is_dropped_and_nothing_is_skipped() {
+    for narrow_form in ["absolute", "cannot_fail"] {
+        let client = Timed {
+            narrow_form,
+            ..Timed::new(0, "absolute", 0)
+        };
+        let (run, _) = timed(&client, 1, VerdictKind::Refuted).await;
+        assert_eq!(client.calls().len(), 2, "{narrow_form}");
+        assert_eq!(run.verdict.claim_to_test, None, "{narrow_form}");
+        assert_eq!(run.verdict.claim_check_skipped, None, "{narrow_form}");
+        assert_eq!(
+            run.verdict.caution.as_deref(),
+            Some(NOT_NARROWED),
+            "{narrow_form}"
+        );
+        assert_eq!(run.input_tokens, 114, "{narrow_form}");
     }
 }
 

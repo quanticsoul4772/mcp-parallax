@@ -73,6 +73,10 @@ answer is always used; otherwise the server waits at most 20 s more, and not
 past 50 s from the start of the call. The narrowing call gets what is left of
 50 s, at most 20 s, and is not made under 5 s. Neither call can fail `verify`.
 
+The narrowing call also labels its own proposal (`claim_to_test_form`, not a
+result field), and only a `testable` one is offered. That is the same model's
+label of its own proposal, so an absolute can still get through.
+
 ## 5. InvocationRecord (observability row — one per invocation)
 
 Table `invocation_records` (SQLite, created by idempotent startup migration):

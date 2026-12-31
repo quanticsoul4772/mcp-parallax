@@ -32,7 +32,12 @@ fn form(name: &str) -> ResponseTemplate {
 }
 
 fn narrow(claim: Option<&str>) -> ResponseTemplate {
-    ok(&json!({ "claim_to_test": claim }))
+    narrow_as(claim, "testable")
+}
+
+/// A narrowing reply that says what form its own proposal is in.
+fn narrow_as(claim: Option<&str>, name: &str) -> ResponseTemplate {
+    ok(&json!({ "claim_to_test": claim, "claim_to_test_form": name }))
 }
 
 fn pass(verdict: &str) -> ResponseTemplate {
@@ -199,6 +204,14 @@ async fn a_refuted_absolute_is_narrowed_from_the_findings() {
             "the narrowing call lacks {needle}"
         );
     }
+    assert!(
+        narrows[0].contains("\"claim_to_test_form\""),
+        "the narrowing call must ask for its proposal's form"
+    );
+    assert!(
+        !narrows[0].contains("do not hedge"),
+        "that asked for absolutes"
+    );
     assert_eq!(result["claim_to_test"], "Narrower claim for weekdays.");
     let caution = text(&result, "caution");
     assert!(caution.contains("claim_to_test"), "{caution}");
@@ -218,6 +231,36 @@ async fn a_refuted_absolute_without_a_real_narrower_claim_is_still_cautioned() {
         assert_eq!(result["claim_to_test"], Value::Null, "{narrower:?}");
         assert!(!text(&result, "caution").contains("claim_to_test"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proposal_that_is_not_testable_is_not_offered() {
+    for name in ["absolute", "cannot_fail"] {
+        let mock = MockServer::start().await;
+        let proposal = narrow_as(Some("It always holds on weekdays."), name);
+        mount(&mock, pass("refuted"), form("absolute"), proposal).await;
+        let (result, tokens) = verify(&mock, json!({ "claim": "A claim." })).await;
+
+        assert_eq!(result["claim_to_test"], Value::Null, "{name}");
+        assert_eq!(result["claim_form"], "absolute");
+        let caution = text(&result, "caution");
+        assert!(!caution.contains("claim_to_test"), "{caution}");
+        // The call ran and answered, so nothing was skipped.
+        assert_eq!(result["claim_check_skipped"], Value::Null, "{name}");
+        assert_eq!(tokens, 500);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_narrowing_reply_without_its_form_is_not_offered() {
+    let mock = MockServer::start().await;
+    let bare = ok(&json!({ "claim_to_test": "A narrower claim." }));
+    mount(&mock, pass("refuted"), form("absolute"), bare).await;
+    let (result, _) = verify(&mock, json!({ "claim": "A claim." })).await;
+
+    assert_eq!(result["verdict"], "refuted");
+    assert_eq!(result["claim_to_test"], Value::Null);
+    assert!(!text(&result, "claim_check_skipped").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
