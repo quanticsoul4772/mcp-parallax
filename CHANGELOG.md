@@ -13,6 +13,10 @@ arc.
 
 ### Added
 
+* **`decide` says when a better option may be missing** — a new `missing_options` result field names up to three
+  unlisted options that a pass thought could score higher than every listed one, each with why. It is always present,
+  empty when there is none, and changes no score, winner or confidence. No extra model call. Not yet measured on a live
+  model.
 * **A supported `grounded_verify` verdict says what it did not establish** — a new `not_checked` result field lists up
   to 5 things the claim could be read to cover that the evidence did not settle, such as two behaviours that apply at
   the same time. It comes from the passes that supported the claim, is empty for any other verdict and for one the

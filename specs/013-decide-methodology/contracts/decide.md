@@ -23,12 +23,13 @@ recommendation with its scored rationale. No verdict, no gate.
 ```json
 {
   "type": "object", "additionalProperties": false,
-  "required": ["methodology", "option_scores", "option_rationales", "deciding_factors"],
+  "required": ["methodology", "option_scores", "option_rationales", "deciding_factors", "missing_options"],
   "properties": {
     "methodology": { "type": "string", "enum": ["weigh", "causal", "probabilistic"] },
     "option_scores": { "type": "array", "items": { "type": "integer" } },
     "option_rationales": { "type": "array", "items": { "type": "string" } },
-    "deciding_factors": { "type": "array", "items": { "type": "string" } }
+    "deciding_factors": { "type": "array", "items": { "type": "string" } },
+    "missing_options": { "type": "array", "items": { "type": "string" } }
   }
 }
 ```
@@ -49,6 +50,7 @@ model **does not** name the winner — it only scores.
   "confidence": 0.65,                       // server-derived from the score margin
   "methodology": "weigh",
   "deciding_factors": ["cost", "time-to-value", "reversibility"],
+  "missing_options": [],            // always present; at most 3 unlisted options
   "assessments": [
     { "option": "option A", "score": 55, "rationale": "..." },
     { "option": "option B", "score": 85, "rationale": "..." }
@@ -58,6 +60,11 @@ model **does not** name the winner — it only scores.
 
 - `recommended` / `runner_up` = the top two by score; `confidence` = `0.5 + 0.5·min(margin,
   100)/100` (margin = top − runner-up); a tie → `0.5`, a 100-point lead → `1.0`.
+- `missing_options`: unlisted options a pass thought could score higher than every listed
+  one, each one sentence (the option, then why). The two passes are merged in turn, listed
+  order first; entries are trimmed, blanks, case-insensitive repeats and listed options are
+  dropped, and at most 3 are kept. It changes no score, winner, confidence, spread or
+  `order_changed_winner`.
 - **No** `verdict` (not `verify`), **no** `next_step` (not `unstick`). The choice is
   `argmax(scores)` — deterministic server math, not a model gut call.
 
