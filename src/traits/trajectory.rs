@@ -6,7 +6,8 @@
 //! read capability (Principle VI / data-model.md 006 §5): strict path
 //! validation, session match, tail window — never an arbitrary file read.
 
-use crate::checkpoint::trajectory::{parse_lines, TrajectoryWindow};
+use crate::checkpoint::pi_session;
+use crate::checkpoint::trajectory::TrajectoryWindow;
 use crate::checkpoint::{WINDOW_BYTES, WINDOW_ENTRIES};
 use crate::error::AppError;
 use std::io::SeekFrom;
@@ -18,7 +19,9 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 pub trait TrajectoryReader: Send + Sync {
     /// Read the recent window of the trajectory at `path`, verifying it
     /// belongs to `session_id`. Also returns the raw tail lines the window
-    /// was parsed from (a cut first line dropped), from the same read.
+    /// was parsed from (a cut first line dropped), from the same read. The
+    /// file is a Claude Code transcript or a pi session file; for the latter
+    /// those lines are the active branch only.
     ///
     /// # Errors
     ///
@@ -66,15 +69,19 @@ impl TrajectoryReader for FsTrajectoryReader {
         let mut file = tokio::fs::File::open(&canonical)
             .await
             .map_err(|e| AppError::Storage(format!("transcript open failed: {e}")))?;
+        // A pi session file names its format and session on line 1, which
+        // the tail window of a large file does not hold.
+        let mut head = Vec::new();
+        (&mut file)
+            .take(pi_session::HEADER_BYTES)
+            .read_to_end(&mut head)
+            .await
+            .map_err(|e| AppError::Storage(format!("transcript read failed: {e}")))?;
         let len = metadata.len();
-        let skipped_partial = if len > WINDOW_BYTES {
-            file.seek(SeekFrom::Start(len - WINDOW_BYTES))
-                .await
-                .map_err(|e| AppError::Storage(format!("transcript seek failed: {e}")))?;
-            true
-        } else {
-            false
-        };
+        let skipped_partial = len > WINDOW_BYTES;
+        file.seek(SeekFrom::Start(len.saturating_sub(WINDOW_BYTES)))
+            .await
+            .map_err(|e| AppError::Storage(format!("transcript seek failed: {e}")))?;
         // Hard read limiter: the file may grow between the stat and the read
         // (the harness appends to live transcripts) — `take` enforces the
         // bound regardless (review finding 1).
@@ -91,7 +98,8 @@ impl TrajectoryReader for FsTrajectoryReader {
             lines.remove(0);
         }
 
-        let (mut entries, found_session) = parse_lines(&lines);
+        let (mut entries, found_session, lines) =
+            pi_session::parse_window(&head, lines, skipped_partial);
         // Session match is part of the capability bound: the caller may only
         // read the trajectory it claims to be checkpointing.
         match found_session {

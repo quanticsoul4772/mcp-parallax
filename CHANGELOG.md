@@ -13,6 +13,11 @@ arc.
 
 ### Added
 
+* **The checkpoint tools read pi session files** — `checkpoint_action`, `checkpoint_batch` and `checkpoint_turn` now
+  accept a pi session file (format version 3) as `transcript_path`, known by the session header on its first line.
+  Only the active branch is read, and errored or aborted replies are not counted. Claude Code transcripts are read as
+  before. Before this, a pi file gave a silent `fail_open`. A result that fails open now says why in a new
+  `fail_reason` field (at most 300 characters). Tested with made-up session files, not yet live under pi.
 * **`diverge` returns each idea once, and leaves out what you already have** — a `diverge` call now makes **one more
   model call by default** (whenever two or more framings are left), which drops framings that reword another lens's; the
   earlier lens stays. A new optional input, `already_have`, lists ideas the caller holds: each pass is told not to
