@@ -2,6 +2,9 @@
 /target
 **/*.rs.bk
 
+# cargo-mutants output (mutants.out, mutants.out.old)
+/mutants.out*
+
 # Runtime data / databases
 /data
 *.db

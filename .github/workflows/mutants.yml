@@ -1,0 +1,170 @@
+name: Mutants
+
+# cargo-mutants injects small bugs and reports the ones no test catches.
+# A pull request is checked on the lines it changes; the weekly and manual runs
+# report on the security-relevant files and do not fail on a missed mutant.
+on:
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Both jobs link a prebuilt Z3 from the z3-solver wheel, so none compiles Z3
+# from C++. The `links = "z3"` override in the Cargo config replaces z3-sys's
+# build script; the version_* keys stand in for the version it would report.
+# The wheel version must match the Z3 that `z3-src` in Cargo.lock bundles
+# (z3-src 504.1.0 bundles 5.4.1): move it, and the version_* keys, with it.
+jobs:
+  changed:
+    name: Mutants (changed lines) ${{ matrix.shard }}/4
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY"
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Prebuilt Z3
+        run: |
+          python3 -m venv "$RUNNER_TEMP/z3"
+          "$RUNNER_TEMP/z3/bin/pip" install z3-solver==5.4.1.0
+          lib="$("$RUNNER_TEMP/z3/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/z3/lib"
+          mkdir -p "$HOME/.cargo"
+          cat >> "$HOME/.cargo/config.toml" <<EOF
+
+          [target.x86_64-unknown-linux-gnu.z3]
+          rustc-link-lib = ["dylib=z3"]
+          rustc-link-search = ["native=$lib"]
+          version_major = "5"
+          version_minor = "4"
+          version_patch = "1"
+          EOF
+          echo "LD_LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Mutate the changed lines
+        env:
+          BASE: ${{ github.base_ref }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          git diff "origin/$BASE...HEAD" > "$RUNNER_TEMP/pr.diff"
+          code=0
+          cargo mutants --no-shuffle -vV --in-place \
+            --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD/4" || code=$?
+          # missed.txt comes first: exit 3 (timeout) can carry missed mutants.
+          if [ -s mutants.out/missed.txt ]; then
+            echo "Missed mutants:"
+            cat mutants.out/missed.txt
+            exit 1
+          fi
+          # 3: a mutant made the tests hang, so they did notice it.
+          # 4 and the rest: fail (4 means the tests fail with no mutant).
+          case "$code" in
+            0 | 3) exit 0 ;;
+            *) exit "$code" ;;
+          esac
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Missed mutants"
+            echo '```'
+            if [ -s mutants.out/missed.txt ]; then
+              cat mutants.out/missed.txt
+            elif [ -d mutants.out ]; then
+              echo "none"
+            else
+              echo "no mutants.out (nothing to mutate, or the run did not start)"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-out-shard-${{ matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore
+
+  security-files:
+    name: Mutants (security files, report only)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY"
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Prebuilt Z3
+        run: |
+          python3 -m venv "$RUNNER_TEMP/z3"
+          "$RUNNER_TEMP/z3/bin/pip" install z3-solver==5.4.1.0
+          lib="$("$RUNNER_TEMP/z3/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/z3/lib"
+          mkdir -p "$HOME/.cargo"
+          cat >> "$HOME/.cargo/config.toml" <<EOF
+
+          [target.x86_64-unknown-linux-gnu.z3]
+          rustc-link-lib = ["dylib=z3"]
+          rustc-link-search = ["native=$lib"]
+          version_major = "5"
+          version_minor = "4"
+          version_patch = "1"
+          EOF
+          echo "LD_LIBRARY_PATH=$lib" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Mutate the security files
+        run: |
+          code=0
+          cargo mutants --no-shuffle -vV --in-place \
+            -f src/grounded/secrets.rs \
+            -f src/grounded/reader.rs \
+            -f src/jev/redact.rs || code=$?
+          # 2 (missed) and 3 (timeout) are findings to report, not failures.
+          case "$code" in
+            0 | 2 | 3) exit 0 ;;
+            *) exit "$code" ;;
+          esac
+      - name: Summary
+        if: always()
+        run: |
+          {
+            for list in missed timeout; do
+              echo "### $list"
+              echo '```'
+              if [ -s "mutants.out/$list.txt" ]; then
+                cat "mutants.out/$list.txt"
+              elif [ -d mutants.out ]; then
+                echo "none"
+              else
+                echo "no mutants.out (the run did not start)"
+              fi
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-out-security-files
+          path: mutants.out
+          if-no-files-found: ignore

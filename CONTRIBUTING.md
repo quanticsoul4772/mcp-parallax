@@ -25,6 +25,30 @@ the trait seams (`ModelClient`, `Storage`, `Embedder`, …) so the suite runs
 without network, keys, or disk. MSRV is pinned in `Cargo.toml` and verified
 by CI.
 
+## Mutation testing
+
+[cargo-mutants](https://mutants.rs) injects small bugs into the code and reports
+the ones no test catches ("missed").
+
+On a pull request, the `Mutants` workflow mutates only the changed lines, in
+four shards. A missed mutant fails it: write a test that catches it or, when no
+test can, exclude it in `.cargo/mutants.toml` with the reason. A weekly run
+(also startable by hand) reports on the security-relevant files without failing
+on what it finds.
+
+Locally:
+
+```bash
+cargo install cargo-mutants --version 27.1.0 --locked
+cargo mutants -f <file>            # one file
+git diff origin/main... > pr.diff  # or only what your branch changes
+cargo mutants --in-diff pr.diff
+```
+
+cargo-mutants builds in a copy of the tree, which recompiles Z3. `--in-place`
+with a warm target folder avoids that: it edits the files and puts them back, so
+do not edit them while it runs.
+
 ## Build notes
 
 The bundled `z3` needs cmake; the first clean build takes ~5 minutes. On
