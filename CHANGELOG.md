@@ -13,15 +13,19 @@ arc.
 
 ### Added
 
-* **`diverge` leaves out what you already have** — a new optional input, `already_have`, lists ideas the caller holds.
-  Each pass is told not to repeat them and may answer that its lens adds nothing; one extra model call then drops
-  framings that only reword a listed idea. Every dropped or declined lens is in `left_out`, with the framing and the
-  idea it repeats. When nothing is new, `perspectives` is empty and `nothing_new_reason` says why. If the comparison
-  call fails, the framings are kept and `repeat_check_skipped` says so. Not yet measured live.
+* **`diverge` returns each idea once, and leaves out what you already have** — a `diverge` call now makes **one more
+  model call by default** (whenever two or more framings are left), which drops framings that reword another lens's; the
+  earlier lens stays. A new optional input, `already_have`, lists ideas the caller holds: each pass is told not to
+  repeat them and may answer that its lens adds nothing, and the same one call drops framings that only reword a listed
+  idea (with a list it runs for a single framing too). Every dropped or declined lens is in `left_out`, with the framing
+  and the idea or framing it repeats, including the near-copies that were dropped without a word before. When nothing is
+  new compared with the list, `perspectives` is empty and `nothing_new_reason` says why. If the comparison call fails or
+  its reply names something not listed, the framings are kept and `repeat_check_skipped` says so. Not yet measured live.
 * **`diverge` shows where its numbers came from** — each perspective has `numbers`: every number it states, with the
   phrases of `problem` or `context` it was taken from, or `unsourced: true`. The server finds the numbers itself and
-  checks that each phrase is really in the caller's text; whether it was read correctly is still for the caller to
-  judge. Not yet measured live.
+  checks that each phrase is really in the caller's text; a phrase wrapped in quote marks or brackets, or ended with
+  punctuation, that is not in the text as written is tried without them, and the form found is returned. Whether it was
+  read correctly is still for the caller to judge. Not yet measured live.
 * **`check` finds the best value, not just one that fits** — an optional `goal` ("smallest number of rounds", "largest
   damage per cost") returns `optimum`: the best value, the assignment that reaches it, and a status. `proven_best`
   means a solver run showed nothing beats the value; `unbounded`, `not_reached` (a limit approached but never met),

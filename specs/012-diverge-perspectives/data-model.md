@@ -83,9 +83,18 @@ No quorum, no majority, no confidence — a scatter tool has no minority to prot
   `{ number, source_phrases, unsourced }` (`src/modes/diverge/numbers.rs`).
 - `DivergeResult` gains `nothing_new_reason`, `left_out: Vec<LeftOut>` (`{ lens, reason,
   framing, repeats }`) and `repeat_check_skipped`.
-- After the dedup rule, and only with a non-empty `already_have`: framings at or above
-  `DEDUP_THRESHOLD` against an idea are dropped in code, then one call names the rewordings
-  among the rest (`src/modes/diverge/repeats.rs`). A failed call keeps the framings.
+- Framings at or above `DEDUP_THRESHOLD` against an idea are dropped in code, then one call
+  names the rewordings among the rest (`src/modes/diverge/repeats.rs`). A failed call keeps
+  the framings.
+
+**Amendment 2026-12-30 — repeats between lenses.** The dedup rule above now lists what it
+drops in `left_out`, and compares each framing with every earlier one, dropped or not. The
+one comparison call also compares the framings with each other, so it is made when two or
+more framings are left, or one or more with a non-empty `already_have`. Its reply is
+`{ "repeats": [..] }`, each entry `F2=I5` (framing repeats idea) or `F4=F1` (framing repeats
+framing). Framings that repeat each other form a group: the earliest stays, unless one of
+the group repeats a listed idea, and then all of it is dropped. `LeftOut.repeats` holds the
+text of the idea or of the framing repeated. No field was added or removed.
 
 ## Configuration
 

@@ -80,14 +80,11 @@ fn checked_phrases(phrases: &[String], sources: &[&str]) -> Vec<(String, Vec<Str
         .collect();
     let mut checked: Vec<(String, Vec<String>)> = Vec::new();
     for phrase in phrases {
-        let phrase = phrase
-            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '“' | '”' | '…'))
-            .trim_start_matches("...")
-            .trim_end_matches("...")
-            .trim();
+        let Some(phrase) = found_form(phrase, &sources) else {
+            continue;
+        };
         let folded = fold(phrase);
-        if folded.is_empty()
-            || phrase.chars().count() > MAX_PHRASE_CHARS
+        if phrase.chars().count() > MAX_PHRASE_CHARS
             || checked.iter().any(|(seen, _)| fold(seen) == folded)
         {
             continue;
@@ -114,6 +111,25 @@ fn checked_phrases(phrases: &[String], sources: &[&str]) -> Vec<(String, Vec<Str
         }
     }
     checked
+}
+
+/// The form of `phrase` that a source holds: as written, or else without the
+/// quote marks, brackets and sentence punctuation around it. `%`, `$` and `-`
+/// carry meaning and are never stripped.
+fn found_form<'a>(phrase: &'a str, sources: &[(String, Vec<Found>)]) -> Option<&'a str> {
+    let wrapping = |c: char| {
+        c.is_whitespace()
+            || matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’')
+            || matches!(c, '(' | ')' | '[' | ']' | '{' | '}')
+            || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '…')
+    };
+    let written = phrase.trim();
+    [written, written.trim_matches(wrapping)]
+        .into_iter()
+        .find(|form| {
+            let folded = fold(form);
+            !folded.is_empty() && sources.iter().any(|(text, _)| text.contains(&folded))
+        })
 }
 
 /// Lowercase with every run of whitespace as one space.
@@ -428,6 +444,39 @@ mod tests {
         // "5" is not a number of this text, although "5" ends "range 2.5".
         assert!(traced("5 steps", &["5"], source)[0].unsourced);
         assert!(traced("0 steps and 0", &["0 and range"], source)[0].unsourced);
+    }
+
+    #[test]
+    fn punctuation_is_stripped_only_when_the_text_lacks_the_phrase() {
+        let source = "The log says \"exit code 0\" (twice). Fees are $5 - 10% off.";
+        for (phrase, found) in [
+            ("says \"exit code 0\"", "says \"exit code 0\""),
+            ("\"exit code 0\"", "\"exit code 0\""),
+            ("`exit code 0`?!", "exit code 0"),
+            ("[exit code 0]:", "exit code 0"),
+            ("...exit code 0…", "exit code 0"),
+            ("{“Fees are $5”},", "Fees are $5"),
+        ] {
+            let out = traced("0 and 5", &[phrase], source);
+            let phrases: Vec<&String> = out.iter().flat_map(|n| &n.source_phrases).collect();
+            assert_eq!(phrases, [found], "{phrase}");
+        }
+        // Signs that carry meaning stay, so these are not in the text.
+        for phrase in ["%exit code 0", "exit code 0-", "$exit code 0"] {
+            assert!(traced("0", &[phrase], source)[0].unsourced, "{phrase}");
+        }
+        // Stripping the point must not cut "0.5" down to "5".
+        assert!(traced("5", &[".5 seconds."], "wait 0.5 seconds")[0].unsourced);
+    }
+
+    #[test]
+    fn two_wrappings_of_one_phrase_are_listed_once() {
+        let out = traced(
+            "10 turns",
+            &["cooldown of 10.", "(cooldown of 10)", "cooldown of 10"],
+            "a cooldown of 10 turns",
+        );
+        assert_eq!(out[0].source_phrases, ["cooldown of 10"]);
     }
 
     #[test]

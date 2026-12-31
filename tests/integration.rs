@@ -3370,6 +3370,14 @@ fn diverge_pass(framing: &str, implication: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diverge_returns_distinct_lens_labeled_framings_and_one_record() {
     let mock = MockServer::start().await;
+    // The comparison between lenses finds nothing to drop.
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("You compare new framings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&json!({ "repeats": [] }))))
+        .expect(1)
+        .mount(&mock)
+        .await;
     // A distinct framing per lens, matched on the lens directive in the prompt body
     // (default k=5 → every lens, each once).
     Mock::given(method("POST"))
@@ -3457,6 +3465,7 @@ async fn diverge_returns_distinct_lens_labeled_framings_and_one_record() {
     }
     assert_eq!(s["passes"], 5);
     assert_eq!(s["lenses_not_run"], json!([]));
+    assert_eq!(s["repeat_check_skipped"], Value::Null);
     assert!(s.get("verdict").is_none());
     assert!(s.get("confidence").is_none());
 
