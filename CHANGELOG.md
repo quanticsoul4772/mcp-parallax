@@ -25,7 +25,10 @@ arc.
 * **`check` finds the best value, not just one that fits** — an optional `goal` ("smallest number of rounds", "largest
   damage per cost") returns `optimum`: the best value, the assignment that reaches it, and a status. `proven_best`
   means a solver run showed nothing beats the value; `unbounded`, `not_reached` (a limit approached but never met),
-  `infeasible` and `not_proven` (the best found, which may not be the best) say what else can happen. The verdict is
+  `infeasible` and `not_proven` (the best found when the search stopped, which may not be the best, and the goal may
+  have no limit) say what else can happen. `optimum.assignment` is filled only when it gives `optimum.value`; for
+  `unbounded` and `not_reached` it is null, and `witness` keeps an example that meets the constraints. A goal that
+  multiplies variables is also proved `unbounded` by holding all of them but one at values already found. The verdict is
   still about the claim, and a claim that states the best value ("the fewest rounds is 25") is judged against the
   proven one. A call with a goal takes up to 20 s of solver time. Calls without a goal send the same prompt and schema
   as before and get `optimum: null`. Tested with stand-in translations, not yet with a live model.

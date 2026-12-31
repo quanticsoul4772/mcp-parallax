@@ -3,7 +3,7 @@
 
 use crate::deterministic::{Direction, Violation};
 use std::collections::HashSet;
-use z3::ast::{Ast, Bool, Dynamic, Real};
+use z3::ast::{Ast, Bool, Dynamic, Int, Real};
 use z3::{DeclKind, Model};
 
 /// What the proofs need to know about the problem's terms.
@@ -56,6 +56,91 @@ impl Terms {
         }
         Ok(terms)
     }
+}
+
+/// The number constants that occur in `term`.
+pub(super) fn variables_in(term: &Dynamic, constants: &[Dynamic]) -> Vec<Dynamic> {
+    let used = subterms(term);
+    constants
+        .iter()
+        .filter(|c| as_real(c).is_some() && used.contains(c))
+        .cloned()
+        .collect()
+}
+
+/// Whether `term` multiplies variables together: a product with two or more
+/// factors that are not plain numbers, or a power of such a factor.
+pub(super) fn multiplies_variables(term: &Dynamic) -> bool {
+    let varies = |factor: &Dynamic| !is_number(&factor.simplify());
+    subterms(term).iter().any(|term| {
+        let children = term.children();
+        match term.decl().kind() {
+            DeclKind::Mul => children.iter().filter(|c| varies(c)).count() > 1,
+            DeclKind::Power => children.first().is_some_and(varies),
+            _ => false,
+        }
+    })
+}
+
+/// Every application in `term`, itself included, each once.
+#[allow(clippy::mutable_key_type)] // a Z3 term's identity never changes
+fn subterms(term: &Dynamic) -> HashSet<Dynamic> {
+    let mut seen = HashSet::new();
+    let mut stack = vec![term.clone()];
+    while let Some(term) = stack.pop() {
+        if term.is_app() && seen.insert(term.clone()) {
+            stack.extend(term.children());
+        }
+    }
+    seen
+}
+
+/// `term` with each constant in `values` replaced by the value beside it.
+pub(super) fn substituted<T: Ast>(term: &T, values: &[(Dynamic, Dynamic)]) -> T {
+    let pairs: Vec<(&Dynamic, &Dynamic)> = values.iter().map(|(c, v)| (c, v)).collect();
+    term.substitute(&pairs).simplify()
+}
+
+/// Whether `wanted` occurs in `condition`.
+pub(super) fn mentions(condition: &Bool, wanted: &Real) -> bool {
+    let wanted = Dynamic::from(wanted);
+    subterms(&Dynamic::from(condition)).contains(&wanted)
+}
+
+/// What the optimizer says about the goal's best value, unproved.
+pub(super) enum Hint {
+    /// No limit in the goal's direction.
+    Unbounded,
+    /// Approached as closely as wanted, never reached.
+    Limit(Dynamic),
+}
+
+/// Z3 writes "no bound" with the constant `oo` and "just short of" with the
+/// constant `epsilon`.
+pub(super) fn read_hint(bound: &Dynamic) -> Option<Hint> {
+    let mut stack = vec![bound.clone()];
+    let mut epsilon = None;
+    while let Some(term) = stack.pop() {
+        if !term.is_app() {
+            return None;
+        }
+        let children = term.children();
+        if children.is_empty() {
+            match term.decl().name().as_str() {
+                "oo" => return Some(Hint::Unbounded),
+                "epsilon" => epsilon = Some(term),
+                _ => {}
+            }
+        }
+        stack.extend(children);
+    }
+    let epsilon = epsilon?;
+    let zero = epsilon.as_int().map_or_else(
+        || Dynamic::from(Real::from_rational(0, 1)),
+        |_| Dynamic::from(Int::from_i64(0)),
+    );
+    let limit = bound.substitute(&[(&epsilon, &zero)]).simplify();
+    is_number(&limit).then_some(Hint::Limit(limit))
 }
 
 /// "`a` is better than `b`", or at least as good with `or_equal`.

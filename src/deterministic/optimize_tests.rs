@@ -108,6 +108,71 @@ fn a_goal_with_no_limit_is_unbounded_in_either_direction() {
     }
 }
 
+const TOWERS_AND_PATTERNS: &str = "(declare-const t Int)(declare-const p Int)\
+    (assert (>= t 0))(assert (<= t 25))(assert (>= p 0))";
+
+#[test]
+fn an_unbounded_product_of_variables_is_proved_unbounded() {
+    let found = solve(
+        TOWERS_AND_PATTERNS,
+        Direction::Maximize,
+        "(+ (* 10 t) (* 3 p t))",
+    );
+    assert_eq!(found.status, OptimumStatus::Unbounded);
+    assert_eq!(found.value, None);
+    assert!(found.assignment.is_some());
+}
+
+/// Whether holding variables at the values of one assignment that meets
+/// `script` and `held` proves `objective` unbounded.
+fn unbounded_when_held(script: &str, held: &str, objective: &str) -> bool {
+    let (constraints, objective) = parse(&problem(script, Direction::Maximize, objective)).unwrap();
+    let terms = Terms::collect(&constraints, &objective).unwrap();
+    let solver = solver_with(&load(&format!("{script}{held}"), "the test script").unwrap());
+    assert_eq!(solver.check(), SatResult::Sat);
+    let found = Incumbent::of(solver.get_model().unwrap(), &objective).unwrap();
+    let goal = Goal {
+        constraints: &constraints,
+        constants: &terms.constants,
+        objective: &objective,
+        direction: Direction::Maximize,
+    };
+    goal.unbounded_when_held(Some(&found), &mut BUDGET.clone(), Instant::now() + BUDGET)
+}
+
+#[test]
+fn holding_variables_proves_no_limit_only_where_the_narrower_problem_has_none() {
+    let product = "(* p t)";
+    assert!(unbounded_when_held(
+        TOWERS_AND_PATTERNS,
+        "(assert (= t 2))",
+        product
+    ));
+    // At zero towers the product stays zero, which proves nothing either way.
+    assert!(!unbounded_when_held(
+        TOWERS_AND_PATTERNS,
+        "(assert (and (= t 0) (= p 0)))",
+        product
+    ));
+    let bounded = format!("{TOWERS_AND_PATTERNS}(assert (<= (+ t p) 30))");
+    assert!(!unbounded_when_held(&bounded, "(assert (= t 2))", product));
+}
+
+#[test]
+fn only_a_product_of_variables_is_one() {
+    for (objective, expected) in [
+        ("(* x y)", true),
+        ("(+ 1 (* 3 x x))", true),
+        ("(^ x 2)", true),
+        ("(* (- 3) x)", false),
+        ("(+ x (* 2 y))", false),
+    ] {
+        let script = "(declare-const x Int)(declare-const y Int)(assert (> (+ x y) 0))";
+        let (_, term) = parse(&problem(script, Direction::Maximize, objective)).unwrap();
+        assert_eq!(multiplies_variables(&term), expected, "{objective}");
+    }
+}
+
 #[test]
 fn a_limit_that_is_never_reached_is_not_called_the_best_value() {
     let found = solve(

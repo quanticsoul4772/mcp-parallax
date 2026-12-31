@@ -110,7 +110,10 @@ async fn an_unbounded_goal_is_reported_as_unbounded() {
     let optimum = result.optimum.unwrap();
     assert_eq!(optimum.status, OptimumStatus::Unbounded);
     assert_eq!(optimum.value, None);
+    assert_eq!(optimum.assignment, None);
+    assert!(result.witness.is_some());
     assert!(result.explanation.contains("unbounded"));
+    assert!(result.explanation.contains("an example"));
 }
 
 #[tokio::test]
@@ -158,8 +161,13 @@ fn an_unproven_value_does_not_settle_a_claimed_best_value() {
     assert!(result.engine.is_none() && result.formal_form.is_none());
     assert!(result.engine_result.is_none() && result.witness.is_none());
     assert!(result.reason.unwrap().contains("could not prove"));
-    assert_eq!(result.optimum.unwrap().value.as_deref(), Some("3"));
+    let optimum = result.optimum.unwrap();
+    assert_eq!(optimum.value.as_deref(), Some("3"));
+    assert_eq!(optimum.assignment.as_deref(), Some("d -> 3"));
     assert!(result.explanation.contains("could not prove"));
+    for said in ["only where the search stopped", "may have no limit"] {
+        assert!(result.explanation.contains(said), "{}", result.explanation);
+    }
     // The constraints were met all the same, which settles that claim.
     let possible = assemble(
         "c",
@@ -170,6 +178,38 @@ fn an_unproven_value_does_not_settle_a_claimed_best_value() {
     );
     assert_eq!(possible.verdict, Verdict::Supported);
     assert!(possible.explanation.contains("could not prove"));
+}
+
+/// Where no assignment gives the value, the one at hand is only the witness.
+#[test]
+fn an_example_assignment_is_not_shown_as_the_optimum() {
+    let problem = Problem {
+        script: "(assert true)".to_string(),
+        objective: "x".to_string(),
+        direction: Direction::Maximize,
+        stated_best: None,
+    };
+    for (status, value) in [
+        (OptimumStatus::Unbounded, None),
+        (OptimumStatus::NotReached, Some("5".to_string())),
+    ] {
+        let found = Optimized {
+            status,
+            value: value.clone(),
+            assignment: Some("x -> 4".to_string()),
+            stated_best_holds: None,
+        };
+        let stated = Stated::System(Polarity::Satisfiable);
+        let result = assemble("c", &problem, stated, found, 1);
+        let optimum = result.optimum.unwrap();
+        assert_eq!((optimum.value, optimum.assignment), (value, None));
+        assert_eq!(result.witness.as_deref(), Some("x -> 4"));
+        assert!(
+            result.explanation.contains("an example"),
+            "{}",
+            result.explanation
+        );
+    }
 }
 
 #[tokio::test]

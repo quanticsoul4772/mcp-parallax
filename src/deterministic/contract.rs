@@ -104,18 +104,22 @@ pub struct Optimum {
     /// proven_best: value is reached and no assignment gives a better one.
     /// not_reached: value is approached as closely as wanted but never
     /// reached. unbounded: the goal has no limit. not_proven: value is the
-    /// best found, and a better one may exist. infeasible: no assignment
-    /// meets the constraints.
+    /// best found when the search stopped; a better one may exist, and the
+    /// goal may have no limit. infeasible: no assignment meets the
+    /// constraints.
     pub status: OptimumStatus,
     /// Whether the goal was minimized or maximized.
     pub direction: Direction,
     /// The SMT-LIB term that was optimized.
     pub objective: String,
     /// The exact value, a fraction written as n/d; an irrational value starts
-    /// with "about". Null when unbounded or infeasible.
+    /// with "about". For not_reached it is the limit approached, and for
+    /// not_proven only where the search stopped. Null when unbounded or
+    /// infeasible.
     pub value: Option<String>,
-    /// The assignment that gives value; for not_reached and unbounded, one
-    /// example that meets the constraints.
+    /// The assignment that gives value, for proven_best and not_proven. Null
+    /// otherwise, because no assignment gives a best value; witness then holds
+    /// any example that meets the constraints.
     pub assignment: Option<String>,
 }
 
