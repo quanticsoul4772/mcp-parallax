@@ -2767,13 +2767,13 @@ fn grounded_call(claim: &str, locators: Value) -> CallToolRequestParams {
 
 fn grounded_pass(verdict: &str, findings: Value, missing: Value) -> Value {
     // Ordinary judgment pass: the abstain flag is off (010).
-    json!({ "verdict": verdict, "findings": findings, "missing_evidence": missing, "needs_computation": false })
+    json!({ "verdict": verdict, "findings": findings, "missing_evidence": missing, "not_checked": [], "needs_computation": false })
 }
 
 /// A pass that self-reports the decisive fact is a computation it cannot perform
 /// by reading (the abstain trigger — 010 FR-005/FR-006).
 fn grounded_pass_computes(verdict: &str, findings: Value, missing: Value) -> Value {
-    json!({ "verdict": verdict, "findings": findings, "missing_evidence": missing, "needs_computation": true })
+    json!({ "verdict": verdict, "findings": findings, "missing_evidence": missing, "not_checked": [], "needs_computation": true })
 }
 
 async fn tool_names(
@@ -3224,7 +3224,7 @@ async fn grounded_verify_judgment_claim_keeps_its_confident_verdict() {
 // 011 — a computable pass body: needs_computation set + the compute fields.
 fn grounded_compute_pass(property: &str, op: &str, threshold: i64, literal: Value) -> Value {
     json!({
-        "verdict": "supported", "findings": [], "missing_evidence": [], "needs_computation": true,
+        "verdict": "supported", "findings": [], "missing_evidence": [], "not_checked": [], "needs_computation": true,
         "compute_property": property, "compute_match_literal": literal,
         "compute_operator": op, "compute_threshold": threshold,
     })

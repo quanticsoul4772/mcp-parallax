@@ -13,6 +13,10 @@ arc.
 
 ### Added
 
+* **A supported `grounded_verify` verdict says what it did not establish** — a new `not_checked` result field lists up
+  to 5 things the claim could be read to cover that the evidence did not settle, such as two behaviours that apply at
+  the same time. It comes from the passes that supported the claim, is empty for any other verdict and for one the
+  engine settled, and does not change the verdict. No extra model call. Not yet measured on a live model.
 * **Mutation testing** — a new `Mutants` workflow runs cargo-mutants 27.1.0 on the lines a pull request changes and
   fails on a bug that no test catches; a weekly run (`mutants-report.yml`) reports on `src/grounded/secrets.rs`, `src/grounded/reader.rs` and
   `src/jev/redact.rs`. New tests catch the seven bugs that every earlier test let through in

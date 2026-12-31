@@ -28,6 +28,7 @@ is configured. Sibling of `verify`; distinct from `check`.
   "confidence": 0.0,                 // cross-pass agreement, 0.0..=1.0
   "findings": ["..."],               // collected across passes
   "missing_evidence": ["..."],       // union across passes; [] when complete
+  "not_checked": ["..."],            // what a supported verdict did not establish; at most 5
   "manifest": {
     "entries": [
       { "path": "src/server/record.rs", "start_line": 55, "end_line": 111, "bytes": 1840 }
@@ -46,19 +47,27 @@ is configured. Sibling of `verify`; distinct from `check`.
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "findings", "missing_evidence"],
+  "required": ["verdict", "findings", "missing_evidence", "not_checked"],
   "properties": {
     "verdict": { "type": "string", "enum": ["supported", "refuted"] },
     "findings": { "type": "array", "items": { "type": "string" } },
-    "missing_evidence": { "type": "array", "items": { "type": "string" } }
+    "missing_evidence": { "type": "array", "items": { "type": "string" } },
+    "not_checked": { "type": "array", "items": { "type": "string" } }
   }
 }
 ```
 
-The model authors only `verdict`, `findings`, `missing_evidence`. `confidence`
+The model authors only `verdict`, `findings`, `missing_evidence`, `not_checked`. `confidence`
 and `manifest` are server-assembled and never appear in the model's schema
 (FR-012). Array length caps are enforced by the local validator (the API grammar
 drops length constraints).
+
+`not_checked` is always present. It is filled only when the passes reach
+`supported`, and is empty for `refuted`, `inconclusive` and engine-settled
+verdicts. Entries come only from passes whose own verdict is `supported`: each
+such pass's first entry, then each one's second, and so on, trimmed, without
+blanks or case-insensitive repeats, at most 5. It never changes the verdict. The
+caller should report it with the verdict.
 
 ## Errors (all `invalid_params`, naming the offending locator — FR-009, all-or-nothing)
 

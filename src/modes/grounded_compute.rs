@@ -179,6 +179,7 @@ mod tests {
             verdict: VerdictKind::Supported,
             findings: vec![],
             missing_evidence: vec![],
+            not_checked: vec![],
             needs_computation: true,
             compute_property: property.map(str::to_string),
             compute_match_literal: literal.map(str::to_string),

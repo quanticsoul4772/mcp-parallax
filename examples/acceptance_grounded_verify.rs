@@ -120,6 +120,7 @@ async fn main() {
                 "verdict": "supported",
                 "findings": [],
                 "missing_evidence": ["the definition of telemetry()"],
+                "not_checked": [],
                 "needs_computation": false
             }))))
             .mount(&mock)
@@ -200,7 +201,7 @@ async fn main() {
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&json!({
-                "verdict": "supported", "findings": [], "missing_evidence": [], "needs_computation": false
+                "verdict": "supported", "findings": [], "missing_evidence": [], "not_checked": [], "needs_computation": false
             }))))
             .mount(&mock)
             .await;
@@ -246,6 +247,7 @@ async fn main() {
                 "verdict": "refuted",
                 "findings": ["estimated about 850 lines, fewer than 1000"],
                 "missing_evidence": ["an exact line count, e.g. wc -l"],
+                "not_checked": [],
                 "needs_computation": true
             }))))
             .mount(&mock)
@@ -281,6 +283,7 @@ async fn main() {
                 "verdict": "supported",
                 "findings": [],
                 "missing_evidence": [],
+                "not_checked": [],
                 "needs_computation": true,
                 "compute_property": "lines",
                 "compute_match_literal": null,

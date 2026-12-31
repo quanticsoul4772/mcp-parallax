@@ -302,6 +302,7 @@ async fn grounded_verify_runs_through_the_cli() {
         "verdict": "supported",
         "findings": [],
         "missing_evidence": [],
+        "not_checked": [],
         "needs_computation": false
     })]);
     let out = run_tool(
