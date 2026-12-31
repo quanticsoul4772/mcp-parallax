@@ -20,7 +20,10 @@ pub const VERIFY_DESCRIPTION: &str = "Independently verify a claim. Runs multipl
     verification passes that see only the claim and optional context - never the requester's \
     stance or conversation. Returns a structured verdict: supported or refuted, specific \
     concrete findings (every refutation names the exact error), and a confidence score derived \
-    from cross-pass agreement. Passes judge from the claim, the context and the model's own \
+    from cross-pass agreement. Further model calls report claim_form (testable, absolute or \
+    cannot_fail) for how the claim is worded; when caution is set, report it with the verdict; \
+    claim_to_test, offered for a refuted absolute, is a proposal that is not verified. \
+    Passes judge from the claim, the context and the model's own \
     training knowledge only, so for anything newer than that training (recent releases, \
     versions, current status) pass the evidence as context; without it a true recent fact can \
     be refuted with high confidence. Claim and context together are limited by INPUT_MAX_CHARS. \
@@ -166,6 +169,18 @@ pub struct Verdict {
     pub confidence: f64,
     /// Number of verification passes that completed.
     pub passes: u32,
+    /// How the claim is worded: `testable`, `absolute` or `cannot_fail`; null
+    /// when the check did not answer.
+    pub claim_form: Option<String>,
+    /// A warning about what the verdict is worth for a claim worded this way;
+    /// report it with the verdict. Null when there is nothing to warn about.
+    pub caution: Option<String>,
+    /// A narrower claim worth testing, only for a refuted absolute. A
+    /// proposal: it is not verified.
+    pub claim_to_test: Option<String>,
+    /// Which part of the wording check did not run or gave no answer, and
+    /// why; null otherwise.
+    pub claim_check_skipped: Option<String>,
 }
 
 /// One completed pass reduced to what aggregation needs: verdict, findings, and
@@ -214,7 +229,7 @@ fn build_prompt(template: &str, lens: &str, claim: &str, context: Option<&str>) 
 
 /// Validate input before any model call (FR-007 `invalid_input`; edge cases
 /// 1–2: empty/whitespace rejected, oversize rejected — never silently trimmed).
-fn check_input(params: &VerifyParams, max_claim_chars: usize) -> Result<(), AppError> {
+pub(crate) fn check_input(params: &VerifyParams, max_claim_chars: usize) -> Result<(), AppError> {
     if params.claim.trim().is_empty() {
         return Err(AppError::InvalidInput(
             "claim is empty or whitespace-only".to_string(),
@@ -372,6 +387,11 @@ pub(crate) fn aggregate_core(
             findings,
             confidence,
             passes: passes_completed,
+            // Filled by the `verify` tool alone (`claim_form::run`).
+            claim_form: None,
+            caution: None,
+            claim_to_test: None,
+            claim_check_skipped: None,
         },
         input_tokens,
         output_tokens,

@@ -36,6 +36,7 @@ fn stop_body(json_text: &str) -> Value {
 fn full_registry() -> ModeRegistry {
     let mut registry = ModeRegistry::new();
     crate::modes::verify::register(&mut registry, 3).unwrap();
+    crate::modes::claim_form::register(&mut registry).unwrap();
     crate::modes::unstick::register(&mut registry).unwrap();
     crate::modes::diverge::register(&mut registry, 3).unwrap();
     crate::modes::decide::register(&mut registry).unwrap();
@@ -131,16 +132,28 @@ fn call_site_ops() -> Vec<(String, CorrectiveMode)> {
             .unwrap()
             .clone(),
     ));
+    for (label, id) in [
+        (
+            "verify claim form check (unrouted, borrows Verify's client)",
+            crate::modes::claim_form::CLAIM_FORM_ID,
+        ),
+        (
+            "verify claim narrowing (unrouted, borrows Verify's client)",
+            crate::modes::claim_form::CLAIM_NARROW_ID,
+        ),
+    ] {
+        ops.push((label.to_string(), registry.get(id).unwrap().clone()));
+    }
     ops
 }
 
 /// The list itself is the coverage claim: 12 sites in `CallSite::ALL` order
-/// plus the unrouted consolidation judge, research claim merge and diverge repeat check. If
-/// a 13th site is ever routed, this fails until its mode joins the list.
+/// plus the unrouted consolidation judge, research claim merge, diverge repeat check and
+/// verify's two claim wording calls. If a 13th site is ever routed, this fails until its mode joins the list.
 #[test]
 fn the_op_list_covers_every_site_plus_the_unrouted_modes() {
     let ops = call_site_ops();
-    assert_eq!(ops.len(), CallSite::ALL.len() + 3);
+    assert_eq!(ops.len(), CallSite::ALL.len() + 5);
     for (index, site) in CallSite::ALL.iter().enumerate() {
         assert_eq!(ops[index].0, format!("CallSite::{site:?}"));
     }

@@ -313,6 +313,22 @@ diversity critical ([multiagent debate](https://www.emergentmind.com/papers/2305
 > cannot be judged without the pushback. The exception covers that one
 > question and that turn's user text only, redacted, and sent only with
 > `PARALLAX_JEV_SEND_USER_TEXT=true`; no other Jev question sees user text.
+>
+> **2026-12-31 amendment (claim wording, `verify`).** A verdict and its
+> confidence read the same for a claim that could hardly fail as for a sharp
+> one, and a refuted absolute reads as a refutation of the idea behind it.
+> `verify` now adds `claim_form` (`testable`, `absolute`, `cannot_fail`), a
+> server-written `caution`, and, for a refuted absolute, a narrower
+> `claim_to_test`. A form call that sees only the claim and context runs beside
+> the passes; a narrowing call, which also sees the findings, follows them when
+> needed. So a call costs one more model call, two for a refuted absolute.
+>
+> It is **advice**. It is one model's reading of the wording, not a second
+> verification: the verdict, findings, confidence and the passes' prompt and
+> schema do not change, and `claim_to_test` is never verified. Neither call can
+> fail `verify`; `claim_check_skipped` says what did not run. Only the `verify`
+> tool makes them. How well a real model sorts claims under the shipped prompts,
+> and how much time the calls add, are not yet measured live.
 
 ---
 

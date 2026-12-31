@@ -16,7 +16,11 @@ itself.
 **Status: all corpus layers built — core + memory + research + deterministic + checkpoint + observability.** The server
 speaks MCP over stdio and serves **`verify`** (k parallel stance-blind
 passes, each under a distinct critical lens so disagreement can surface,
-agreement-derived confidence — 010), **`unstick`** (one committed next
+agreement-derived confidence — 010; the tool also says how the claim was
+worded: `claim_form`, a server-written `caution` and, for a refuted absolute,
+an unverified `claim_to_test`, from one more model call beside the passes and a
+second after them for a refuted absolute, advice only, not yet measured live,
+and not made by `verify::run`'s other callers), **`unstick`** (one committed next
 step, single pass), **`diverge`** (k stance-blind passes under distinct
 *generative* lenses — invert/actor/horizon/assumption/class — returning a
 set of distinct problem framings, near-copies dropped in code and rewordings,
@@ -259,7 +263,7 @@ src/
 │   ├── correctives.rs  # the five single-shape corrective handlers (032)
 │   └── record.rs       # RecordGuard: one invocation record per call, on every exit path
 ├── client/           # AnthropicClient, VoyageClient (embeddings), ExaClient (search + page text)
-├── modes/            # mode registry + verify (per-pass lenses, 010) / unstick / diverge (generative lenses + repeats dropped in code and by one comparison call, 012) / decide (scored in both option orders → average, argmax + margin confidence + spread, 013) / elicit (wrong-objective: surface objective + preferences, optional memory recall, 014) / grounded_verify (010 abstain → 011 compute-settle: count line/byte/match over read bytes, arithmetic engine decides, executed form)
+├── modes/            # mode registry + verify (per-pass lenses, 010) / claim_form (verify's wording check: form and narrowing calls) / unstick / diverge (generative lenses + repeats dropped in code and by one comparison call, 012) / decide (scored in both option orders → average, argmax + margin confidence + spread, 013) / elicit (wrong-objective: surface objective + preferences, optional memory recall, 014) / grounded_verify (010 abstain → 011 compute-settle: count line/byte/match over read bytes, arithmetic engine decides, executed form)
 ├── deterministic/    # check: translate -> execute (evalexpr/Z3) -> assembled verdict
 ├── memory/           # Memory/Kind/Trust, pure ranking, save/recall/forget logic
 ├── research/         # five-phase pipeline, pure verdict/grounding
