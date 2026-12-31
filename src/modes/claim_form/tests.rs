@@ -185,6 +185,25 @@ fn only_a_refuted_absolute_is_narrowed_and_the_cautions_follow_the_table() {
     }
 }
 
+#[test]
+fn a_cannot_fail_caution_depends_on_the_verdict_and_keeps_the_reason() {
+    for (refuted, sentence) in [(true, CANNOT_FAIL_REFUTED), (false, CANNOT_FAIL)] {
+        for narrowed in [true, false] {
+            let case = (refuted, narrowed);
+            assert_eq!(
+                caution(ClaimForm::CannotFail, refuted, " why ", narrowed),
+                Some(format!("{sentence} The form check's reason: why")),
+                "{case:?}"
+            );
+            assert_eq!(
+                caution(ClaimForm::CannotFail, refuted, "  ", narrowed).as_deref(),
+                Some(sentence),
+                "{case:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn failed_passes_keep_the_tokens_of_a_finished_form_call() {
     let client = Timed::new(0, "testable", 0);
