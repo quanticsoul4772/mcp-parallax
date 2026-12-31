@@ -140,6 +140,11 @@ contradict) the stated preference — the caller's leaning does not dominate the
 - **FR-004**: The server MUST **deduplicate** near-identical perspectives across passes
   using **deterministic, server-side** logic (no model dedup/synthesis hop), returning a
   set of materially distinct framings rather than reworded restatements (clarification).
+  *Amended 2026-12-30* (the owner's item "drop repeats when merging"): word overlap let one
+  idea through four times in different words, so **one** model call now also merges between
+  lenses. Near-copies are still found in code. Of two framings that repeat each other the
+  earlier stays, every dropped one MUST be reported with the text it repeats, and a failed
+  or unusable comparison MUST keep the framings and say so. The passes stay independent.
 - **FR-005**: `Diverge` MUST be **stance-blind**: a pass sees only the problem statement
   and optional neutral context — never the caller's preferred framing, stance, identity,
   or conversation history (blindness is structural, as in `verify`).
@@ -156,9 +161,10 @@ contradict) the stated preference — the caller's leaning does not dominate the
 - **FR-010** (2026-12-30): `Diverge` MUST accept an optional `already_have` list. Passes are
   told not to repeat it, framings that repeat or reword an entry MUST be dropped and
   reported with the entry they repeat, and when nothing new remains the result MUST be an
-  empty list with a reason. Rewordings are found by **one** model call; this is the one
-  exception to FR-004's "no model hop", which still holds between passes. The list reaches
+  empty list with a reason. Rewordings are found by **one** model call. The list reaches
   a pass as neutral ideas, with nothing about which one the caller prefers (FR-005).
+  *Amended 2026-12-30:* that call is the same one FR-004 now uses between lenses, never a
+  second one. It is made when two or more framings are left, or one or more with a list.
 - **FR-011** (2026-12-30): Every number a returned perspective states MUST carry the
   phrase(s) of `problem` or `context` it came from, or a mark that there is none. The
   server finds the numbers and checks each phrase against the text; whether the phrase was

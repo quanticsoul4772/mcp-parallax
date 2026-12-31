@@ -6,15 +6,15 @@
 //! goal, change the actor, shift the horizon, deny the load-bearing assumption,
 //! reframe the problem class), so the passes are pushed off the anchored frame in
 //! different directions. The server labels each perspective with its lens and
-//! returns the **deterministically deduplicated** set — the divergence
-//! counterpart to `verify`'s convergence. It reuses `verify`'s ensemble
-//! orchestration and lens pattern but **not** its verdict aggregation (there is
-//! no verdict to converge on): it collects and dedups, it does not vote.
+//! returns the set with repeats dropped — the divergence counterpart to
+//! `verify`'s convergence. It reuses `verify`'s ensemble orchestration and lens
+//! pattern but **not** its verdict aggregation (there is no verdict to converge
+//! on): it collects and drops repeats, it does not vote.
 //!
-//! Two additions of 2026-12-30: ideas the caller passes in `already_have` are
-//! kept out of the answer ([`repeats`]), and every number a framing states
-//! comes back with the caller's words it was taken from, or marked as having
-//! none ([`numbers`]).
+//! Repeats are near-copies found in code and rewordings found by one model call,
+//! between the lenses and against the ideas the caller passes in `already_have`
+//! ([`repeats`]). Every number a framing states comes back with the caller's
+//! words it was taken from, or marked as having none ([`numbers`]).
 
 mod numbers;
 mod repeats;
@@ -143,7 +143,9 @@ pub struct DivergeParams {
     /// Ideas or framings you already have, one per entry. The passes are told
     /// not to repeat them, and a framing that only rewords one is dropped and
     /// listed in `left_out`. State them neutrally, without saying which you
-    /// prefer. Adds one model call, which compares the framings with this list.
+    /// prefer. The one comparison call, which also drops framings that repeat
+    /// each other, compares them with this list too; with a list it is made
+    /// even when only one framing is left.
     #[serde(default)]
     pub already_have: Option<Vec<String>>,
     /// Reasoning effort for this call alone. Omit to use the deployment's
@@ -203,8 +205,7 @@ pub struct Perspective {
     pub numbers: Vec<NumberSource>,
 }
 
-/// A lens that ran but added nothing to `perspectives` because of the ideas in
-/// `already_have`.
+/// A lens that ran but added nothing to `perspectives`.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct LeftOut {
     /// The lens name.
@@ -213,7 +214,8 @@ pub struct LeftOut {
     pub reason: String,
     /// The dropped framing; null when the lens returned none.
     pub framing: Option<String>,
-    /// The `already_have` idea the framing repeats; null when it returned none.
+    /// The text of the `already_have` idea, or of the other lens's framing,
+    /// that the dropped framing repeats; null when the lens returned none.
     pub repeats: Option<String>,
 }
 
@@ -221,16 +223,20 @@ pub struct LeftOut {
 /// framings. No verdict, no confidence: `diverge` scatters, it does not converge.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct DivergeResult {
-    /// The deduplicated perspectives, in pass order (≤ k distinct). Empty only
-    /// when nothing was new compared with `already_have`.
+    /// The deduplicated perspectives, in pass order (≤ k distinct): a framing
+    /// that repeats an earlier lens's is in `left_out` instead. Empty only when
+    /// nothing was new compared with `already_have`.
     pub perspectives: Vec<Perspective>,
     /// Why `perspectives` is empty; null when it is not.
     pub nothing_new_reason: Option<String>,
-    /// Lenses left out because of `already_have`. Always empty without it.
+    /// Lenses that ran but have no perspective: the framing repeated another
+    /// lens's or an `already_have` idea, or the lens found nothing beyond that
+    /// list.
     pub left_out: Vec<LeftOut>,
-    /// Why the framings were not compared with `already_have` for rewordings:
-    /// the extra call failed, so a perspective may repeat an idea. Null when
-    /// the comparison ran or was not needed.
+    /// Why the framings were not compared for rewordings, with each other or
+    /// with `already_have`: the comparison call failed, so a perspective may
+    /// repeat another or a listed idea. Null when the comparison ran or was not
+    /// needed.
     pub repeat_check_skipped: Option<String>,
     /// Number of passes that completed.
     pub passes: u32,
@@ -274,7 +280,7 @@ pub fn register(registry: &mut ModeRegistry, ensemble_k: u8) -> Result<(), AppEr
         .map_err(|e| AppError::ValidationFailure(format!("schema serialization: {e}")))?;
     registry.register(
         REPEATS_MODE_ID,
-        "Internal: names the diverge framings that repeat an idea the caller already has.",
+        "Internal: names the diverge framings that repeat each other or a listed idea.",
         repeats::REPEATS_PROMPT_TEMPLATE,
         schema,
         1,
@@ -351,9 +357,9 @@ fn check_input(params: &DivergeParams, max_chars: usize) -> Result<(), AppError>
     Ok(())
 }
 
-/// Run one Diverge invocation: k parallel lensed passes, then collect + dedup,
-/// then, when the caller listed ideas, drop the framings that repeat one.
-/// `repeats_mode` is the [`REPEATS_MODE_ID`] mode.
+/// Run one Diverge invocation: k parallel lensed passes, then collect them and
+/// drop the framings that repeat each other or a listed idea. `repeats_mode` is
+/// the [`REPEATS_MODE_ID`] mode.
 ///
 /// # Errors
 ///
@@ -392,9 +398,6 @@ pub async fn run(
         params.context.as_deref().unwrap_or_default(),
     ];
     let mut run = aggregate(passes, &sources)?;
-    if ideas.is_empty() {
-        return Ok(run);
-    }
     let framings = std::mem::take(&mut run.result.perspectives);
     let compared = repeats::drop_repeats(client, repeats_mode, framings, &ideas).await;
     run.result.perspectives = compared.kept;
@@ -410,9 +413,14 @@ pub async fn run(
 
 /// Say why a run has no perspective, from what the lenses did.
 fn nothing_new_reason(result: &DivergeResult, k: u8) -> String {
-    let repeated = result.left_out.iter().filter(|l| l.repeats.is_some());
-    let repeated = repeated.count();
-    let declined = result.left_out.len() - repeated;
+    let repeats = result.left_out.iter().filter(|l| l.repeats.is_some());
+    let listed = repeats.clone().filter(|l| l.reason == repeats::IDEA_REASON);
+    let (repeats, listed) = (repeats.count(), listed.count());
+    let declined = result.left_out.len() - repeats;
+    let between = match repeats - listed {
+        0 => String::new(),
+        others => format!(", {others} repeated another lens's framing"),
+    };
     let failed = u32::from(k).saturating_sub(result.passes);
     let failures = if failed > 0 {
         format!(" {failed} other pass(es) failed.")
@@ -420,8 +428,9 @@ fn nothing_new_reason(result: &DivergeResult, k: u8) -> String {
         String::new()
     };
     format!(
-        "Nothing new compared with already_have: {repeated} distinct framing(s) repeated a \
-         listed idea and {declined} lens(es) found nothing to add; left_out has the details.{failures}"
+        "Nothing new compared with already_have: {listed} framing(s) repeated a listed \
+         idea{between} and {declined} lens(es) found nothing to add; left_out has the \
+         details.{failures}"
     )
 }
 
@@ -451,8 +460,8 @@ async fn one_pass(
     Ok((pass, completion.input_tokens, completion.output_tokens))
 }
 
-/// Collect each completed pass's perspective (labeled by its lens index), dedup
-/// deterministically, and assemble the result (research D5). Zero completed →
+/// Collect each completed pass's perspective (labeled by its lens index) and
+/// assemble the result, repeats still in it (research D5). Zero completed →
 /// the dominant failure class; no quorum, no verdict. `sources` are the texts a
 /// framing's numbers may come from.
 fn aggregate(
@@ -510,7 +519,6 @@ fn aggregate(
 
     #[allow(clippy::cast_possible_truncation)] // bounded by k: u8
     let passes_completed = (perspectives.len() + left_out.len()) as u32;
-    let perspectives = dedup(perspectives);
 
     Ok(DivergeRun {
         result: DivergeResult {
@@ -524,25 +532,6 @@ fn aggregate(
         input_tokens,
         output_tokens,
     })
-}
-
-/// Deterministic dedup (research D4): collapse perspectives whose normalized
-/// `framing` token sets have Jaccard ≥ [`DEDUP_THRESHOLD`], keeping the earlier
-/// (lower-index) one. Keys on `framing` only — the perspective's identity.
-fn dedup(perspectives: Vec<Perspective>) -> Vec<Perspective> {
-    let mut kept: Vec<Perspective> = Vec::new();
-    let mut kept_tokens: Vec<HashSet<String>> = Vec::new();
-    for p in perspectives {
-        let tokens = normalize(&p.framing);
-        let is_dup = kept_tokens
-            .iter()
-            .any(|prior| jaccard(&tokens, prior) >= DEDUP_THRESHOLD);
-        if !is_dup {
-            kept_tokens.push(tokens);
-            kept.push(p);
-        }
-    }
-    kept
 }
 
 /// Normalize a framing into a token set: lowercase, split on non-alphanumeric,
@@ -720,10 +709,16 @@ mod tests {
                 numbers: Vec::new(),
             },
         ];
-        let out = dedup(input);
+        let (out, dropped) = repeats::drop_near_copies(input, &[]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].lens, "invert"); // the earlier of the near-identical pair
         assert_eq!(out[1].lens, "class");
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].lens, "actor");
+        assert_eq!(
+            dropped[0].repeats.as_deref(),
+            Some("More steps actually build user trust")
+        );
     }
 
     #[test]
@@ -780,6 +775,7 @@ mod tests {
             Ok(persp("invert framing", "impl a")),
             Ok(persp("actor framing", "impl b")),
             Ok(persp("horizon framing", "impl c")),
+            Ok(json!({ "repeats": [] })),
         ]);
         let out = run(&client, &mode, &repeats_mode(), &params("p", None), 50_000)
             .await
@@ -790,7 +786,8 @@ mod tests {
         assert_eq!(out.result.perspectives[1].lens, "actor");
         assert_eq!(out.result.perspectives[2].lens, "horizon");
         assert_eq!(out.result.lenses_not_run, ["assumption", "class"]);
-        assert_eq!(out.input_tokens, 300);
+        assert!(out.result.repeat_check_skipped.is_none());
+        assert_eq!(out.input_tokens, 400, "three passes and the comparison");
     }
 
     /// At or past the lens count nothing is left out, and a failed pass does not
@@ -971,12 +968,12 @@ mod tests {
         for (script, expected, tokens) in [
             (
                 declines,
-                "0 distinct framing(s) repeated a listed idea and 1 lens(es)",
+                "0 framing(s) repeated a listed idea and 1 lens(es)",
                 100,
             ),
             (
                 repeats,
-                "1 distinct framing(s) repeated a listed idea and 1 lens(es)",
+                "1 framing(s) repeated a listed idea and 1 lens(es)",
                 300,
             ),
         ] {
@@ -998,8 +995,36 @@ mod tests {
         }
     }
 
-    /// Without a list there is no comparison call, and an empty framing is
-    /// still a failed pass even with a reason.
+    /// An empty answer counts each kind of repeat apart.
+    #[tokio::test]
+    async fn the_reason_tells_a_listed_idea_from_another_lens() {
+        let client = scripted_client(vec![
+            Ok(persp("a rush", "x")),
+            Ok(persp("strike before they build", "x")),
+            Ok(json!({ "repeats": ["F1=I1", "F2=F1"] })),
+        ]);
+        let run = run(
+            &client,
+            &test_mode(2),
+            &repeats_mode(),
+            &having(&["go early"]),
+            50_000,
+        )
+        .await
+        .unwrap();
+        assert!(run.result.perspectives.is_empty());
+        let reason = run.result.nothing_new_reason.unwrap();
+        assert!(
+            reason.contains(
+                "1 framing(s) repeated a listed idea, 1 repeated another lens's framing \
+                 and 0 lens(es)"
+            ),
+            "{reason}"
+        );
+    }
+
+    /// With one framing and no list there is no comparison call, and an empty
+    /// framing is still a failed pass even with a reason.
     #[tokio::test]
     async fn without_ideas_nothing_changes() {
         for params in [params("p", None), having(&[" "])] {

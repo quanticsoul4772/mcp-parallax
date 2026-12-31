@@ -36,9 +36,19 @@ set of distinct framings. No verdict, no gate.
 A pass given `already_have` ideas may return an empty `framing` with its reason in
 `nothing_new`. Without ideas an empty `framing` is a failed pass.
 
-With a non-empty `already_have`, one more call compares the framings with the ideas and
-returns `{ "repeats": ["F2=I5"] }` (framing 2 repeats idea 5). A reply that names nothing
-listed is rejected whole.
+## The comparison call
+
+After the near-copies are dropped in code, **one** more call compares what is left: the
+framings with each other and, when `already_have` is given, with the listed ideas. It is
+made when two or more framings are left, or one or more with a list; otherwise there is no
+call. It returns `{ "repeats": ["F2=I5", "F4=F1"] }` (framing 2 repeats idea 5, framing 4
+repeats framing 1), both numbered from 1 in the order listed.
+
+- Of two framings the earlier stays, whichever way round the pair is written. A framing
+  that repeats a dropped framing is dropped too.
+- A framing that repeats both an idea and a framing is reported with the idea.
+- A reply with any entry that names something not listed, or a framing equal to itself, is
+  rejected whole. Without ideas, `I1` is not listed.
 
 The lens is **not** in the schema — the server assigns `LENSES[i % len]` to pass `i` and
 labels the perspective with it (FR-003).
@@ -59,6 +69,8 @@ labels the perspective with it (FR-003).
   "left_out": [
     { "lens": "actor", "reason": "repeats an idea in already_have",
       "framing": "...", "repeats": "the listed idea" },
+    { "lens": "horizon", "reason": "repeats the framing of the invert lens",
+      "framing": "...", "repeats": "the invert lens's framing" },
     { "lens": "class", "reason": "the pass's own reason", "framing": null, "repeats": null }
   ],
   "repeat_check_skipped": null,
@@ -68,13 +80,16 @@ labels the perspective with it (FR-003).
 ```
 
 - `perspectives`: the **deduplicated** set, in pass order, ≤ `k` distinct (FR-004). Near-
-  identical framings (token-Jaccard ≥ 0.8) are collapsed, earliest kept.
+  identical framings (token-Jaccard ≥ 0.8) are dropped in code, rewordings by the
+  comparison call; the earliest is kept.
 - `numbers`: every number the framing or implication states. A phrase is listed only if it
   occurs in `problem` or `context` and holds that number there. The server does not judge
   whether the phrase was read correctly.
-- `left_out`: lenses that added nothing because of `already_have`. `nothing_new_reason` is
-  set exactly when `perspectives` is empty.
-- `repeat_check_skipped`: why the comparison call failed; the framings were then kept.
+- `left_out`: every lens that ran and has no perspective: its framing repeated another
+  lens's or a listed idea (`repeats` holds that text), or it found nothing beyond the list.
+  `nothing_new_reason` is set exactly when `perspectives` is empty, which needs a list.
+- `repeat_check_skipped`: why the comparison call failed; the framings it was to compare
+  were then kept.
 - `passes`: how many passes completed, including those that found nothing new.
 - `lenses_not_run`: lenses never assigned to a pass because the pass count was below the
   number of lenses, in lens order. Empty when all were assigned; a lens whose pass failed
@@ -101,7 +116,7 @@ labels the perspective with it (FR-003).
 
 - The per-pass schema is flat + closed; the output is server-assembled.
 - Stance-blind: only `problem`, optional `context` and the `already_have` ideas reach a pass.
-- Dedup between passes is deterministic and server-side (no model/embedder hop). Only the
-  comparison with `already_have` uses a model call.
+- At most one comparison call per invocation, covering both the listed ideas and the
+  framings among themselves. The passes stay parallel and independent.
 - Output is a set of framings — never a verdict or a single committed step.
 - Always in the catalog; no env gate (FR-009).

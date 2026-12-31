@@ -83,7 +83,7 @@ The environment namespaces above set the **defaults**. A calling model can overr
 |---|---|---|
 | `effort` | `verify` `unstick` `diverge` `decide` `elicit` `grounded_verify` `check` | Any level, case-insensitive (`"Medium"` works; the schema shows the lowercase canonical spellings); unknown values are rejected by name |
 | `passes` | `verify` `diverge` `grounded_verify` | **Lowering only** — above the configured count is an error naming the ceiling. The count is `VERIFY_ENSEMBLE_K` for `verify` and `grounded_verify`, and `DIVERGE_ENSEMBLE_K` for `diverge`, where a lower value leaves out the last lenses and the result lists them in `lenses_not_run` |
-| `already_have` | `diverge` | Ideas to keep out of the answer. A non-empty list adds **one model call** on the `DIVERGE` call site, which compares the framings with the list; it is not made when no framing is left to compare |
+| `already_have` | `diverge` | Ideas to keep out of the answer. `diverge` makes **one comparison call** on the `DIVERGE` call site, with or without this list, when two or more framings are left to compare; a non-empty list is compared in that same call, and makes it run for a single framing too. No call is made when no framing is left |
 | `constraints.concurrency` | `research` | **Lowering only** — above the ceiling is reduced to it, and the run proceeds |
 | `limit` | `recall` | Any value in range |
 | `depth`, `constraints.*` | `research` | Any value in range |
