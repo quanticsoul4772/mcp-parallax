@@ -3358,6 +3358,7 @@ fn diverge_call(problem: &str, context: Option<&str>) -> CallToolRequestParams {
 
 fn diverge_pass(framing: &str, implication: &str) -> Value {
     json!({
+        "common_framing": "",
         "framing": framing,
         "implication": implication,
         "number_phrases": [],
@@ -3582,6 +3583,7 @@ async fn diverge_keeps_listed_ideas_out_and_names_number_sources() {
         .and(body_string_contains("Change whose problem"))
         .and(body_string_contains("- drop the optional screens"))
         .respond_with(ResponseTemplate::new(200).set_body_json(end_turn(&json!({
+            "common_framing": "",
             "framing": "Support answers the questions that 9 screens fail to.",
             "implication": "Fix the 2 worst screens.",
             "number_phrases": ["onboarding has 9 screens"],

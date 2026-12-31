@@ -50,6 +50,7 @@ fn ok(value: &Value) -> ResponseTemplate {
 
 fn pass(framing: &str, phrases: &[&str]) -> Value {
     json!({
+        "common_framing": "",
         "framing": framing,
         "implication": "It changes the plan.",
         "number_phrases": phrases,

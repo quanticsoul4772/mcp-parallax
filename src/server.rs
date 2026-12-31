@@ -735,8 +735,9 @@ impl Parallax {
         problem it is, shift the time horizon, deny the load-bearing assumption, reframe the \
         problem class), and returns a deduplicated set of genuinely different framings - each a \
         one-line reframing plus what it changes, labeled with the angle that produced it. Pass \
-        the ideas you already have in already_have and they are kept out of the answer. Each \
-        number a framing states comes with a phrase of your text that holds it, or is \
+        the ideas you already have in already_have and they are kept out of the answer. \
+        common_framing is the obvious reframing the angles were told to move away from, shown \
+        only without already_have. Each number a framing states comes with a phrase of your text that holds it, or is \
         marked unsourced. Use when you are anchored or tunnel-visioned and need real \
         alternatives, not a more confident version of the framing you already hold. To judge \
         whether a claim is true use verify; to commit to one next step use unstick."

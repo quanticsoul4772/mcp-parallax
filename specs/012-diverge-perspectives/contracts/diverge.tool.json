@@ -1,5 +1,5 @@
 {
-  "$comment": "MCP tool contract for `diverge`. inputSchema/outputSchema are what the server advertises in its tool catalog. k stance-blind passes under distinct generative lenses; the server drops repeats (near-copies in code, rewordings by one model call) and labels each framing with its lens. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately. 2026-12-30: `already_have`, `numbers`, `nothing_new_reason`, `left_out` and `repeat_check_skipped` added. Later the same day `left_out` and `repeat_check_skipped` also came to cover repeats between lenses; no field changed. None of `problem`, `context` and `already_have` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the three fields **combined**, since all reach the prompt (052; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
+  "$comment": "MCP tool contract for `diverge`. inputSchema/outputSchema are what the server advertises in its tool catalog. k stance-blind passes under distinct generative lenses; the server drops repeats (near-copies in code, rewordings by one model call) and labels each framing with its lens. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately. 2026-12-30: `already_have`, `numbers`, `nothing_new_reason`, `left_out` and `repeat_check_skipped` added. Later the same day `left_out` and `repeat_check_skipped` also came to cover repeats between lenses; no field changed. Later still `common_framing` added to the output. None of `problem`, `context` and `already_have` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the three fields **combined**, since all reach the prompt (052; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
   "name": "diverge",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -178,6 +178,13 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "The aggregated tool output (data-model.md) \u2014 the deduplicated set of distinct\nframings. No verdict, no confidence: `diverge` scatters, it does not converge.",
     "properties": {
+      "common_framing": {
+        "description": "The obvious reframing, which every pass was told to move away from: the\nfirst one a completed pass stated, in lens order. It is not a\nperspective and is not compared for repeats. Null when `already_have`\nwas given, or when no pass stated one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "left_out": {
         "description": "Lenses that ran but have no perspective: the framing repeated another\nlens's or an `already_have` idea, or the lens found nothing beyond that\nlist.",
         "items": {

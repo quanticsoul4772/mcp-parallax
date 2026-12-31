@@ -11,6 +11,11 @@
 //! pattern but **not** its verdict aggregation (there is no verdict to converge
 //! on): it collects and drops repeats, it does not vote.
 //!
+//! Each pass first writes the framing anyone would give, whatever their angle,
+//! and then has to give a different one, so the lenses do not all land on the
+//! obvious idea. The result shows that common framing once, unless the caller
+//! passed ideas of its own.
+//!
 //! Repeats are near-copies found in code and rewordings found by one model call,
 //! between the lenses and against the ideas the caller passes in `already_have`
 //! ([`repeats`]). Every number a framing states comes back with the caller's
@@ -39,9 +44,10 @@ pub const DIVERGE_DESCRIPTION: &str = "Break out of a single framing of a proble
     goal, change whose problem it is, shift the time horizon, deny the load-bearing assumption, \
     reframe the problem class), and returns a deduplicated set of genuinely different framings - \
     each a one-line reframing plus what it changes, labeled with the angle that produced it. \
-    Pass the ideas you already have in already_have and they are kept out of the answer. Each \
-    number a framing states comes with a phrase of your text that holds it, or is marked \
-    unsourced. Use when you are anchored or tunnel-visioned and need real alternatives, not a \
+    Pass the ideas you already have in already_have and they are kept out of the answer. \
+    common_framing is the obvious reframing the angles were told to move away from, shown only \
+    without already_have. Each number a framing states comes with a phrase of your text that \
+    holds it, or is marked unsourced. Use when you are anchored or tunnel-visioned and need real alternatives, not a \
     more confident version of the framing you already hold. To judge whether a claim is true use \
     verify; to commit to one next step use unstick.";
 
@@ -58,8 +64,12 @@ const PROMPT_TEMPLATE: &str = "You are helping someone who is stuck on ONE frami
     problem:\n<<lens>>\n\
     \n\
     Rules:\n\
-    1. Produce ONE genuinely different framing of the problem under this lens — a reframing the \
-    person locked on the obvious reading would not have reached on their own.\n\
+    1. First write `common_framing`: one self-contained sentence, the reframing of this problem \
+    that most reviewers would offer whatever their angle, with no numbers in it. Then produce ONE \
+    genuinely different framing of the problem under this lens — a reframing the person locked on \
+    the obvious reading would not have reached on their own. It must rest on a different central \
+    insight than `common_framing` and lead to a different kind of action. Other passes see the \
+    same problem through other angles, so give what only this angle finds.\n\
     2. `framing`: one self-contained sentence stating the alternative framing.\n\
     3. `implication`: one self-contained sentence on what this framing changes or what it would \
     mean to act on it.\n\
@@ -179,6 +189,10 @@ pub struct DivergeParams {
 /// server assigns and labels it by pass index (FR-003).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct DivergePass {
+    /// The framing of this problem that anyone would give, whatever their
+    /// angle. The name sorts before `framing` in the schema, so the model
+    /// writes it first.
+    pub common_framing: String,
     /// The one-line reframing of the problem under this pass's lens.
     pub framing: String,
     /// What this framing changes / its key consequence.
@@ -229,6 +243,11 @@ pub struct DivergeResult {
     pub perspectives: Vec<Perspective>,
     /// Why `perspectives` is empty; null when it is not.
     pub nothing_new_reason: Option<String>,
+    /// The obvious reframing, which every pass was told to move away from: the
+    /// first one a completed pass stated, in lens order. It is not a
+    /// perspective and is not compared for repeats. Null when `already_have`
+    /// was given, or when no pass stated one.
+    pub common_framing: Option<String>,
     /// Lenses that ran but have no perspective: the framing repeated another
     /// lens's or an `already_have` idea, or the lens found nothing beyond that
     /// list.
@@ -398,6 +417,10 @@ pub async fn run(
         params.context.as_deref().unwrap_or_default(),
     ];
     let mut run = aggregate(passes, &sources)?;
+    // It could be one of the listed ideas, which are kept out of the answer.
+    if !ideas.is_empty() {
+        run.result.common_framing = None;
+    }
     let framings = std::mem::take(&mut run.result.perspectives);
     let compared = repeats::drop_repeats(client, repeats_mode, framings, &ideas).await;
     run.result.perspectives = compared.kept;
@@ -471,6 +494,7 @@ fn aggregate(
     let mut perspectives: Vec<Perspective> = Vec::new();
     let mut left_out: Vec<LeftOut> = Vec::new();
     let mut failures: Vec<AppError> = Vec::new();
+    let mut common_framing: Option<String> = None;
     let (mut input_tokens, mut output_tokens) = (0_u64, 0_u64);
     // Pass i takes lens i, so the lenses past the pass count were never assigned.
     let lenses_not_run = LENSES
@@ -483,6 +507,11 @@ fn aggregate(
         match pass {
             Ok((p, inp, out)) => {
                 let lens = LENSES[i % LENSES.len()].name;
+                common_framing = common_framing.or_else(|| {
+                    Some(p.common_framing.trim())
+                        .filter(|common| !common.is_empty())
+                        .map(ToString::to_string)
+                });
                 if p.framing.trim().is_empty() {
                     // Only a pass that gave its reason gets here (`one_pass`).
                     left_out.push(LeftOut {
@@ -524,6 +553,7 @@ fn aggregate(
         result: DivergeResult {
             perspectives,
             nothing_new_reason: None,
+            common_framing,
             left_out,
             repeat_check_skipped: None,
             passes: passes_completed,
@@ -613,6 +643,7 @@ mod tests {
 
     fn persp(framing: &str, implication: &str) -> Value {
         json!({
+            "common_framing": "",
             "framing": framing,
             "implication": implication,
             "number_phrases": [],
@@ -922,7 +953,13 @@ mod tests {
     }
 
     fn declined(why: &str) -> Value {
-        json!({ "framing": "", "implication": "", "number_phrases": [], "nothing_new": why })
+        json!({
+            "common_framing": "",
+            "framing": "",
+            "implication": "",
+            "number_phrases": [],
+            "nothing_new": why
+        })
     }
 
     /// One pass finds something, one rewords a listed idea, one has nothing.
@@ -1055,11 +1092,83 @@ mod tests {
         assert!(matches!(err, AppError::InvalidInput(_)), "{err}");
     }
 
+    // ---- the common framing ------------------------------------------------
+
+    fn stating(common: &str, framing: &str) -> Value {
+        let mut pass = persp(framing, "impl");
+        pass["common_framing"] = json!(common);
+        pass
+    }
+
+    async fn common_of(script: Vec<Value>, params: &DivergeParams) -> DivergeResult {
+        let k = u8::try_from(script.len()).unwrap();
+        let mut script: Vec<Result<Value, AppError>> = script.into_iter().map(Ok).collect();
+        script.push(Ok(json!({ "repeats": [] })));
+        let client = scripted_client(script);
+        run(&client, &test_mode(k), &repeats_mode(), params, 50_000)
+            .await
+            .unwrap()
+            .result
+    }
+
+    /// A blank one is passed over, and so is the one of a failed pass (empty
+    /// framing).
+    #[tokio::test]
+    async fn the_first_common_framing_of_a_completed_pass_is_returned_trimmed() {
+        let result = common_of(
+            vec![
+                stating("From a failed pass.", " "),
+                stating(" \n ", "a capacity problem"),
+                stating("  Hire more people. ", "a handover problem"),
+                stating("Buy a better tool.", "a habit problem"),
+            ],
+            &params("p", None),
+        )
+        .await;
+        assert_eq!(result.common_framing.as_deref(), Some("Hire more people."));
+        assert_eq!(result.passes, 3);
+    }
+
+    #[tokio::test]
+    async fn no_stated_common_framing_is_null_and_still_serialized() {
+        let result = common_of(vec![stating("  ", "a framing")], &params("p", None)).await;
+        assert!(result.common_framing.is_none());
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(wire.get("common_framing"), Some(&Value::Null));
+    }
+
+    /// A perspective that says the same as the common framing is kept.
+    #[tokio::test]
+    async fn the_common_framing_is_not_compared_for_repeats() {
+        let result = common_of(
+            vec![stating("Hire more people.", "Hire more people.")],
+            &params("p", None),
+        )
+        .await;
+        assert_eq!(result.perspectives.len(), 1);
+        assert!(result.left_out.is_empty());
+        assert_eq!(result.common_framing.as_deref(), Some("Hire more people."));
+    }
+
+    /// Only a non-blank idea hides it.
+    #[tokio::test]
+    async fn listed_ideas_hide_the_common_framing() {
+        for (ideas, shown) in [(["go early"], false), ([" "], true)] {
+            let result = common_of(
+                vec![stating("Hire more people.", "a framing")],
+                &having(&ideas),
+            )
+            .await;
+            assert_eq!(result.common_framing.is_some(), shown, "{ideas:?}");
+        }
+    }
+
     // ---- number sources ----------------------------------------------------
 
     #[tokio::test]
     async fn each_number_carries_its_phrase_or_a_mark() {
         let client = scripted_client(vec![Ok(json!({
+            "common_framing": "",
             "framing": "Robots refill 10 paint per turn",
             "implication": "so 40 paint takes four turns",
             "number_phrases": ["refilling has a cooldown of 10", "a tank of 40 paint"],

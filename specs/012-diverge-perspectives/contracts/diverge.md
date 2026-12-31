@@ -23,8 +23,9 @@ set of distinct framings. No verdict, no gate.
 ```json
 {
   "type": "object", "additionalProperties": false,
-  "required": ["framing", "implication", "number_phrases"],
+  "required": ["common_framing", "framing", "implication", "number_phrases"],
   "properties": {
+    "common_framing": { "type": "string" },
     "framing": { "type": "string" },
     "implication": { "type": "string" },
     "number_phrases": { "type": "array", "items": { "type": "string" } },
@@ -32,6 +33,11 @@ set of distinct framings. No verdict, no gate.
   }
 }
 ```
+
+A pass writes `common_framing` first (the schema lists it before `framing`): the framing of
+this problem most reviewers would offer whatever their angle, with no numbers in it. Its
+`framing` must then rest on a different central insight and lead to a different kind of
+action.
 
 A pass given `already_have` ideas may return an empty `framing` with its reason in
 `nothing_new`. Without ideas an empty `framing` is a failed pass.
@@ -66,6 +72,7 @@ labels the perspective with it (FR-003).
     // ... up to one per lens
   ],
   "nothing_new_reason": null,
+  "common_framing": "...",
   "left_out": [
     { "lens": "actor", "reason": "repeats an idea in already_have",
       "framing": "...", "repeats": "the listed idea" },
@@ -82,6 +89,10 @@ labels the perspective with it (FR-003).
 - `perspectives`: the **deduplicated** set, in pass order, ≤ `k` distinct (FR-004). Near-
   identical framings (token-Jaccard ≥ 0.8) are dropped in code, rewordings by the
   comparison call; the earliest is kept.
+- `common_framing`: always present. The first completed pass's non-blank `common_framing`
+  in lens order, trimmed. Null when `already_have` had a non-blank entry (it could be one of
+  the listed ideas), or when no pass stated one. It is not a perspective and takes no part
+  in the repeat comparison. It costs no extra model call.
 - `numbers`: every number the framing or implication states. A phrase from the pass is
   listed only if it occurs in `problem` or `context` and holds that number there. When none
   is, and `problem` and `context` together state the number exactly once, with the same `%`
@@ -112,9 +123,10 @@ labels the perspective with it (FR-003).
 > is, shift the time horizon, deny the load-bearing assumption, reframe the problem
 > class), and returns a deduplicated set of genuinely different framings — each a one-line
 > reframing plus what it changes, labeled with the angle that produced it. Pass the ideas
-> you already have in already_have and they are kept out of the answer. Each number a
-> framing states comes with a phrase of your text that holds it, or is marked
-> unsourced. Use when you are anchored or tunnel-visioned and need real alternatives, not a
+> you already have in already_have and they are kept out of the answer. common_framing
+> is the obvious reframing the angles were told to move away from, shown only without
+> already_have. Each number a framing states comes with a phrase of your text that holds
+> it, or is marked unsourced. Use when you are anchored or tunnel-visioned and need real alternatives, not a
 > more confident version of the framing you already hold. For judging whether a claim is true use `verify`; for
 > committing to one next step use `unstick`.
 

@@ -38,6 +38,7 @@ fn end_turn(value: &Value) -> Value {
 
 fn pass(framing: &str, implication: &str) -> Value {
     json!({
+        "common_framing": "",
         "framing": framing,
         "implication": implication,
         "number_phrases": [],

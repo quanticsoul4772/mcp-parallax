@@ -21,6 +21,7 @@ const CLAUSE: &str = "first team to paint more than 70% of paintable squares win
 async fn numbers(framing: &str, phrases: &[&str], context: &str) -> Value {
     let mock = MockServer::start().await;
     let pass = json!({
+        "common_framing": "",
         "framing": framing,
         "implication": "It changes the plan.",
         "number_phrases": phrases,

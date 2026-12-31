@@ -212,7 +212,7 @@ async fn unstick_runs_through_the_cli() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diverge_runs_through_the_cli() {
     let cli = FakeCli::replying(vec![
-        json!({"framing": "a capacity problem", "implication": "add a queue", "number_phrases": [], "nothing_new": null}),
+        json!({"common_framing": "", "framing": "a capacity problem", "implication": "add a queue", "number_phrases": [], "nothing_new": null}),
     ]);
     let out = run_tool(
         &cli_config(),

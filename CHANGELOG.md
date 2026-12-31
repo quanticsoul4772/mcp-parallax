@@ -13,6 +13,10 @@ arc.
 
 ### Added
 
+* **`diverge` shows the obvious reframing and steers its passes away from it** — each pass now first writes the framing
+  anyone would give and then has to give one with a different central insight and a different kind of action, so that
+  fewer lenses return the same idea. A new result field, `common_framing`, shows that obvious reframing once; it is
+  null when `already_have` is given or no pass stated one. No extra model call. Not yet measured on a live model.
 * **`decide` says when a better option may be missing** — a new `missing_options` result field names up to three
   unlisted options that a pass thought could score higher than every listed one, each with why. It is always present,
   empty when there is none, and changes no score, winner or confidence. No extra model call. Not yet measured on a live
