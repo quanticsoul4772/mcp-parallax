@@ -10,6 +10,7 @@
 pub mod contract;
 pub mod gate;
 pub mod ledger;
+pub(crate) mod pi_session;
 pub mod preference;
 pub mod report_check;
 pub mod report_grades;

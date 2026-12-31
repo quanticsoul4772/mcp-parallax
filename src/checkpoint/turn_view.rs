@@ -2,8 +2,10 @@
 //!
 //! Reads the raw tail lines the trajectory reader returned, at turn end only,
 //! and finds the turn's real user prompt and the tool activity after it. The
-//! result stays on the machine: it is never sent or stored.
+//! result stays on the machine: it is never sent or stored. Lines are Claude
+//! Code transcript lines or pi session lines, told apart by their shape.
 
+use crate::checkpoint::pi_session;
 use crate::checkpoint::review::REVIEW_FLAG_PREFIX;
 use crate::checkpoint::run::{BATCH_FLAG_PREFIX, HOLD_PREFIX};
 use crate::memory::push::SURFACE_PREFIX;
@@ -25,8 +27,8 @@ pub struct TurnData {
     /// Index in the tail lines of the turn's real user prompt; `None` when
     /// it is not in the lines read.
     pub start: Option<usize>,
-    /// The `uuid` of that line, the turn's transcript anchor (066 review
-    /// finding 2); `None` when not found.
+    /// The `uuid` of that line (`id` in a pi file), the turn's transcript
+    /// anchor (066 review finding 2); `None` when not found.
     pub start_uuid: Option<String>,
     /// The prompt's text (string content, or its text blocks joined).
     pub user_prompt: String,
@@ -43,6 +45,7 @@ pub struct TurnData {
 /// The turn start is the last line that is a `user` line with
 /// `origin.kind: "human"`, is not meta, a compaction summary or a subagent
 /// line, holds no tool result, and contains no flag prefix (research D1/D2).
+/// In a pi file it is the last `user` message with no flag prefix.
 #[must_use]
 pub fn parse_turn(lines: &[String]) -> TurnData {
     let parsed: Vec<Option<Value>> = lines
@@ -58,10 +61,7 @@ pub fn parse_turn(lines: &[String]) -> TurnData {
     };
     let mut turn = TurnData {
         start: Some(start),
-        start_uuid: parsed[start]
-            .as_ref()
-            .and_then(|v| v["uuid"].as_str())
-            .map(str::to_string),
+        start_uuid: parsed[start].as_ref().and_then(anchor),
         user_prompt: parsed[start]
             .as_ref()
             .map(|v| text_of(&v["message"]["content"]))
@@ -69,6 +69,10 @@ pub fn parse_turn(lines: &[String]) -> TurnData {
         ..TurnData::default()
     };
     for value in parsed[start + 1..].iter().flatten() {
+        if let Some(message) = pi_session::message(value) {
+            add_pi_activity(&mut turn, message);
+            continue;
+        }
         if value["isSidechain"] == true {
             continue;
         }
@@ -91,24 +95,66 @@ pub fn parse_turn(lines: &[String]) -> TurnData {
 
 /// The `uuid` of the last assistant line (outside subagents) holding a text
 /// block: the turn's final message in the lines read. `None` when there is
-/// no such line, or it carries no `uuid`.
+/// no such line, or it carries no `uuid`. In a pi file it is the `id` of the
+/// last such message that did not error and was not aborted.
 #[must_use]
 pub fn final_uuid(lines: &[String]) -> Option<String> {
     lines
         .iter()
         .rev()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|v| {
-            v["type"] == "assistant"
-                && v["isSidechain"] != true
-                && v["message"]["content"]
-                    .as_array()
-                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "text"))
-        })
-        .and_then(|v| v["uuid"].as_str().map(str::to_string))
+        .find(holds_reply_text)
+        .and_then(|v| anchor(&v))
+}
+
+/// A line's transcript anchor: `id` on a pi line, `uuid` on a Claude Code one.
+fn anchor(value: &Value) -> Option<String> {
+    let key = if pi_session::message(value).is_some() {
+        "id"
+    } else {
+        "uuid"
+    };
+    value[key].as_str().map(str::to_string)
+}
+
+/// Whether the line is an assistant reply with a text block.
+fn holds_reply_text(value: &Value) -> bool {
+    if let Some(message) = pi_session::message(value) {
+        return pi_session::reply_blocks(message).is_some_and(has_text);
+    }
+    value["type"] == "assistant"
+        && value["isSidechain"] != true
+        && value["message"]["content"]
+            .as_array()
+            .map(Vec::as_slice)
+            .is_some_and(has_text)
+}
+
+fn has_text(blocks: &[Value]) -> bool {
+    blocks.iter().any(|b| b["type"] == "text")
+}
+
+/// Add one pi message's tool calls or tool result to the turn.
+fn add_pi_activity(turn: &mut TurnData, message: &Value) {
+    if message["role"] == "toolResult" {
+        turn.tool_outputs.push(text_of(&message["content"]));
+        return;
+    }
+    for block in pi_session::reply_blocks(message).unwrap_or_default() {
+        if block["type"] == "toolCall" {
+            turn.tool_inputs.push(input_values(&block["arguments"]));
+            turn.tool_calls_after_prompt = turn.tool_calls_after_prompt.saturating_add(1);
+        }
+    }
 }
 
 fn is_turn_start(raw: &str, value: &Value) -> bool {
+    if FLAG_PREFIXES.iter().any(|prefix| raw.contains(prefix)) {
+        return false;
+    }
+    if let Some(message) = pi_session::message(value) {
+        return message["role"] == "user";
+    }
     let holds_tool_result = value["message"]["content"]
         .as_array()
         .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"));
@@ -118,7 +164,6 @@ fn is_turn_start(raw: &str, value: &Value) -> bool {
         && value["isCompactSummary"] != true
         && value["isSidechain"] != true
         && !holds_tool_result
-        && !FLAG_PREFIXES.iter().any(|prefix| raw.contains(prefix))
 }
 
 /// A tool input's leaf values (strings as decoded text, numbers and booleans
