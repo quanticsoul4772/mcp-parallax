@@ -104,11 +104,12 @@ async fn verify_returns_schema_valid_structured_content() {
     assert_eq!(structured["passes"], 3);
     assert!((structured["confidence"].as_f64().unwrap() - 1.0).abs() < f64::EPSILON);
 
-    // SC-007: exactly one record, success, with summed usage.
+    // SC-007: exactly one record, success, with summed usage: three passes
+    // and the claim form call.
     let records = storage.list_invocations().await.unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].outcome, Outcome::Success);
-    assert_eq!(records[0].input_tokens, 300);
+    assert_eq!(records[0].input_tokens, 400);
 
     client.cancel().await.unwrap();
 }

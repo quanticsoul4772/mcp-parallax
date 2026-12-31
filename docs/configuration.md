@@ -90,6 +90,8 @@ The environment namespaces above set the **defaults**. A calling model can overr
 
 Omit them all and outbound requests are byte-identical to a server without the feature.
 
+**Calls `verify` makes beyond its passes.** Each `verify` call makes one more model call, which says how the claim is worded, and a second for a refuted absolute, which proposes a narrower claim: with the default 3 passes, 4 calls, or 5. Both use the `VERIFY` site's model and the call's `effort`; `passes` does not change them. They have no setting. Neither can fail `verify`: a call that is skipped, late or unusable is reported in `claim_check_skipped`, and a call that times out may still be billed without being recorded. On `claude_cli` the form call and 3 passes fill the default 4 processes, so concurrent `verify` calls queue more. The added time and the form call's judgement are not yet measured live.
+
 **Why these and not others.** A setting is the operator's when it sets the terms the account is billed on or governs resources beyond the call — which model runs a call site or the egress rate. It is the caller's when it is a judgment about *this task*: how much reasoning a question warrants, how many passes a claim deserves. Anything that multiplies the number of model calls is lowering-only, because a raise buys work you did not authorize.
 
 **What you give up.** Spend is no longer fully predictable from configuration — a caller can raise effort on one call. `invocation_records.effort` records the override (NULL means none was supplied), so an unexpected cost stays attributable:

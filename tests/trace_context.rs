@@ -323,6 +323,18 @@ async fn without_valid_trace_context_spans_stay_unchanged_roots() {
         ("baggage only", Some(meta_with("baggage", "user=x"))),
     ];
     let mock = MockServer::start().await;
+    // verify's claim form call answers after the passes have failed, so it is
+    // always dropped and every variant records the same tokens.
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(wiremock::matchers::body_string_contains("\"claim_form\""))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(end_turn(&json!({})))
+                .set_delay(std::time::Duration::from_secs(5)),
+        )
+        .mount(&mock)
+        .await;
     generic_model(&mock).await;
     let mut sessions = Vec::new();
     for (label, meta) in variants {

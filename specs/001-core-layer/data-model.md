@@ -53,6 +53,26 @@ over the completed passes and report the reduced `passes`; if fewer than ⌈k/2�
 complete, the invocation fails with the dominant failure class — a verdict is
 never synthesized from a minority.
 
+**Amendment 2026-12-31 — how the claim was worded.** The result gains four
+nullable strings, written by the server from calls that only the `verify` tool
+makes. They never change `verdict`, `findings`, `confidence` or `passes`, and
+memory `save`, research claim checks and `grounded_verify` do not make them.
+
+| Field | Content |
+|---|---|
+| `claim_form` | `testable`, `absolute` or `cannot_fail`; null when the check did not answer |
+| `caution` | a sentence the server writes; set for `cannot_fail`, and for a refuted `absolute` |
+| `claim_to_test` | a narrower claim, only for a refuted `absolute`; a proposal, never verified |
+| `claim_check_skipped` | which part did not run or gave no answer, and why; null otherwise |
+
+The form call gets the claim and context only and runs beside the passes. The
+narrowing call also gets the findings and follows them. Both use the `verify`
+call site's model and the caller's `effort`, and their tokens, when known, are
+added to the invocation record. Once the verdict is ready, a finished form
+answer is always used; otherwise the server waits at most 20 s more, and not
+past 50 s from the start of the call. The narrowing call gets what is left of
+50 s, at most 20 s, and is not made under 5 s. Neither call can fail `verify`.
+
 ## 5. InvocationRecord (observability row — one per invocation)
 
 Table `invocation_records` (SQLite, created by idempotent startup migration):

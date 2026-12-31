@@ -13,6 +13,12 @@ arc.
 
 ### Added
 
+* **`verify` says how the claim was worded, and what is left of a refuted absolute** — four new nullable result
+  fields: `claim_form` (`testable`, `absolute` or `cannot_fail`), `caution`, `claim_to_test` and
+  `claim_check_skipped`. A `verify` call now makes **one more model call**, beside the passes, and **two for a refuted
+  absolute**, whose second call proposes a narrower claim that is not verified. The verdict, findings, confidence and
+  passes are unchanged, neither call can fail `verify`, and memory `save` and research make neither. The narrowing call
+  can add up to 20 s, and the form call adds time only when it is slower than the passes. Not yet measured live.
 * **The checkpoint tools read pi session files** — `checkpoint_action`, `checkpoint_batch` and `checkpoint_turn` now
   accept a pi session file (format version 3) as `transcript_path`, known by the session header on its first line.
   Only the active branch is read, and errored or aborted replies are not counted. Claude Code transcripts are read as

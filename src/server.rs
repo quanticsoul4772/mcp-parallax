@@ -23,6 +23,7 @@ use crate::memory::tools::{
     self as memory_tools, ForgetParams, ForgetResult, MemoryDeps, RecallParams, RecallResult,
     SaveParams, SaveResult,
 };
+use crate::modes::claim_form;
 use crate::modes::decide::{self, DecideParams, DecideResult, DECIDE_ID};
 use crate::modes::diverge::{self, DivergeParams, DivergeResult, DIVERGE_ID};
 use crate::modes::elicit::{self, ElicitParams, ElicitResult, ELICIT_ID};
@@ -315,6 +316,7 @@ impl Parallax {
     ) -> Result<Self, AppError> {
         let mut registry = ModeRegistry::new();
         verify::register(&mut registry, config.verify_ensemble_k)?;
+        claim_form::register(&mut registry)?;
         unstick::register(&mut registry)?;
         diverge::register(&mut registry, config.diverge_ensemble_k)?;
         decide::register(&mut registry)?;
@@ -686,7 +688,10 @@ impl Parallax {
         that see only the claim and optional context - never the requester's stance or \
         conversation. Returns a structured verdict: supported or refuted, specific concrete \
         findings (every refutation names the exact error), and a confidence score derived from \
-        cross-pass agreement. Passes judge from the claim, the context and the model's own \
+        cross-pass agreement. Further model calls report claim_form (testable, absolute or \
+        cannot_fail) for how the claim is worded; when caution is set, report it with the \
+        verdict; claim_to_test, offered for a refuted absolute, is a proposal that is not \
+        verified. Passes judge from the claim, the context and the model's own \
         training knowledge only, so for anything newer than that training (recent releases, \
         versions, current status) pass the evidence as context; without it a true recent fact \
         can be refuted with high confidence. Claim and context together are limited by \
@@ -2123,14 +2128,15 @@ mod tests {
             .unwrap();
 
         let bodies = seen.lock().unwrap().clone();
-        assert_eq!(bodies.len(), 1, "one pass requested, one request sent");
-        assert_eq!(
-            bodies[0]["output_config"]["effort"], "max",
-            "the caller's level must reach the wire: {}",
-            bodies[0]
-        );
-        // The constrained-output contract survives beside it.
-        assert_eq!(bodies[0]["output_config"]["format"]["type"], "json_schema");
+        assert_eq!(bodies.len(), 2, "one pass and the claim form call");
+        for body in &bodies {
+            assert_eq!(
+                body["output_config"]["effort"], "max",
+                "the caller's level must reach the wire: {body}"
+            );
+            // The constrained-output contract survives beside it.
+            assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+        }
     }
 
     /// 028 T012 / FR-004: concurrent invocations at different efforts each
@@ -2217,9 +2223,10 @@ mod tests {
 
         let mut levels = seen.lock().unwrap().clone();
         levels.sort();
+        // Each call sends one pass and the claim form call.
         assert_eq!(
             levels,
-            vec!["<none>".to_string(), "low".to_string(), "max".to_string()],
+            ["<none>", "<none>", "low", "low", "max", "max"],
             "each concurrent call must carry its own level, and the one that              supplied none must carry none"
         );
     }
@@ -2624,10 +2631,16 @@ mod tests {
 
     #[tokio::test]
     async fn success_leaves_exactly_one_success_record_with_usage() {
+        // Three passes and the claim form call.
         let mut mock = MockModelClient::new();
-        mock.expect_complete().times(3).returning(|_, _| {
+        mock.expect_complete().times(4).returning(|_, schema| {
+            let value = if schema["properties"].get("claim_form").is_some() {
+                json!({ "claim_form": "testable", "reason": "r" })
+            } else {
+                json!({ "verdict": "supported", "findings": [] })
+            };
             Ok(Completion {
-                value: json!({ "verdict": "supported", "findings": [] }),
+                value,
                 input_tokens: 100,
                 output_tokens: 10,
                 reported_cost_micros: None,
@@ -2653,8 +2666,8 @@ mod tests {
         let records = storage.list_invocations().await.unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].outcome, Outcome::Success);
-        assert_eq!(records[0].input_tokens, 300);
-        assert_eq!(records[0].output_tokens, 30);
+        assert_eq!(records[0].input_tokens, 400);
+        assert_eq!(records[0].output_tokens, 40);
         assert!(records[0].cost_usd > 0.0);
     }
 

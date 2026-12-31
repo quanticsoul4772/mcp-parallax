@@ -19,11 +19,12 @@ use super::{
     CallSite, ErrorData, Json, Parallax, RecordDims, DECIDE_ID, DIVERGE_ID, ELICIT_ID, UNSTICK_ID,
     VERIFY_ID,
 };
+use crate::modes::claim_form;
 use crate::modes::decide::{self, DecideParams, DecideResult};
 use crate::modes::diverge::{self, DivergeParams, DivergeResult};
 use crate::modes::elicit::{self, ElicitParams, ElicitResult};
 use crate::modes::unstick::{self, NextStep, UnstickParams};
-use crate::modes::verify::{self, Verdict, VerifyParams};
+use crate::modes::verify::{Verdict, VerifyParams};
 use crate::observability::CallerTrace;
 
 impl Parallax {
@@ -37,6 +38,21 @@ impl Parallax {
         let mode = self.registry.get(VERIFY_ID).ok_or_else(|| {
             ErrorData::internal_error("verify mode not registered".to_string(), None)
         })?;
+        let form_mode = self
+            .registry
+            .get(claim_form::CLAIM_FORM_ID)
+            .ok_or_else(|| {
+                ErrorData::internal_error("verify claim form mode not registered".to_string(), None)
+            })?;
+        let narrow_mode = self
+            .registry
+            .get(claim_form::CLAIM_NARROW_ID)
+            .ok_or_else(|| {
+                ErrorData::internal_error(
+                    "verify claim narrowing mode not registered".to_string(),
+                    None,
+                )
+            })?;
         self.run_recorded(
             VERIFY_ID,
             self.attributed(CallSite::Verify),
@@ -44,11 +60,13 @@ impl Parallax {
             ct,
             caller,
             async {
-                verify::run(
+                claim_form::run(
                     self.pool
                         .for_site_with_effort(CallSite::Verify, effort)
                         .as_ref(),
                     mode,
+                    form_mode,
+                    narrow_mode,
                     &params,
                     self.max_claim_chars,
                 )

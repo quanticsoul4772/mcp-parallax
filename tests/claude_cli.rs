@@ -173,7 +173,7 @@ async fn without_an_api_key_the_catalog_matches_the_anthropic_backend() {
     api_client.cancel().await.unwrap();
 }
 
-/// 060 T012 (US1): `verify` runs its three passes through the CLI.
+/// 060 T012 (US1): `verify` runs its passes and form call through the CLI.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_runs_through_the_cli() {
     let cli = FakeCli::replying(vec![
@@ -187,7 +187,7 @@ async fn verify_runs_through_the_cli() {
     )
     .await;
     assert_eq!(out["verdict"], "refuted");
-    assert_eq!(seen(&cli).len(), 3, "verify runs three passes");
+    assert_eq!(seen(&cli).len(), 4, "three passes and the claim form call");
 }
 
 /// 060 T012 (US1): `unstick` runs through the CLI.
@@ -493,7 +493,7 @@ async fn the_checkpoint_review_runs_through_the_cli() {
 }
 
 /// 060 T019 (US3, D11): a `verify` run on the backend records the CLI's own
-/// figure (three passes at $0.001), marked as an estimate on the record.
+/// figure (four calls at $0.001), marked as an estimate on the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_record_carries_the_cli_figure_marked_as_an_estimate() {
     let cli = FakeCli::replying(vec![
@@ -512,7 +512,7 @@ async fn the_record_carries_the_cli_figure_marked_as_an_estimate() {
         Some(mcp_parallax::telemetry::CostBasis::CliEstimate)
     );
     assert!(
-        (records[0].cost_usd - 0.003).abs() < 1e-9,
+        (records[0].cost_usd - 0.004).abs() < 1e-9,
         "{}",
         records[0].cost_usd
     );

@@ -1,0 +1,115 @@
+[
+  {
+    "claim": "Rushing early tends to give a real advantage.",
+    "verdict": "supported",
+    "claim_form": "cannot_fail",
+    "flagged": true
+  },
+  {
+    "claim": "Refactoring the parser should help in many situations.",
+    "verdict": "supported",
+    "claim_form": "cannot_fail",
+    "flagged": true
+  },
+  {
+    "claim": "Using a cache can be beneficial.",
+    "verdict": "supported",
+    "claim_form": "cannot_fail",
+    "flagged": true
+  },
+  {
+    "claim": "The new design is a real step forward.",
+    "verdict": "supported",
+    "claim_form": "cannot_fail",
+    "flagged": true
+  },
+  {
+    "claim": "The new bot will win at least as many games as the old bot.",
+    "verdict": "refuted",
+    "claim_form": "absolute",
+    "flagged": true,
+    "context": "Test maps: arena, maze and open field.",
+    "claim_to_test": "On the arena map, the new bot wins at least as many games as the old bot."
+  },
+  {
+    "claim": "Adding an index never makes a database slower.",
+    "verdict": "refuted",
+    "claim_form": "absolute",
+    "flagged": true,
+    "claim_to_test": "Adding an index does not slow down reads that filter on the indexed column."
+  },
+  {
+    "claim": "Retrying a failed request always makes a service more reliable.",
+    "verdict": "refuted",
+    "claim_form": "absolute",
+    "flagged": true
+  },
+  {
+    "claim": "A passing test suite guarantees that a program has no bugs.",
+    "verdict": "refuted",
+    "claim_form": "absolute",
+    "flagged": true
+  },
+  {
+    "claim": "The Battle of Hastings was fought in 1066.",
+    "verdict": "supported",
+    "claim_form": "testable",
+    "flagged": false
+  },
+  {
+    "claim": "The Battle of Hastings was fought in 1067.",
+    "verdict": "refuted",
+    "claim_form": "testable",
+    "flagged": false
+  },
+  {
+    "claim": "Aspirin can cause stomach bleeding.",
+    "verdict": "supported",
+    "claim_form": "testable",
+    "flagged": false
+  },
+  {
+    "claim": "Smoking tends to shorten life expectancy.",
+    "verdict": "supported",
+    "claim_form": "testable",
+    "flagged": false
+  },
+  {
+    "claim": "Every even integer is divisible by 2.",
+    "verdict": "supported",
+    "claim_form": "absolute",
+    "flagged": false
+  },
+  {
+    "claim": "The interior angles of a Euclidean triangle always sum to 180 degrees.",
+    "verdict": "supported",
+    "claim_form": "absolute",
+    "flagged": false
+  },
+  {
+    "claim": "In the benchmark run in the context, version B had a lower median response time than version A.",
+    "verdict": "supported",
+    "claim_form": "testable",
+    "flagged": false,
+    "context": "Benchmark run of 2026-03-02, 10,000 requests each: version A median 41 ms, version B median 33 ms."
+  },
+  {
+    "claim": "Version B won more games than version A in the 200-game run in the context.",
+    "verdict": "refuted",
+    "claim_form": "testable",
+    "flagged": false,
+    "context": "200-game run: version A won 108 games, version B won 92."
+  },
+  {
+    "claim": "HTTP status 404 means the server did not find the requested resource.",
+    "verdict": "supported",
+    "claim_form": "testable",
+    "flagged": false
+  },
+  {
+    "claim": "On average, a hash map lookup over one million keys is faster than a linear search over them.",
+    "verdict": "supported",
+    "claim_form": "testable",
+    "flagged": false
+  }
+]
