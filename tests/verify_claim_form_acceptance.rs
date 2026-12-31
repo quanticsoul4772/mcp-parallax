@@ -1,12 +1,14 @@
-//! Acceptance tests: `verify` says how the claim was worded, and what survives a
-//! refuted absolute.
+//! Acceptance tests: `verify` says how the claim was worded, and offers a
+//! narrower claim to test when an absolute is refuted.
 //!
-//! They speak only the tool's wire format. The wording check is recognised by
-//! its output schema, the only one with a `surviving_claim` property. The model
-//! is mocked, so these show how the server treats an answer, not whether a real
-//! model sorts the claims in `claim_forms.json` correctly.
+//! They speak only the tool's wire format. The two new calls are recognised by
+//! their output schemas, the only ones with a `claim_form` or a `claim_to_test`
+//! property. The model is mocked, so these show how the server treats an answer,
+//! not whether a real model sorts the claims in `claim_forms.json` correctly.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::time::{Duration, Instant};
 
 use rmcp::model::CallToolRequestParams;
 use serde_json::{json, Value};
@@ -16,7 +18,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 mod common;
 use common::*;
 
-const CHECK: &str = "\"surviving_claim\"";
+const FORM: &str = "\"claim_form\"";
+const NARROW: &str = "\"claim_to_test\"";
 const CLAIMS: &str = include_str!("fixtures/claim_forms.json");
 const FINDING: &str = "A counterexample exists at zorblat-7.";
 
@@ -24,38 +27,49 @@ fn ok(value: &Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(end_turn(value))
 }
 
-/// Mount the wording check first, so that it wins over the catch-all passes.
-async fn mount(mock: &MockServer, verdict: &str, check: ResponseTemplate) {
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .and(body_string_contains(CHECK))
-        .respond_with(check)
-        .mount(mock)
-        .await;
+fn form(name: &str) -> ResponseTemplate {
+    ok(&json!({ "claim_form": name, "reason": "Reason marker quux." }))
+}
+
+fn narrow(claim: Option<&str>) -> ResponseTemplate {
+    ok(&json!({ "claim_to_test": claim }))
+}
+
+fn pass(verdict: &str) -> ResponseTemplate {
     let findings = if verdict == "refuted" {
         json!([FINDING])
     } else {
         json!([])
     };
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(ok(&json!({ "verdict": verdict, "findings": findings })))
-        .mount(mock)
-        .await;
+    ok(&json!({ "verdict": verdict, "findings": findings }))
 }
 
-fn check(form: &str, survivor: Option<&str>) -> ResponseTemplate {
-    ok(&json!({
-        "claim_form": form,
-        "reason": "Reason marker quux.",
-        "surviving_claim": survivor
-    }))
+/// Mount the two new calls first, so that they win over the catch-all passes.
+async fn mount(
+    mock: &MockServer,
+    passes: ResponseTemplate,
+    form: ResponseTemplate,
+    narrow: ResponseTemplate,
+) {
+    for (marker, reply) in [(FORM, form), (NARROW, narrow)] {
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(body_string_contains(marker))
+            .respond_with(reply)
+            .mount(mock)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(passes)
+        .mount(mock)
+        .await;
 }
 
 /// Call `verify`; return the result and the input tokens recorded. A mock reply
 /// costs 100, so the tokens count the billed model calls.
 async fn verify(mock: &MockServer, args: Value) -> (Value, u64) {
-    let (client, storage, _server) = serve(mock, 2_000).await;
+    let (client, storage, _server) = serve(mock, 5_000).await;
     let mut params = CallToolRequestParams::new("verify");
     params.arguments = args.as_object().cloned();
     let result = client.call_tool(params).await.unwrap();
@@ -68,22 +82,29 @@ async fn verify(mock: &MockServer, args: Value) -> (Value, u64) {
     )
 }
 
-/// The request bodies, split into verdict passes and wording checks.
-async fn requests(mock: &MockServer) -> (Vec<String>, Vec<String>) {
-    mock.received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
-        .partition(|body| !body.contains(CHECK))
+/// The request bodies, split into verdict passes, form calls and narrowing calls.
+async fn requests(mock: &MockServer) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (mut passes, mut forms, mut narrows) = (Vec::new(), Vec::new(), Vec::new());
+    for request in mock.received_requests().await.unwrap() {
+        let body = String::from_utf8_lossy(&request.body).into_owned();
+        if body.contains(FORM) {
+            forms.push(body);
+        } else if body.contains(NARROW) {
+            narrows.push(body);
+        } else {
+            passes.push(body);
+        }
+    }
+    (passes, forms, narrows)
 }
 
-async fn run(verdict: &str, form: &str, survivor: Option<&str>) -> Value {
+/// One `verify` of a plain claim; also returns how many narrowing calls were made.
+async fn run(verdict: &str, name: &str, narrower: Option<&str>) -> (Value, usize) {
     let mock = MockServer::start().await;
-    mount(&mock, verdict, check(form, survivor)).await;
-    verify(&mock, json!({ "claim": "The claim under test." }))
-        .await
-        .0
+    mount(&mock, pass(verdict), form(name), narrow(narrower)).await;
+    let (result, _) = verify(&mock, json!({ "claim": "The claim under test." })).await;
+    let (_, _, narrows) = requests(&mock).await;
+    (result, narrows.len())
 }
 
 fn text<'a>(result: &'a Value, field: &str) -> &'a str {
@@ -93,30 +114,26 @@ fn text<'a>(result: &'a Value, field: &str) -> &'a str {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_check_is_one_extra_call_that_sees_the_verdict_and_leaves_the_passes_alone() {
+async fn the_form_call_sees_only_the_claim_and_leaves_the_passes_alone() {
     let mock = MockServer::start().await;
-    mount(&mock, "refuted", check("testable", None)).await;
+    mount(&mock, pass("refuted"), form("testable"), narrow(None)).await;
     let (result, tokens) = verify(
         &mock,
         json!({ "claim": "Claim marker plugh.", "context": "Context marker xyzzy." }),
     )
     .await;
 
-    let (passes, checks) = requests(&mock).await;
-    assert_eq!((passes.len(), checks.len()), (3, 1));
+    let (passes, forms, narrows) = requests(&mock).await;
+    assert_eq!((passes.len(), forms.len(), narrows.len()), (3, 1, 0));
     assert_eq!(tokens, 400);
     for pass in &passes {
         assert!(!pass.contains("claim_form"), "the passes must not change");
     }
-    for needle in [
-        "Claim marker plugh",
-        "Context marker xyzzy",
-        "zorblat-7",
-        "refuted",
-    ] {
-        assert!(checks[0].contains(needle), "the check lacks {needle}");
+    for needle in ["Claim marker plugh", "Context marker xyzzy"] {
+        assert!(forms[0].contains(needle), "the form call lacks {needle}");
     }
-    assert!(!checks[0].contains("independent verifier"));
+    assert!(!forms[0].contains("zorblat-7"), "it must not see findings");
+    assert!(!forms[0].contains("independent verifier"));
 
     assert_eq!(result["verdict"], "refuted");
     assert_eq!(result["findings"], json!([FINDING]));
@@ -126,50 +143,95 @@ async fn the_check_is_one_extra_call_that_sees_the_verdict_and_leaves_the_passes
     assert_eq!(result["claim_check_skipped"], Value::Null);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_form_call_runs_beside_the_passes() {
+    let mock = MockServer::start().await;
+    let wait = Duration::from_millis(1_500);
+    mount(
+        &mock,
+        pass("supported").set_delay(wait),
+        form("testable").set_delay(wait),
+        narrow(None),
+    )
+    .await;
+    let started = Instant::now();
+    let (result, _) = verify(&mock, json!({ "claim": "A claim." })).await;
+    let elapsed = started.elapsed();
+    assert_eq!(result["claim_form"], "testable");
+    // One after the other would take at least 3 s.
+    assert!(elapsed < Duration::from_millis(2_800), "took {elapsed:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claim_that_cannot_fail_is_cautioned_and_keeps_no_survivor() {
+async fn a_claim_that_cannot_fail_is_cautioned_and_is_not_narrowed() {
     for verdict in ["supported", "refuted"] {
-        let result = run(verdict, "cannot_fail", Some("Something narrower.")).await;
+        let (result, narrows) = run(verdict, "cannot_fail", Some("Something narrower.")).await;
         assert_eq!(result["claim_form"], "cannot_fail");
         assert!(text(&result, "caution").contains("Reason marker quux"));
-        assert_eq!(result["surviving_claim"], Value::Null);
+        assert_eq!(result["claim_to_test"], Value::Null);
         assert_eq!(result["verdict"], verdict);
+        assert_eq!(narrows, 0);
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refuted_absolute_keeps_its_survivor_and_says_it_is_not_verified() {
-    let result = run("refuted", "absolute", Some("Narrower claim for weekdays.")).await;
-    assert_eq!(result["surviving_claim"], "Narrower claim for weekdays.");
+async fn a_refuted_absolute_is_narrowed_from_the_findings() {
+    let mock = MockServer::start().await;
+    mount(
+        &mock,
+        pass("refuted"),
+        form("absolute"),
+        narrow(Some("Narrower claim for weekdays.")),
+    )
+    .await;
+    let (result, tokens) = verify(
+        &mock,
+        json!({ "claim": "Claim marker plugh.", "context": "Context marker xyzzy." }),
+    )
+    .await;
+
+    let (passes, forms, narrows) = requests(&mock).await;
+    assert_eq!((passes.len(), forms.len(), narrows.len()), (3, 1, 1));
+    assert_eq!(tokens, 500);
+    for needle in ["Claim marker plugh", "Context marker xyzzy", "zorblat-7"] {
+        assert!(
+            narrows[0].contains(needle),
+            "the narrowing call lacks {needle}"
+        );
+    }
+    assert_eq!(result["claim_to_test"], "Narrower claim for weekdays.");
     let caution = text(&result, "caution");
-    assert!(caution.contains("surviving_claim"), "{caution}");
+    assert!(caution.contains("claim_to_test"), "{caution}");
     assert!(
         caution.contains("not") && caution.contains("verified"),
         "{caution}"
     );
+    assert_eq!(result["claim_check_skipped"], Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refuted_absolute_without_a_real_survivor_is_still_cautioned() {
+async fn a_refuted_absolute_without_a_real_narrower_claim_is_still_cautioned() {
     // Nothing, blank, and the claim itself reworded only in case and spacing.
-    for survivor in [None, Some("   "), Some("  the claim UNDER test.  ")] {
-        let result = run("refuted", "absolute", survivor).await;
-        assert_eq!(result["surviving_claim"], Value::Null, "{survivor:?}");
-        assert!(!text(&result, "caution").contains("surviving_claim"));
+    for narrower in [None, Some("   "), Some("  the claim UNDER test.  ")] {
+        let (result, narrows) = run("refuted", "absolute", narrower).await;
+        assert_eq!(narrows, 1);
+        assert_eq!(result["claim_to_test"], Value::Null, "{narrower:?}");
+        assert!(!text(&result, "caution").contains("claim_to_test"));
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn well_formed_results_carry_no_caution_and_no_survivor() {
-    for (verdict, form) in [
+async fn well_formed_results_carry_no_caution_and_are_not_narrowed() {
+    for (verdict, name) in [
         ("supported", "absolute"),
         ("supported", "testable"),
         ("refuted", "testable"),
     ] {
-        let result = run(verdict, form, Some("Something narrower.")).await;
-        assert_eq!(result["claim_form"], form);
-        assert_eq!(result["caution"], Value::Null, "{verdict} {form}");
-        assert_eq!(result["surviving_claim"], Value::Null, "{verdict} {form}");
+        let (result, narrows) = run(verdict, name, Some("Something narrower.")).await;
+        assert_eq!(result["claim_form"], name);
+        assert_eq!(result["caution"], Value::Null, "{verdict} {name}");
+        assert_eq!(result["claim_to_test"], Value::Null, "{verdict} {name}");
+        assert_eq!(narrows, 0, "{verdict} {name}");
     }
 }
 
@@ -180,12 +242,13 @@ async fn every_listed_claim_is_flagged_or_not_as_marked() {
     assert_eq!(claims.iter().filter(|c| c["flagged"] == false).count(), 10);
     for case in &claims {
         let mock = MockServer::start().await;
-        let form = case["claim_form"].as_str().unwrap();
+        let name = case["claim_form"].as_str().unwrap();
         let verdict = case["verdict"].as_str().unwrap();
         mount(
             &mock,
-            verdict,
-            check(form, case["surviving_claim"].as_str()),
+            pass(verdict),
+            form(name),
+            narrow(case["claim_to_test"].as_str()),
         )
         .await;
         let mut args = json!({ "claim": case["claim"] });
@@ -199,49 +262,69 @@ async fn every_listed_claim_is_flagged_or_not_as_marked() {
             "{}",
             case["claim"]
         );
-        assert_eq!(result["surviving_claim"], case["surviving_claim"]);
+        assert_eq!(result["claim_to_test"], case["claim_to_test"]);
+        let (_, _, narrows) = requests(&mock).await;
+        assert_eq!(
+            narrows.len(),
+            usize::from(verdict == "refuted" && name == "absolute"),
+            "{}",
+            case["claim"]
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bad_check_reply_keeps_the_verdict_and_says_so() {
+async fn a_bad_form_reply_keeps_the_verdict_and_says_so() {
     let mock = MockServer::start().await;
-    mount(&mock, "refuted", ok(&json!({ "claim_form": "sideways" }))).await;
+    let bad = ok(&json!({ "claim_form": "sideways" }));
+    mount(&mock, pass("refuted"), bad, narrow(None)).await;
     let (result, tokens) = verify(&mock, json!({ "claim": "A claim." })).await;
 
     assert_eq!(result["verdict"], "refuted");
     assert_eq!(result["findings"], json!([FINDING]));
     assert!(!text(&result, "claim_check_skipped").is_empty());
-    for field in ["claim_form", "caution", "surviving_claim"] {
+    for field in ["claim_form", "caution", "claim_to_test"] {
         assert_eq!(result[field], Value::Null, "{field}");
     }
     assert_eq!(tokens, 400, "the refused reply was still billed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_pass_still_gets_one_check() {
+async fn a_bad_narrowing_reply_keeps_the_caution_and_says_so() {
     let mock = MockServer::start().await;
-    mount(&mock, "supported", check("testable", None)).await;
+    let bad = ok(&json!({ "claim_to_test": 7 }));
+    mount(&mock, pass("refuted"), form("absolute"), bad).await;
+    let (result, tokens) = verify(&mock, json!({ "claim": "A claim." })).await;
+
+    assert_eq!(result["verdict"], "refuted");
+    assert_eq!(result["claim_form"], "absolute");
+    assert!(!text(&result, "caution").contains("claim_to_test"));
+    assert_eq!(result["claim_to_test"], Value::Null);
+    assert!(!text(&result, "claim_check_skipped").is_empty());
+    assert_eq!(tokens, 500);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_pass_still_gets_one_form_call() {
+    let mock = MockServer::start().await;
+    mount(&mock, pass("supported"), form("testable"), narrow(None)).await;
     let (result, tokens) = verify(&mock, json!({ "claim": "A claim.", "passes": 1 })).await;
-    let (passes, checks) = requests(&mock).await;
-    assert_eq!((passes.len(), checks.len()), (1, 1));
+    let (passes, forms, narrows) = requests(&mock).await;
+    assert_eq!((passes.len(), forms.len(), narrows.len()), (1, 1, 0));
     assert_eq!((result["passes"].as_u64(), tokens), (Some(1), 200));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_verdict_means_no_check() {
+async fn no_verdict_means_no_narrowing() {
     let mock = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(ok(&json!({ "verdict": "sideways" })))
-        .mount(&mock)
-        .await;
+    let bad = ok(&json!({ "verdict": "sideways" }));
+    mount(&mock, bad, form("absolute"), narrow(None)).await;
     let (client, _storage, _server) = serve(&mock, 2_000).await;
     let mut params = CallToolRequestParams::new("verify");
     params.arguments = json!({ "claim": "A claim." }).as_object().cloned();
     assert!(client.call_tool(params).await.is_err());
-    let (_, checks) = requests(&mock).await;
-    assert!(checks.is_empty());
+    let (_, _, narrows) = requests(&mock).await;
+    assert!(narrows.is_empty());
     client.cancel().await.unwrap();
 }
 
@@ -252,14 +335,14 @@ async fn the_catalog_describes_the_new_fields() {
     let tools = client.list_all_tools().await.unwrap();
     let tool = tools.iter().find(|t| t.name == "verify").expect("verify");
     let description = tool.description.as_deref().unwrap();
-    for needle in ["claim_form", "caution", "surviving_claim"] {
+    for needle in ["claim_form", "caution", "claim_to_test"] {
         assert!(description.contains(needle), "description lacks {needle}");
     }
     let output = serde_json::to_value(tool.output_schema.as_deref().unwrap()).unwrap();
     for field in [
         "claim_form",
         "caution",
-        "surviving_claim",
+        "claim_to_test",
         "claim_check_skipped",
     ] {
         assert!(output["properties"].get(field).is_some(), "{field}");

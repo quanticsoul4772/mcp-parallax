@@ -28,14 +28,15 @@
     "verdict": "refuted",
     "claim_form": "absolute",
     "flagged": true,
-    "surviving_claim": "The new bot wins at least as many games as the old bot on the maps already tested."
+    "context": "Test maps: arena, maze and open field.",
+    "claim_to_test": "On the arena map, the new bot wins at least as many games as the old bot."
   },
   {
     "claim": "Adding an index never makes a database slower.",
     "verdict": "refuted",
     "claim_form": "absolute",
     "flagged": true,
-    "surviving_claim": "Adding an index does not slow down reads that filter on the indexed column."
+    "claim_to_test": "Adding an index does not slow down reads that filter on the indexed column."
   },
   {
     "claim": "Retrying a failed request always makes a service more reliable.",
