@@ -1,8 +1,8 @@
 //! Acceptance for 012-diverge-perspectives (offline mechanism shape).
 //!
 //! Drives the real server (Anthropic mocked by wiremock): distinct per-lens
-//! framings come back lens-labeled with no verdict, and identical framings
-//! deduplicate. The live SC-001/SC-003/SC-004 properties (real divergence; stance
+//! framings come back lens-labeled with no verdict after one comparison call,
+//! and identical framings are dropped in code and listed. The live SC-001/SC-003/SC-004 properties (real divergence; stance
 //! does not narrow; no over-divergence) are the dogfood — a mock cannot diverge.
 //!
 //! Run: `cargo run --example acceptance_diverge`
@@ -82,6 +82,15 @@ async fn main() {
     // Distinct per-lens framings → 5 lens-labeled perspectives, no verdict.
     {
         let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .and(body_string_contains("You compare new framings"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(end_turn(&json!({ "repeats": [] }))),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
         for (needle, framing) in [
             (
                 "Flip the goal",
@@ -128,6 +137,7 @@ async fn main() {
             vec!["invert", "actor", "horizon", "assumption", "class"]
         );
         assert_eq!(s["lenses_not_run"], json!([]));
+        assert_eq!(s["repeat_check_skipped"], Value::Null);
         assert!(s.get("verdict").is_none());
         assert_eq!(storage.list_invocations().await.unwrap().len(), 1);
         client.cancel().await.unwrap();
@@ -150,6 +160,7 @@ async fn main() {
         let s = result.structured_content.as_ref().unwrap();
         assert_eq!(s["perspectives"].as_array().unwrap().len(), 1);
         assert_eq!(s["perspectives"][0]["lens"], "invert");
+        assert_eq!(s["left_out"].as_array().unwrap().len(), 4);
         assert_eq!(s["passes"], 5);
         client.cancel().await.unwrap();
         println!("FR-004 deterministic dedup (5 identical -> 1): PASS");

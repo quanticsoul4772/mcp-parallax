@@ -1,5 +1,5 @@
 {
-  "$comment": "MCP tool contract for `diverge`. inputSchema/outputSchema are what the server advertises in its tool catalog. k stance-blind passes under distinct generative lenses; the server deduplicates deterministically and labels each framing with its lens. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately. 2026-12-30: `already_have`, `numbers`, `nothing_new_reason`, `left_out` and `repeat_check_skipped` added. None of `problem`, `context` and `already_have` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the three fields **combined**, since all reach the prompt (052; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
+  "$comment": "MCP tool contract for `diverge`. inputSchema/outputSchema are what the server advertises in its tool catalog. k stance-blind passes under distinct generative lenses; the server drops repeats (near-copies in code, rewordings by one model call) and labels each framing with its lens. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately. 2026-12-30: `already_have`, `numbers`, `nothing_new_reason`, `left_out` and `repeat_check_skipped` added. Later the same day `left_out` and `repeat_check_skipped` also came to cover repeats between lenses; no field changed. None of `problem`, `context` and `already_have` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the three fields **combined**, since all reach the prompt (052; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
   "name": "diverge",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7,7 +7,7 @@
     "properties": {
       "already_have": {
         "default": null,
-        "description": "Ideas or framings you already have, one per entry. The passes are told\nnot to repeat them, and a framing that only rewords one is dropped and\nlisted in `left_out`. State them neutrally, without saying which you\nprefer. Adds one model call, which compares the framings with this list.",
+        "description": "Ideas or framings you already have, one per entry. The passes are told\nnot to repeat them, and a framing that only rewords one is dropped and\nlisted in `left_out`. State them neutrally, without saying which you\nprefer. The one comparison call, which also drops framings that repeat\neach other, compares them with this list too; with a list it is made\neven when only one framing is left.",
         "items": {
           "type": "string"
         },
@@ -86,7 +86,7 @@
   "outputSchema": {
     "$defs": {
       "LeftOut": {
-        "description": "A lens that ran but added nothing to `perspectives` because of the ideas in\n`already_have`.",
+        "description": "A lens that ran but added nothing to `perspectives`.",
         "properties": {
           "framing": {
             "description": "The dropped framing; null when the lens returned none.",
@@ -104,7 +104,7 @@
             "type": "string"
           },
           "repeats": {
-            "description": "The `already_have` idea the framing repeats; null when it returned none.",
+            "description": "The text of the `already_have` idea, or of the other lens's framing,\nthat the dropped framing repeats; null when the lens returned none.",
             "type": [
               "string",
               "null"
@@ -179,7 +179,7 @@
     "description": "The aggregated tool output (data-model.md) \u2014 the deduplicated set of distinct\nframings. No verdict, no confidence: `diverge` scatters, it does not converge.",
     "properties": {
       "left_out": {
-        "description": "Lenses left out because of `already_have`. Always empty without it.",
+        "description": "Lenses that ran but have no perspective: the framing repeated another\nlens's or an `already_have` idea, or the lens found nothing beyond that\nlist.",
         "items": {
           "$ref": "#/$defs/LeftOut"
         },
@@ -206,14 +206,14 @@
         "type": "integer"
       },
       "perspectives": {
-        "description": "The deduplicated perspectives, in pass order (\u2264 k distinct). Empty only\nwhen nothing was new compared with `already_have`.",
+        "description": "The deduplicated perspectives, in pass order (\u2264 k distinct): a framing\nthat repeats an earlier lens's is in `left_out` instead. Empty only when\nnothing was new compared with `already_have`.",
         "items": {
           "$ref": "#/$defs/Perspective"
         },
         "type": "array"
       },
       "repeat_check_skipped": {
-        "description": "Why the framings were not compared with `already_have` for rewordings:\nthe extra call failed, so a perspective may repeat an idea. Null when\nthe comparison ran or was not needed.",
+        "description": "Why the framings were not compared for rewordings, with each other or\nwith `already_have`: the comparison call failed, so a perspective may\nrepeat another or a listed idea. Null when the comparison ran or was not\nneeded.",
         "type": [
           "string",
           "null"

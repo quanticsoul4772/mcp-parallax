@@ -78,6 +78,13 @@
       "fail_open": {
         "type": "boolean"
       },
+      "fail_reason": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Why the evaluation failed open: the error's text, cut to 300 characters. Absent unless `fail_open` is true."
+      },
       "latency_ms": {
         "type": "integer"
       },

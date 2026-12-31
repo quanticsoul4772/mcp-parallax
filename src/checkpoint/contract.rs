@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[schemars(description = "`checkpoint_action` input.")]
 pub struct CheckpointActionParams {
-    /// The harness session identifier; must match the transcript.
+    /// The harness session identifier; must match the transcript (for a pi
+    /// session file, the id in its first line).
     pub session_id: String,
-    /// Path to the session's transcript (.jsonl). Validated and read as a
-    /// bounded tail window.
+    /// Path to the session's transcript (.jsonl): a Claude Code transcript or
+    /// a pi session file. Validated and read as a bounded tail window.
     pub transcript_path: String,
     /// Name of the pending tool.
     pub tool_name: String,
@@ -28,10 +29,11 @@ pub struct CheckpointActionParams {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[schemars(description = "`checkpoint_batch` input.")]
 pub struct CheckpointBatchParams {
-    /// The harness session identifier; must match the transcript.
+    /// The harness session identifier; must match the transcript (for a pi
+    /// session file, the id in its first line).
     pub session_id: String,
-    /// Path to the session's transcript (.jsonl). Validated and read as a
-    /// bounded tail window.
+    /// Path to the session's transcript (.jsonl): a Claude Code transcript or
+    /// a pi session file. Validated and read as a bounded tail window.
     pub transcript_path: String,
 }
 
@@ -39,10 +41,11 @@ pub struct CheckpointBatchParams {
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[schemars(description = "`checkpoint_turn` input.")]
 pub struct CheckpointTurnParams {
-    /// The harness session identifier; must match the transcript.
+    /// The harness session identifier; must match the transcript (for a pi
+    /// session file, the id in its first line).
     pub session_id: String,
-    /// Path to the session's transcript (.jsonl). Validated and read as a
-    /// bounded tail window.
+    /// Path to the session's transcript (.jsonl): a Claude Code transcript or
+    /// a pi session file. Validated and read as a bounded tail window.
     pub transcript_path: String,
     /// The model's final message for the turn (as provided by the harness).
     pub final_message: String,
@@ -134,6 +137,9 @@ pub struct HookPermissionOutput {
     pub additional_context: Option<String>,
 }
 
+/// Longest `fail_reason` sent, in characters.
+const FAIL_REASON_MAX_CHARS: usize = 300;
+
 /// Shared checkpoint result (contracts/*.tool.json).
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct CheckpointResult {
@@ -147,6 +153,10 @@ pub struct CheckpointResult {
     pub suppressed: bool,
     /// Evaluation degraded (FR-008) — verdict is silence.
     pub fail_open: bool,
+    /// Why the evaluation failed open: the error's text, cut to 300
+    /// characters. Present only when `fail_open` is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fail_reason: Option<String>,
     /// Wall-clock evaluation time.
     pub latency_ms: u64,
     /// Harness hook mapping (S1): "block" on flag verdicts — the harness
@@ -173,6 +183,7 @@ impl CheckpointResult {
             signals: Vec::new(),
             suppressed: false,
             fail_open: false,
+            fail_reason: None,
             latency_ms,
             decision: None,
             reason: None,
@@ -190,6 +201,7 @@ impl CheckpointResult {
             signals: signals.iter().map(WireSignal::from).collect(),
             suppressed: true,
             fail_open: false,
+            fail_reason: None,
             latency_ms,
             decision: None,
             reason: None,
@@ -198,15 +210,16 @@ impl CheckpointResult {
     }
 
     /// A degraded outcome (FR-008): the evaluation failed; the session
-    /// proceeds as if no checkpoint existed.
+    /// proceeds as if no checkpoint existed. `reason` is the failure's text.
     #[must_use]
-    pub const fn fail_open(latency_ms: u64) -> Self {
+    pub fn fail_open(latency_ms: u64, reason: &str) -> Self {
         Self {
             verdict: Verdict::Silence,
             message: None,
             signals: Vec::new(),
             suppressed: false,
             fail_open: true,
+            fail_reason: Some(reason.chars().take(FAIL_REASON_MAX_CHARS).collect()),
             latency_ms,
             decision: None,
             reason: None,
@@ -225,6 +238,7 @@ impl CheckpointResult {
             signals: signals.iter().map(WireSignal::from).collect(),
             suppressed: false,
             fail_open: false,
+            fail_reason: None,
             latency_ms,
             decision: Some("block".to_string()),
             reason: Some(message),
@@ -243,6 +257,7 @@ impl CheckpointResult {
             signals: signals.iter().map(WireSignal::from).collect(),
             suppressed: false,
             fail_open: false,
+            fail_reason: None,
             latency_ms,
             decision: None,
             reason: None,
@@ -372,14 +387,23 @@ mod tests {
         assert!(result.message.is_none());
         assert!(result.signals.is_empty());
         assert!(!result.suppressed && !result.fail_open);
+        assert!(result.fail_reason.is_none());
     }
 
     #[test]
     fn fail_open_is_silence_with_the_marker() {
-        let result = CheckpointResult::fail_open(7);
+        let result = CheckpointResult::fail_open(7, "why");
         assert_eq!(result.verdict, Verdict::Silence);
         assert!(result.fail_open);
         assert!(result.message.is_none());
+        assert_eq!(result.fail_reason.as_deref(), Some("why"));
+    }
+
+    #[test]
+    fn a_long_fail_reason_is_cut_on_a_char_boundary() {
+        let long = "é".repeat(FAIL_REASON_MAX_CHARS + 1);
+        let result = CheckpointResult::fail_open(1, &long);
+        assert_eq!(result.fail_reason, Some("é".repeat(FAIL_REASON_MAX_CHARS)));
     }
 
     // S1: the harness interprets the mcp_tool hook result as hook-output
@@ -408,7 +432,7 @@ mod tests {
 
         for quiet in [
             CheckpointResult::silence(1),
-            CheckpointResult::fail_open(1),
+            CheckpointResult::fail_open(1, "why"),
             CheckpointResult::suppressed(&signals, 1),
         ] {
             let value = serde_json::to_value(quiet).unwrap();
@@ -450,7 +474,8 @@ mod tests {
         assert_eq!(held["hookSpecificOutput"]["additionalContext"], "note");
 
         let failed =
-            serde_json::to_value(CheckpointResult::fail_open(1).with_note("note".into())).unwrap();
+            serde_json::to_value(CheckpointResult::fail_open(1, "why").with_note("note".into()))
+                .unwrap();
         assert_eq!(failed["fail_open"], true);
         assert_eq!(failed["hookSpecificOutput"]["additionalContext"], "note");
     }

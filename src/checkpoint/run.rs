@@ -1254,7 +1254,7 @@ fn recover(
         let mut failed = Evaluated::pure(
             evaluated,
             vec![],
-            CheckpointResult::fail_open(elapsed_ms(started)),
+            CheckpointResult::fail_open(elapsed_ms(started), &error.to_string()),
         );
         failed.review_ran = false;
         // 020: failing open changes the verdict, not the bill. Whatever the
