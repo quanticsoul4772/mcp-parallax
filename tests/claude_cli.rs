@@ -230,6 +230,7 @@ async fn decide_runs_through_the_cli() {
     let cli = FakeCli::replying(vec![json!({
         "methodology": "weigh",
         "deciding_factors": ["cost"],
+        "missing_options": [],
         "option_01_score": 80,
         "option_01_rationale": "cheap",
         "option_02_score": 20,

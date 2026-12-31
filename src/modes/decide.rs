@@ -51,7 +51,9 @@ pub const DECIDE_DESCRIPTION: &str = "Choose among two to ten options under trad
     scores and a different winner (seen between single passes on one input, with leads of 38 \
     points one way and 33 the other), and the winner has changed when one sentence of context was \
     removed. Report the lead and the spread in points alongside the recommendation, and say when \
-    the lead is small or the order changed the winner. The choice is \
+    the lead is small or the order changed the winner. `missing_options` names unlisted options \
+    that might beat every listed one; report it with the recommendation and, if one matters, call \
+    again with it listed. The choice is \
     computed from the scores, not asserted - never a menu handed back, never a hidden gut pick. \
     To judge whether a claim is true use verify; for one next step when you are looping use \
     unstick; for a computable comparison use check.";
@@ -81,6 +83,10 @@ const PROMPT_TEMPLATE: &str = "You are an external decision aid. Someone must ch
     its text, never by its number.\n\
     5. Do not state a verdict, and do not name a single winner — only assess and score. The \
     higher score is the better option.\n\
+    6. In `missing_options`, name at most three options that are not listed and that you believe \
+    could plausibly score higher than every listed option. Each is one self-contained sentence: \
+    the option, then why. Leave it empty when the listed options cover the sensible choices. It \
+    changes no score.\n\
     \n\
     Decision:\n<<decision>>\n\
     \n\
@@ -168,14 +174,20 @@ pub struct DecidePass {
     pub option_rationales: Vec<String>,
     /// The factors/criteria/effects/likelihoods the methodology used.
     pub deciding_factors: Vec<String>,
+    /// Unlisted options the pass thinks could beat every listed one.
+    pub missing_options: Vec<String>,
 }
 
-/// The model-facing format for `n` options: methodology, deciding factors, and
-/// one required `option_<NN>_score` (integer) and `option_<NN>_rationale`
+/// The model-facing format for `n` options: methodology, deciding factors,
+/// missing options, and one required `option_<NN>_score` (integer) and `option_<NN>_rationale`
 /// (string) per position. Flat + closed; registered for every accepted count.
 fn pass_schema(n: usize) -> Value {
     let mut properties = serde_json::Map::new();
-    let mut required = vec![json!("methodology"), json!("deciding_factors")];
+    let mut required = vec![
+        json!("methodology"),
+        json!("deciding_factors"),
+        json!("missing_options"),
+    ];
     properties.insert(
         "methodology".into(),
         json!({
@@ -188,6 +200,14 @@ fn pass_schema(n: usize) -> Value {
         "deciding_factors".into(),
         json!({
             "description": "The factors/criteria/effects/likelihoods the methodology used.",
+            "type": "array",
+            "items": { "type": "string" }
+        }),
+    );
+    properties.insert(
+        "missing_options".into(),
+        json!({
+            "description": "Unlisted options that could score higher than every listed one.",
             "type": "array",
             "items": { "type": "string" }
         }),
@@ -239,8 +259,8 @@ fn read_option_fields(value: &Value, n: usize) -> Result<(Vec<i64>, Vec<String>)
     Ok((option_scores, option_rationales))
 }
 
-/// Combine a validated answer's methodology and factors with its per-option
-/// fields into a [`DecidePass`].
+/// Combine a validated answer's methodology, factors and missing options with
+/// its per-option fields into a [`DecidePass`].
 fn parse_pass(
     value: &Value,
     (option_scores, option_rationales): (Vec<i64>, Vec<String>),
@@ -251,11 +271,14 @@ fn parse_pass(
         .map_err(|e| shape(format!("methodology: {e}")))?;
     let deciding_factors: Vec<String> = serde_json::from_value(value["deciding_factors"].clone())
         .map_err(|e| shape(format!("deciding_factors: {e}")))?;
+    let missing_options: Vec<String> = serde_json::from_value(value["missing_options"].clone())
+        .map_err(|e| shape(format!("missing_options: {e}")))?;
     Ok(DecidePass {
         methodology,
         option_scores,
         option_rationales,
         deciding_factors,
+        missing_options,
     })
 }
 
@@ -310,6 +333,8 @@ pub struct DecideResult {
     pub methodology_reversed: Methodology,
     /// The factors either pass used; repeats, ignoring case, are dropped.
     pub deciding_factors: Vec<String>,
+    /// Unlisted options a pass thought could score higher than every listed one, at most three. They change no score.
+    pub missing_options: Vec<String>,
     /// The full per-option breakdown, in input order (for audit).
     pub assessments: Vec<OptionAssessment>,
 }
@@ -327,6 +352,9 @@ pub struct DecideRun {
 
 /// The score scale; the margin→confidence map uses it as the full range.
 const SCALE: f64 = 100.0;
+
+/// Most unlisted options a result names.
+const MISSING_OPTIONS_MAX: usize = 3;
 
 /// Initial pass + one violation-fed retry on a malformed assessment, mirroring
 /// the deterministic layer's single retry (`TRANSLATION_ATTEMPTS_MAX`). The
@@ -630,6 +658,11 @@ fn assemble(params: &DecideParams, listed: DecidePass, reversed: DecidePass) -> 
         methodology: listed.methodology,
         methodology_reversed: reversed.methodology,
         deciding_factors: merge_factors(listed.deciding_factors, reversed.deciding_factors),
+        missing_options: merge_missing(
+            listed.missing_options,
+            reversed.missing_options,
+            &params.options,
+        ),
         assessments,
     }
 }
@@ -642,6 +675,23 @@ fn merge_factors(listed: Vec<String>, reversed: Vec<String>) -> Vec<String> {
         .into_iter()
         .chain(reversed)
         .filter(|factor| seen.insert(factor.trim().to_lowercase()))
+        .collect()
+}
+
+/// Both passes' missing options, taken in turn with the listed order's first.
+/// Entries are trimmed; blanks, repeats and listed options are dropped,
+/// ignoring case, and the first [`MISSING_OPTIONS_MAX`] are kept.
+fn merge_missing(listed: Vec<String>, reversed: Vec<String>, options: &[String]) -> Vec<String> {
+    let mut seen: std::collections::HashSet<String> =
+        options.iter().map(|o| o.trim().to_lowercase()).collect();
+    let turns = listed.len().max(reversed.len());
+    let (mut a, mut b) = (listed.into_iter(), reversed.into_iter());
+    (0..turns)
+        .flat_map(|_| [a.next(), b.next()])
+        .flatten()
+        .map(|entry| entry.trim().to_string())
+        .filter(|entry| !entry.is_empty() && seen.insert(entry.to_lowercase()))
+        .take(MISSING_OPTIONS_MAX)
         .collect()
 }
 
@@ -679,6 +729,7 @@ mod tests {
         let mut answer = serde_json::Map::new();
         answer.insert("methodology".into(), json!(methodology));
         answer.insert("deciding_factors".into(), json!(factors));
+        answer.insert("missing_options".into(), json!([]));
         for (i, score) in scores.iter().enumerate() {
             answer.insert(format!("option_{:02}_score", i + 1), json!(score));
         }
@@ -888,6 +939,7 @@ mod tests {
         let mut answer = serde_json::Map::new();
         answer.insert("methodology".into(), json!("weigh"));
         answer.insert("deciding_factors".into(), json!(factors));
+        answer.insert("missing_options".into(), json!([]));
         for (i, score) in scores.iter().enumerate() {
             answer.insert(format!("option_{:02}_score", i + 1), json!(score));
             answer.insert(
@@ -920,7 +972,7 @@ mod tests {
                 .collect();
             assert!(!properties.contains_key("option_scores"));
             assert!(!properties.contains_key("option_rationales"));
-            for field in ["methodology", "deciding_factors"] {
+            for field in ["methodology", "deciding_factors", "missing_options"] {
                 assert!(required.contains(&field), "{n}: {field} not required");
             }
             for i in 1..=n {
@@ -936,7 +988,7 @@ mod tests {
                     required.contains(&score.as_str()) && required.contains(&rationale.as_str())
                 );
             }
-            assert_eq!(properties.len(), 2 + 2 * n, "{n}: no other fields");
+            assert_eq!(properties.len(), 3 + 2 * n, "{n}: no other fields");
         }
         assert!(mode.schemas_for(1).is_none() && mode.schemas_for(11).is_none());
     }
@@ -1085,6 +1137,7 @@ mod tests {
                 "methodology": "causal",
                 "methodology_reversed": "causal",
                 "deciding_factors": ["blast radius", "time to signal"],
+                "missing_options": [],
                 "assessments": [
                     {
                         "option": "big-bang", "score": 30.0, "spread": 0,
@@ -1428,6 +1481,43 @@ mod tests {
         }
     }
 
+    // ---- missing options -------------------------------------------------
+
+    fn merged(listed: &[&str], reversed: &[&str], options: &[&str]) -> Vec<String> {
+        let owned = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        merge_missing(owned(listed), owned(reversed), &owned(options))
+    }
+
+    #[test]
+    fn missing_options_are_taken_in_turn_listed_order_first() {
+        assert_eq!(merged(&["a", "c"], &["b", "d"], &[]), ["a", "b", "c"]);
+        // The longer list carries on alone once the other runs out.
+        assert_eq!(merged(&["a"], &["b", "c"], &[]), ["a", "b", "c"]);
+        assert_eq!(merged(&[], &["b", "c"], &[]), ["b", "c"]);
+        assert!(merged(&[], &[], &["x"]).is_empty());
+    }
+
+    #[test]
+    fn missing_options_are_trimmed_and_blanks_and_repeats_dropped() {
+        assert_eq!(
+            merged(&["  First. ", " ", "Second."], &["", "first."], &[]),
+            ["First.", "Second."]
+        );
+    }
+
+    /// A dropped entry does not use one of the three places.
+    #[test]
+    fn missing_options_equal_to_a_listed_option_are_dropped_before_the_cap() {
+        assert_eq!(
+            merged(
+                &[" replays ", "a", "c"],
+                &["ROBOT NOTES", "b", "d"],
+                &["Replays", " robot notes "],
+            ),
+            ["a", "b", "c"]
+        );
+    }
+
     #[test]
     fn margin_to_confidence_map() {
         // Build assessments directly and exercise the confidence via assemble.
@@ -1438,6 +1528,7 @@ mod tests {
                 option_scores: vec![a, b],
                 option_rationales: vec!["a".into(), "b".into()],
                 deciding_factors: vec!["f".into()],
+                missing_options: Vec::new(),
             };
             assemble(&p, pass.clone(), pass).confidence
         };
@@ -1521,10 +1612,10 @@ mod tests {
     // ---- 054: what the description says, and what must not move -----------
 
     /// The prompt as built for one fixed input, the same with the retry
-    /// wording, and the schema the request carries, as they were before 054.
-    const PIN_PROMPT: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits. In rationales and factors, refer to an option by its text, never by its number.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n";
-    const PIN_PROMPT_RETRY: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits. In rationales and factors, refer to an option by its text, never by its number.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n\nYOUR PREVIOUS ASSESSMENT WAS REJECTED for this exact reason: score 180 is outside the 0-100 range — a malformed assessment is a failed pass. Produce a corrected assessment — every score an integer 0-100, and non-empty deciding_factors.";
-    const PIN_SCHEMA: &str = "{\"additionalProperties\":false,\"description\":\"What the single pass is grammar-constrained to produce: one named score and rationale field per option (056).\",\"properties\":{\"deciding_factors\":{\"description\":\"The factors/criteria/effects/likelihoods the methodology used.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"methodology\":{\"description\":\"The methodology the model applied.\",\"enum\":[\"weigh\",\"causal\",\"probabilistic\"],\"type\":\"string\"},\"option_01_rationale\":{\"description\":\"One sentence on why option 1 scored as it did.\",\"type\":\"string\"},\"option_01_score\":{\"description\":\"Score for option 1 (0–100).\",\"type\":\"integer\"},\"option_02_rationale\":{\"description\":\"One sentence on why option 2 scored as it did.\",\"type\":\"string\"},\"option_02_score\":{\"description\":\"Score for option 2 (0–100).\",\"type\":\"integer\"}},\"required\":[\"deciding_factors\",\"methodology\",\"option_01_rationale\",\"option_01_score\",\"option_02_rationale\",\"option_02_score\"],\"type\":\"object\"}";
+    /// wording, and the schema the request carries.
+    const PIN_PROMPT: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits. In rationales and factors, refer to an option by its text, never by its number.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n6. In `missing_options`, name at most three options that are not listed and that you believe could plausibly score higher than every listed option. Each is one self-contained sentence: the option, then why. Leave it empty when the listed options cover the sensible choices. It changes no score.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n";
+    const PIN_PROMPT_RETRY: &str = "You are an external decision aid. Someone must choose among the options below and is either stalling or about to pick on a gut feel. Assess the options explicitly and score them; you do not pick the winner — the server does, from your scores.\n\nRules:\n1. Choose the decision methodology that fits this decision's shape and report it in `methodology`: \"weigh\" (the decision turns on several named criteria), \"causal\" (it turns on what each option causes or prevents downstream), or \"probabilistic\" (it turns on uncertainty about which outcome obtains).\n2. In `deciding_factors`, name the factors/criteria/effects/likelihoods your methodology uses — the terms the decision actually turns on. Non-empty.\n3. Score every option from 0 to 100 on its overall standing under your methodology: `option_01_score` and `option_01_rationale` are for option 1 as listed, `option_02_score` and `option_02_rationale` for option 2, and so on for every option. A score is an integer in 0–100.\n4. Each `option_<NN>_rationale` is one self-contained sentence on why that option scored as it did, in the methodology's terms; NN is the option's number as two digits. In rationales and factors, refer to an option by its text, never by its number.\n5. Do not state a verdict, and do not name a single winner — only assess and score. The higher score is the better option.\n6. In `missing_options`, name at most three options that are not listed and that you believe could plausibly score higher than every listed option. Each is one self-contained sentence: the option, then why. Leave it empty when the listed options cover the sensible choices. It changes no score.\n\nDecision:\nWhich database?\n\nOptions (score in this order):\n1. Postgres\n2. SQLite\n\nContext provided with the decision (may be empty):\nSingle user, local.\n\nYOUR PREVIOUS ASSESSMENT WAS REJECTED for this exact reason: score 180 is outside the 0-100 range — a malformed assessment is a failed pass. Produce a corrected assessment — every score an integer 0-100, and non-empty deciding_factors.";
+    const PIN_SCHEMA: &str = "{\"additionalProperties\":false,\"description\":\"What the single pass is grammar-constrained to produce: one named score and rationale field per option (056).\",\"properties\":{\"deciding_factors\":{\"description\":\"The factors/criteria/effects/likelihoods the methodology used.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"methodology\":{\"description\":\"The methodology the model applied.\",\"enum\":[\"weigh\",\"causal\",\"probabilistic\"],\"type\":\"string\"},\"missing_options\":{\"description\":\"Unlisted options that could score higher than every listed one.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"option_01_rationale\":{\"description\":\"One sentence on why option 1 scored as it did.\",\"type\":\"string\"},\"option_01_score\":{\"description\":\"Score for option 1 (0–100).\",\"type\":\"integer\"},\"option_02_rationale\":{\"description\":\"One sentence on why option 2 scored as it did.\",\"type\":\"string\"},\"option_02_score\":{\"description\":\"Score for option 2 (0–100).\",\"type\":\"integer\"}},\"required\":[\"deciding_factors\",\"methodology\",\"missing_options\",\"option_01_rationale\",\"option_01_score\",\"option_02_rationale\",\"option_02_score\"],\"type\":\"object\"}";
 
     /// 054 changes words callers read, never what the model is sent. Nothing
     /// pinned the prompt text before (the existing prompt test only counts
@@ -1537,6 +1628,7 @@ mod tests {
         p.context = Some("Single user, local.".to_string());
         // Re-taken when both option orders came to be scored: rule 4 now keeps
         // option numbers, which differ between the orders, out of the answer.
+        // Re-taken again for rule 6 and the `missing_options` field.
         // 056: the pins were re-taken for the per-option prompt and format; the
         // retry pin now carries a score violation (arity can no longer occur).
         let violation =
@@ -1571,6 +1663,7 @@ mod tests {
             "Confidence restates the top-two gap between the averages (0.5 + gap / 200) and does not include the spread.",
             "A small spread is not proof: an identical call can still give different scores and a different winner (seen between single passes on one input, with leads of 38 points one way and 33 the other), and the winner has changed when one sentence of context was removed.",
             "Report the lead and the spread in points alongside the recommendation, and say when the lead is small or the order changed the winner.",
+            "`missing_options` names unlisted options that might beat every listed one; report it with the recommendation and, if one matters, call again with it listed.",
         ];
         let mut problems = Vec::new();
         for sentence in required {

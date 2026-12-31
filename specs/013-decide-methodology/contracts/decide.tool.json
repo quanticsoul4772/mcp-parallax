@@ -195,6 +195,13 @@
           }
         ]
       },
+      "missing_options": {
+        "description": "Unlisted options a pass thought could score higher than every listed one, at most three. They change no score.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "order_changed_winner": {
         "description": "True when the recommended option did not have the highest score, or a tie for it, in both orders.",
         "type": "boolean"
@@ -222,6 +229,7 @@
       "methodology",
       "methodology_reversed",
       "deciding_factors",
+      "missing_options",
       "assessments"
     ],
     "title": "DecideResult",

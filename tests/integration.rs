@@ -3645,6 +3645,7 @@ fn decide_assessment(methodology: &str, scores: Value, rationales: Value, factor
     let mut answer = serde_json::Map::new();
     answer.insert("methodology".into(), json!(methodology));
     answer.insert("deciding_factors".into(), factors);
+    answer.insert("missing_options".into(), json!([]));
     for (i, score) in scores.as_array().unwrap().iter().enumerate() {
         answer.insert(format!("option_{:02}_score", i + 1), score.clone());
     }

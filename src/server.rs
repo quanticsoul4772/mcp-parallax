@@ -766,7 +766,9 @@ impl Parallax {
         scores and a different winner (seen between single passes on one input, with leads of 38 \
         points one way and 33 the other), and the winner has changed when one sentence of context was \
         removed. Report the lead and the spread in points alongside the recommendation, and say when \
-        the lead is small or the order changed the winner. The choice is \
+        the lead is small or the order changed the winner. `missing_options` names unlisted options \
+        that might beat every listed one; report it with the recommendation and, if one matters, call \
+        again with it listed. The choice is \
         computed from the scores, not asserted - never a menu handed back, never a hidden gut pick. \
         To judge whether a claim is true use verify; for one next step when you are looping use \
         unstick; for a computable comparison use check."
