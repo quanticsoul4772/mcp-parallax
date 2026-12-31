@@ -76,6 +76,15 @@ one part.
   ordinary solver run showing that no assignment gives a better value;
   `unbounded` and `not_reached` need a proof that no bound (short of the limit)
   holds. Otherwise the status is `not_proven`.
+- For a goal that multiplies variables, `unbounded` can also be proved on a
+  narrower problem: every variable but one is held at its value in an assignment
+  already found, each of the goal's variables left free in turn. No limit there
+  means no limit at all; any other result proves nothing. The attempts run
+  before and after the step-by-step search and share one second of the budget.
+- `optimum.assignment` is filled only when it gives `optimum.value`
+  (`proven_best`, `not_proven`). For `not_reached` and `unbounded` it is null,
+  and `witness` keeps the example that meets the constraints. A `not_proven`
+  value is only where the search stopped: the goal may have no limit.
 - A divisor the constraints allow to be zero is a translation violation: Z3 lets
   such a quotient take any value.
 

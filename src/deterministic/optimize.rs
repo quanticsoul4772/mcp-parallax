@@ -6,12 +6,14 @@
 //! proof. So every claim made here is settled by an ordinary solver run: a
 //! value is `ProvenBest` only when "the constraints hold and the goal is
 //! better than this" is unsatisfiable, and a goal is `Unbounded` only when "no
-//! bound holds for every assignment" is proved. Anything else is
-//! `NotProven`, carrying the best value found.
+//! bound holds for every assignment" is proved, for the whole problem or for
+//! a narrower one inside it. Anything else is `NotProven`, carrying the best
+//! value found.
 
 use crate::deterministic::solver::count_asserts;
 use crate::deterministic::terms::{
-    as_real, better, holds, is_number, is_zero, render, render_model, Terms,
+    as_real, better, holds, is_number, is_zero, mentions, multiplies_variables, read_hint, render,
+    render_model, substituted, variables_in, Hint, Terms,
 };
 use crate::deterministic::{Direction, OptimumStatus, Violation, SOLVER_TIMEOUT_MS};
 use std::time::{Duration, Instant};
@@ -20,6 +22,10 @@ use z3::{Model, Optimize, Params, SatResult, Solver};
 
 /// The optimizer's first, short slice of the budget.
 const FIRST_PROPOSAL: Duration = Duration::from_secs(1);
+
+/// Clock time for all the attempts together to prove a goal unbounded with
+/// variables held.
+const HELD_ATTEMPTS: Duration = Duration::from_secs(1);
 
 /// One optimization problem, as the translator wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,14 +57,6 @@ pub struct Optimized {
 struct Incumbent {
     model: Model,
     value: Dynamic,
-}
-
-/// What the optimizer says about the goal's best value, unproved.
-enum Hint {
-    /// No limit in the goal's direction.
-    Unbounded,
-    /// Approached as closely as wanted, never reached.
-    Limit(Dynamic),
 }
 
 /// Solve `problem` within `budget` of clock time.
@@ -112,13 +110,18 @@ pub fn optimize(problem: &Problem, budget: Duration) -> Result<Option<Optimized>
     };
     let mut best = first.and_then(|model| Incumbent::of(model, &objective));
     let mut proven = false;
+    let mut held_budget = HELD_ATTEMPTS;
     // Two rounds. The optimizer settles a linear goal at once but can spend
     // any time it is given on products of variables, where proving the best
     // value step by step is often instant; so it gets a short slice first and
     // a long one only when both ways have failed.
-    for (slice, round_ends) in [
-        (FIRST_PROPOSAL, Instant::now() + remaining(deadline) / 2),
-        (budget / 4, deadline),
+    for (first_round, slice, round_ends) in [
+        (
+            true,
+            FIRST_PROPOSAL,
+            Instant::now() + remaining(deadline) / 2,
+        ),
+        (false, budget / 4, deadline),
     ] {
         let (hint, proposed) = goal.propose(slice.min(remaining(round_ends)));
         if let Some(proposed) = proposed {
@@ -137,9 +140,17 @@ pub fn optimize(problem: &Problem, budget: Duration) -> Result<Option<Optimized>
                 stated_best_holds: None,
             }));
         }
+        // Before the step-by-step search, which never ends on a goal with no
+        // limit, and after it, with the better assignment it found.
+        if first_round && goal.unbounded_when_held(best.as_ref(), &mut held_budget, deadline) {
+            return Ok(Some(unbounded(best)));
+        }
         proven = goal.tighten(&solver, &mut best, round_ends);
         if proven {
             break;
+        }
+        if goal.unbounded_when_held(best.as_ref(), &mut held_budget, deadline) {
+            return Ok(Some(unbounded(best)));
         }
     }
     let stated_best_holds = match (&best, &stated_best) {
@@ -156,6 +167,16 @@ pub fn optimize(problem: &Problem, budget: Duration) -> Result<Option<Optimized>
         assignment: best.as_ref().map(|b| render_model(&b.model)),
         stated_best_holds,
     }))
+}
+
+/// A goal proved to have no limit, with an example assignment.
+fn unbounded(example: Option<Incumbent>) -> Optimized {
+    Optimized {
+        status: OptimumStatus::Unbounded,
+        value: None,
+        assignment: example.map(|e| render_model(&e.model)),
+        stated_best_holds: None,
+    }
 }
 
 /// Parse the script and the goal term. The term is read as both sides of one
@@ -246,20 +267,6 @@ impl StatedBest {
     }
 }
 
-fn mentions(condition: &Bool, wanted: &Real) -> bool {
-    let wanted = Dynamic::from(wanted);
-    let mut stack = vec![Dynamic::from(condition)];
-    while let Some(term) = stack.pop() {
-        if term == wanted {
-            return true;
-        }
-        if term.is_app() {
-            stack.extend(term.children());
-        }
-    }
-    false
-}
-
 /// The parsed problem.
 struct Goal<'a> {
     constraints: &'a [Bool],
@@ -342,17 +349,32 @@ impl Goal<'_> {
     /// assignment", and for a limit also "no assignment reaches it".
     fn prove(&self, hint: &Hint, deadline: Instant) -> Option<(OptimumStatus, Option<Dynamic>)> {
         let half = Instant::now() + remaining(deadline) / 2;
+        let limit = match hint {
+            Hint::Unbounded => None,
+            Hint::Limit(limit) => {
+                let reaches = solver_with(self.constraints);
+                reaches.assert(better(self.direction, self.objective, limit, true));
+                if check(&reaches, half) != SatResult::Unsat {
+                    return None;
+                }
+                Some(limit)
+            }
+        };
+        self.no_bound_holds(limit, half).then(|| match hint {
+            Hint::Unbounded => (OptimumStatus::Unbounded, None),
+            Hint::Limit(limit) => (OptimumStatus::NotReached, Some(limit.clone())),
+        })
+    }
+
+    /// Whether it is proved that no bound, and with `limit` none short of it,
+    /// holds for every assignment.
+    fn no_bound_holds(&self, limit: Option<&Dynamic>, until: Instant) -> bool {
         let bound = self.objective.as_int().map_or_else(
             || Dynamic::from(Real::fresh_const("bound")),
             |_| Dynamic::from(Int::fresh_const("bound")),
         );
         let solver = Solver::new();
-        if let Hint::Limit(limit) = hint {
-            let reaches = solver_with(self.constraints);
-            reaches.assert(better(self.direction, self.objective, limit, true));
-            if check(&reaches, half) != SatResult::Unsat {
-                return None;
-            }
+        if let Some(limit) = limit {
             solver.assert(better(self.direction, limit, &bound, false));
         }
         let within = better(self.direction, &bound, self.objective, true);
@@ -362,10 +384,52 @@ impl Goal<'_> {
             &[],
             &Bool::and(self.constraints).implies(&within),
         ));
-        (check(&solver, half) == SatResult::Unsat).then(|| match hint {
-            Hint::Unbounded => (OptimumStatus::Unbounded, None),
-            Hint::Limit(limit) => (OptimumStatus::NotReached, Some(limit.clone())),
-        })
+        check(&solver, until) == SatResult::Unsat
+    }
+
+    /// For a goal that multiplies variables: prove it unbounded on a narrower
+    /// problem, every variable but one held at its value in `found`, each of
+    /// the goal's variables left free in turn. A narrower problem with no
+    /// limit proves the whole one has none; any other result proves nothing.
+    /// The time taken comes out of `budget`.
+    fn unbounded_when_held(
+        &self,
+        found: Option<&Incumbent>,
+        budget: &mut Duration,
+        deadline: Instant,
+    ) -> bool {
+        let Some(found) = found else { return false };
+        if !multiplies_variables(self.objective) {
+            return false;
+        }
+        let started = Instant::now();
+        let until = deadline.min(started + *budget);
+        let free = variables_in(self.objective, self.constants);
+        let proved = free.iter().zip((1..=free.len()).rev()).any(|(free, left)| {
+            // An equal share each, so a hard one leaves time for the rest.
+            let share = remaining(until) / u32::try_from(left).unwrap_or(u32::MAX);
+            let values: Vec<(Dynamic, Dynamic)> = self
+                .constants
+                .iter()
+                .filter(|c| *c != free)
+                .filter_map(|c| Some((c.clone(), found.model.eval(c, true)?)))
+                .collect();
+            let constraints: Vec<Bool> = self
+                .constraints
+                .iter()
+                .map(|c| substituted(c, &values))
+                .collect();
+            let objective = substituted(self.objective, &values);
+            Goal {
+                constraints: &constraints,
+                constants: std::slice::from_ref(free),
+                objective: &objective,
+                direction: self.direction,
+            }
+            .no_bound_holds(None, Instant::now() + share)
+        });
+        *budget = budget.saturating_sub(started.elapsed());
+        proved
     }
 }
 
@@ -374,34 +438,6 @@ impl Incumbent {
         let value = model.eval(objective, true)?.simplify();
         is_number(&value).then_some(Self { model, value })
     }
-}
-
-/// Z3 writes "no bound" with the constant `oo` and "just short of" with the
-/// constant `epsilon`.
-fn read_hint(bound: &Dynamic) -> Option<Hint> {
-    let mut stack = vec![bound.clone()];
-    let mut epsilon = None;
-    while let Some(term) = stack.pop() {
-        if !term.is_app() {
-            return None;
-        }
-        let children = term.children();
-        if children.is_empty() {
-            match term.decl().name().as_str() {
-                "oo" => return Some(Hint::Unbounded),
-                "epsilon" => epsilon = Some(term),
-                _ => {}
-            }
-        }
-        stack.extend(children);
-    }
-    let epsilon = epsilon?;
-    let zero = epsilon.as_int().map_or_else(
-        || Dynamic::from(Real::from_rational(0, 1)),
-        |_| Dynamic::from(Int::from_i64(0)),
-    );
-    let limit = bound.substitute(&[(&epsilon, &zero)]).simplify();
-    is_number(&limit).then_some(Hint::Limit(limit))
 }
 
 fn solver_with(constraints: &[Bool]) -> Solver {

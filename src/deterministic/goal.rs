@@ -351,12 +351,18 @@ fn assemble(
                 .to_string()
         }),
     };
+    // Beside `value` an assignment reads as what gives it, so an example that
+    // only meets the constraints stays in `witness`.
+    let gives_value = matches!(
+        found.status,
+        OptimumStatus::ProvenBest | OptimumStatus::NotProven
+    );
     let optimum = Optimum {
         status: found.status,
         direction: problem.direction,
         objective: problem.objective.clone(),
         value: found.value,
-        assignment: found.assignment.filter(|a| !a.is_empty()),
+        assignment: found.assignment.filter(|a| gives_value && !a.is_empty()),
     };
     single(part, explanation, Some(optimum), attempt)
 }
@@ -390,6 +396,7 @@ fn explain_optimum(problem: &Problem, found: &Optimized) -> String {
         Direction::Maximize => ("largest", "larger"),
     };
     let value = found.value.as_deref().unwrap_or("(none)");
+    let example = "Any assignment shown is an example that meets the constraints, not a best one.";
     match found.status {
         OptimumStatus::ProvenBest => format!(
             "The {extreme} value of `{objective}` is {value}: an assignment reaches it, and the \
@@ -397,15 +404,16 @@ fn explain_optimum(problem: &Problem, found: &Optimized) -> String {
         ),
         OptimumStatus::NotReached => format!(
             "`{objective}` has no {extreme} value: it comes as close to {value} as wanted, and \
-             the solver proved no assignment reaches it."
+             the solver proved no assignment reaches it. {example}"
         ),
         OptimumStatus::Unbounded => format!(
             "The goal is unbounded: the solver proved that `{objective}` can be made {beyond} \
-             without limit."
+             without limit. {example}"
         ),
         OptimumStatus::NotProven => format!(
             "The best value of `{objective}` found is {value}, but the solver could not prove it \
-             is the {extreme}: a {beyond} one may exist."
+             is the {extreme}: a {beyond} one may exist. That value is only where the search \
+             stopped, and the goal may have no limit."
         ),
         OptimumStatus::Infeasible => format!(
             "`{objective}` has no {extreme} value, because no assignment meets the constraints."

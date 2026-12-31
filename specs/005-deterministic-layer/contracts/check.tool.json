@@ -194,7 +194,7 @@
               "not_proven",
               "infeasible"
             ],
-            "description": "proven_best: value is reached and no assignment gives a better one. not_reached: value is approached as closely as wanted but never reached. unbounded: the goal has no limit. not_proven: value is the best found, and a better one may exist. infeasible: no assignment meets the constraints."
+            "description": "proven_best: value is reached and no assignment gives a better one. not_reached: value is approached as closely as wanted but never reached. unbounded: the goal has no limit. not_proven: value is the best found when the search stopped; a better one may exist, and the goal may have no limit. infeasible: no assignment meets the constraints."
           },
           "direction": {
             "type": "string",
@@ -212,14 +212,14 @@
               "string",
               "null"
             ],
-            "description": "The exact value, a fraction written as n/d; an irrational value starts with \"about\". Null when unbounded or infeasible."
+            "description": "The exact value, a fraction written as n/d; an irrational value starts with \"about\". For not_reached it is the limit approached, and for not_proven only where the search stopped. Null when unbounded or infeasible."
           },
           "assignment": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The assignment that gives value; for not_reached and unbounded, one example that meets the constraints."
+            "description": "The assignment that gives value, for proven_best and not_proven. Null otherwise, because no assignment gives a best value; witness then holds any example that meets the constraints."
           }
         },
         "required": [
