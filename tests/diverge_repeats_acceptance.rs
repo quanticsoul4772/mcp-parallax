@@ -233,7 +233,8 @@ async fn number_of(framing: &str, phrase: &str, context: &str) -> Value {
 /// The phrase that comes back is always one the caller's text holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn punctuation_at_the_ends_of_a_phrase_does_not_cost_the_source() {
-    let context = "It ended with exit code 0, yet nothing ran. Tax is 10% of income.";
+    // 0 is stated twice, so no clause stands in for a refused phrase.
+    let context = "It ended with exit code 0, yet 0 tests ran. Tax is 10% of income.";
     for phrase in [
         "'exit code 0'",
         "exit code 0.",

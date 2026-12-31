@@ -82,9 +82,15 @@ labels the perspective with it (FR-003).
 - `perspectives`: the **deduplicated** set, in pass order, ≤ `k` distinct (FR-004). Near-
   identical framings (token-Jaccard ≥ 0.8) are dropped in code, rewordings by the
   comparison call; the earliest is kept.
-- `numbers`: every number the framing or implication states. A phrase is listed only if it
-  occurs in `problem` or `context` and holds that number there. The server does not judge
-  whether the phrase was read correctly.
+- `numbers`: every number the framing or implication states. A phrase from the pass is
+  listed only if it occurs in `problem` or `context` and holds that number there. When none
+  is, and `problem` and `context` together state the number exactly once, with the same `%`
+  or currency sign (or none) as every statement of it in the framing and implication,
+  `source_phrases` holds the clause around it. Clauses end at `. ; : , ! ?` and line breaks,
+  but not at a `.` or `,` inside a number. The clause must say more than the number and be
+  no longer than 300 characters. Otherwise the number is `unsourced`. The words "percent"
+  and "dollars" are not signs. The server does not judge whether a phrase was read
+  correctly.
 - `left_out`: every lens that ran and has no perspective: its framing repeated another
   lens's or a listed idea (`repeats` holds that text), or it found nothing beyond the list.
   `nothing_new_reason` is set exactly when `perspectives` is empty, which needs a list.
@@ -107,7 +113,7 @@ labels the perspective with it (FR-003).
 > class), and returns a deduplicated set of genuinely different framings — each a one-line
 > reframing plus what it changes, labeled with the angle that produced it. Pass the ideas
 > you already have in already_have and they are kept out of the answer. Each number a
-> framing states comes with the phrase of your text it was taken from, or is marked
+> framing states comes with a phrase of your text that holds it, or is marked
 > unsourced. Use when you are anchored or tunnel-visioned and need real alternatives, not a
 > more confident version of the framing you already hold. For judging whether a claim is true use `verify`; for
 > committing to one next step use `unstick`.

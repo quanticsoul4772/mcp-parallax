@@ -166,10 +166,15 @@ contradict) the stated preference — the caller's leaning does not dominate the
   *Amended 2026-12-30:* that call is the same one FR-004 now uses between lenses, never a
   second one. It is made when two or more framings are left, or one or more with a list.
 - **FR-011** (2026-12-30): Every number a returned perspective states MUST carry the
-  phrase(s) of `problem` or `context` it came from, or a mark that there is none. The
+  phrase(s) of `problem` or `context` that hold it, or a mark that there is none. The
   server finds the numbers and checks each phrase against the text; whether the phrase was
   read correctly is not judged. A bare "one", digits inside a name ("utf8") and words such
   as "half" are not counted as numbers.
+  *Amended 2026-12-30:* when the pass gave no phrase that can be kept, and the number occurs
+  exactly once across `problem` and `context` with the same `%` or currency sign (or none)
+  as stated, the server uses the clause around it as the phrase. Clauses end at
+  `. ; : , ! ?` and line breaks, but not at a `.` or `,` inside a number. The clause MUST
+  say more than the number and keep the length limit of a phrase; otherwise the mark stays.
 
 ### Key Entities
 

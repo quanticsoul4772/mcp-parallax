@@ -14,7 +14,7 @@
 //! Repeats are near-copies found in code and rewordings found by one model call,
 //! between the lenses and against the ideas the caller passes in `already_have`
 //! ([`repeats`]). Every number a framing states comes back with the caller's
-//! words it was taken from, or marked as having none ([`numbers`]).
+//! words that hold it, or marked as having none ([`numbers`]).
 
 mod numbers;
 mod repeats;
@@ -40,7 +40,7 @@ pub const DIVERGE_DESCRIPTION: &str = "Break out of a single framing of a proble
     reframe the problem class), and returns a deduplicated set of genuinely different framings - \
     each a one-line reframing plus what it changes, labeled with the angle that produced it. \
     Pass the ideas you already have in already_have and they are kept out of the answer. Each \
-    number a framing states comes with the phrase of your text it was taken from, or is marked \
+    number a framing states comes with a phrase of your text that holds it, or is marked \
     unsourced. Use when you are anchored or tunnel-visioned and need real alternatives, not a \
     more confident version of the framing you already hold. To judge whether a claim is true use \
     verify; to commit to one next step use unstick.";
@@ -201,7 +201,7 @@ pub struct Perspective {
     /// What it changes.
     pub implication: String,
     /// Every number the framing or implication states, each with the phrases
-    /// of `problem` or `context` it was taken from, or marked `unsourced`.
+    /// of `problem` or `context` that hold it, or marked `unsourced`.
     pub numbers: Vec<NumberSource>,
 }
 
