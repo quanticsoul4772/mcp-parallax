@@ -80,7 +80,10 @@ No quorum, no majority, no confidence — a scatter tool has no minority to prot
 
 - `DivergePass` gains `number_phrases: Vec<String>` and `nothing_new: Option<String>`.
 - `Perspective` gains `numbers: Vec<NumberSource>`, where `NumberSource` is
-  `{ number, source_phrases, unsourced }` (`src/modes/diverge/numbers.rs`).
+  `{ number, source_phrases, unsourced }` (`src/modes/diverge/numbers.rs`). *Amended
+  2026-12-30:* a number with no accepted phrase takes the clause of its one statement in
+  `problem` and `context` (`src/modes/diverge/numbers/clause.rs`). No field was added or
+  removed, and `source_phrases` does not say which way a phrase was found.
 - `DivergeResult` gains `nothing_new_reason`, `left_out: Vec<LeftOut>` (`{ lens, reason,
   framing, repeats }`) and `repeat_check_skipped`.
 - Framings at or above `DEDUP_THRESHOLD` against an idea are dropped in code, then one call

@@ -125,7 +125,7 @@
             "type": "string"
           },
           "source_phrases": {
-            "description": "Phrases from `problem` or `context`, word for word, that hold this\nnumber. Compare them with how the framing uses the number: the server\nchecks that the phrase exists, not that it was read correctly.",
+            "description": "Phrases from `problem` or `context`, word for word, that hold this\nnumber. Compare them with how the framing uses the number: the server\nchecks that the phrase exists, not that it was read correctly. When the\npass gave none that could be kept and those texts state the number\nexactly once, with the same `%` or currency sign, this is the clause\naround it.",
             "items": {
               "type": "string"
             },
@@ -159,7 +159,7 @@
             "type": "string"
           },
           "numbers": {
-            "description": "Every number the framing or implication states, each with the phrases\nof `problem` or `context` it was taken from, or marked `unsourced`.",
+            "description": "Every number the framing or implication states, each with the phrases\nof `problem` or `context` that hold it, or marked `unsourced`.",
             "items": {
               "$ref": "#/$defs/NumberSource"
             },

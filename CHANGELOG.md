@@ -26,8 +26,8 @@ arc.
   and the idea or framing it repeats, including the near-copies that were dropped without a word before. When nothing is
   new compared with the list, `perspectives` is empty and `nothing_new_reason` says why. If the comparison call fails or
   its reply names something not listed, the framings are kept and `repeat_check_skipped` says so. Not yet measured live.
-* **`diverge` shows where its numbers came from** — each perspective has `numbers`: every number it states, with the
-  phrases of `problem` or `context` it was taken from, or `unsourced: true`. The server finds the numbers itself and
+* **`diverge` shows which of your words hold its numbers** — each perspective has `numbers`: every number it states, with
+  the phrases of `problem` or `context` that hold it, or `unsourced: true`. The server finds the numbers itself and
   checks that each phrase is really in the caller's text; a phrase wrapped in quote marks or brackets, or ended with
   punctuation, that is not in the text as written is tried without them, and the form found is returned. Whether it was
   read correctly is still for the caller to judge. Not yet measured live.
@@ -534,6 +534,12 @@ arc.
 
 ### Fixed
 
+* **`diverge` sources a number the pass gave no usable phrase for** — when the pass gives no phrase, a paraphrase or only
+  the number ("70%"), and `problem` and `context` together state that number exactly once, with the same `%` or currency
+  sign as the framing, `source_phrases` now holds the clause around it ("first team to paint more than 70% of paintable
+  squares wins") instead of `unsourced: true`. Clauses end at `. ; : , ! ?` and line breaks, but not inside a number. A
+  number stated twice, with another sign, with no words around it, or in a clause over 300 characters keeps the mark.
+  Phrases from the pass that are accepted work as before. Not yet measured live.
 * **The redactor no longer leaves parts of some secrets in text sent to Jev and Voyage.** Most rules now search the
   original text and the finds are joined and replaced once, so one rule's marker no longer hides text from the next, as
   in `-u u:password='a b'`. The key-name and `Authorization` rules now also find keys and values in backslash-escaped
