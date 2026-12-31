@@ -50,14 +50,20 @@ Context (may be empty):
 <<context>>
 ";
 
-const NARROW_PROMPT: &str = "\
-A claim stated as an absolute was checked and refuted. You are given the claim, its context and the findings. Propose a narrower claim worth testing next.
+const NARROW_PROMPT: &str = r#"A claim stated as an absolute was checked and refuted. You are given the claim, its context and the findings. Propose a narrower claim worth testing next.
 
 claim_to_test:
 - It may only limit the original claim to cases or conditions named in the claim, context or findings.
 - It asserts nothing new: no results, observations or measurements, and nothing about what has been tested.
-- Evidence must be able to show it false, so do not hedge it and do not restate what is true by definition.
+- It is not a guarantee or a rule without exceptions. Limiting the cases is not enough: where the claim says something holds every time, say that it holds in most of those cases, or more often than not. Do not weaken it to "can" or "may".
+- It must say what would be observed, so that evidence could show it false, and it must not be true by definition.
 - Give null when the findings show the idea itself is wrong, or when no such narrower claim exists.
+
+claim_to_test_form is the form of your claim_to_test as you wrote it:
+- absolute: it asserts a guarantee or a rule with no exception, so one counterexample is enough.
+- testable: not absolute, and it says what would be observed.
+- cannot_fail: it does not say what would be observed.
+When claim_to_test is null, give testable.
 
 Claim:
 <<claim>>
@@ -67,7 +73,7 @@ Context (may be empty):
 
 Findings:
 <<findings>>
-";
+"#;
 
 const CANNOT_FAIL: &str = "Nothing in the claim or its context says what would be observed, so \
     this verdict says little.";
@@ -107,6 +113,9 @@ struct FormOut {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct NarrowOut {
     claim_to_test: Option<String>,
+    /// The same model's label of its own proposal. Declared second, so the
+    /// proposal is written before it is classified.
+    claim_to_test_form: ClaimForm,
 }
 
 /// A call's answer and the tokens it was billed, also when it failed.
@@ -227,7 +236,7 @@ where
                 Ok((answer, tokens)) => {
                     bill(&mut run, tokens);
                     match answer {
-                        Ok(out) => narrower = real_narrower(out.claim_to_test, &params.claim),
+                        Ok(out) => narrower = offered(out, &params.claim),
                         Err(error) => skip(&mut run, format!("narrowing call failed: {error}")),
                     }
                 }
@@ -266,6 +275,18 @@ fn caution(form: ClaimForm, refuted: bool, reason: &str, narrowed: bool) -> Opti
             Some(if narrowed { NARROWED } else { NOT_NARROWED }.to_string())
         }
         ClaimForm::Absolute | ClaimForm::Testable => None,
+    }
+}
+
+/// The proposal to offer: a real one that its author labelled `testable`.
+fn offered(out: NarrowOut, claim: &str) -> Option<String> {
+    let proposal = real_narrower(out.claim_to_test, claim)?;
+    if out.claim_to_test_form == ClaimForm::Testable {
+        Some(proposal)
+    } else {
+        let form = out.claim_to_test_form.as_str();
+        tracing::debug!(form, "narrower claim dropped: it is not testable");
+        None
     }
 }
 

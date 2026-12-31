@@ -19,6 +19,8 @@ arc.
   absolute**, whose second call proposes a narrower claim that is not verified. The verdict, findings, confidence and
   passes are unchanged, neither call can fail `verify`, and memory `save` and research make neither. The narrowing call
   can add up to 20 s, and the form call adds time only when it is slower than the passes. Not yet measured live.
+  The second call also labels its own proposal, and only one labelled `testable` is offered as `claim_to_test`; the
+  label is the same model's, so an absolute can still get through.
 * **The checkpoint tools read pi session files** — `checkpoint_action`, `checkpoint_batch` and `checkpoint_turn` now
   accept a pi session file (format version 3) as `transcript_path`, known by the session header on its first line.
   Only the active branch is read, and errored or aborted replies are not counted. Claude Code transcripts are read as
