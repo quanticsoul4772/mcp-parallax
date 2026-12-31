@@ -125,7 +125,7 @@
             "type": "string"
           },
           "source_phrases": {
-            "description": "Phrases from `problem` or `context`, word for word, that hold this\nnumber. Compare them with how the framing uses the number: the server\nchecks that the phrase exists, not that it was read correctly. When the\npass gave none that could be kept and those texts state the number\nexactly once, with the same `%` or currency sign, this is the clause\naround it.",
+            "description": "Phrases from `problem` or `context`, word for word, that hold this\nnumber. Compare them with how the framing uses the number: the server\nchecks that the phrase exists, not that it was read correctly. When the\npass gave none that could be kept and those texts state the number\nexactly once, with the same `%` or currency sign, this is the clause\naround it. When the framing and implication write the number only in\nwords and a word follows it, a phrase is listed only if it holds that\nword too (singular or plural; \"percent\" also matches `%`).",
             "items": {
               "type": "string"
             },

@@ -10,6 +10,13 @@
 //! Whether a phrase was *read* correctly is not decided here; the caller judges
 //! that.
 //!
+//! A number written in words is often a count of the framing's own parts ("two
+//! phases"), which some unrelated 2 of the caller's would seem to source. So
+//! when the framing and implication write a value only in words and a word
+//! follows it, a phrase or clause is kept only if it holds that word too,
+//! ignoring case and a final `s`; `percent` also matches `%`. Digits, and
+//! words that no word follows, need no such match.
+//!
 //! Known limits: a bare "one" is not counted as a number (it is mostly a
 //! pronoun), nor are digits inside a name that starts with a letter ("utf8",
 //! "H2O"), nor words such as "half" and "twice".
@@ -31,7 +38,9 @@ pub struct NumberSource {
     /// checks that the phrase exists, not that it was read correctly. When the
     /// pass gave none that could be kept and those texts state the number
     /// exactly once, with the same `%` or currency sign, this is the clause
-    /// around it.
+    /// around it. When the framing and implication write the number only in
+    /// words and a word follows it, a phrase is listed only if it holds that
+    /// word too (singular or plural; "percent" also matches `%`).
     pub source_phrases: Vec<String>,
     /// True when no phrase was found: the number may be worked out, assumed
     /// or invented.
@@ -49,8 +58,9 @@ struct Found {
 /// List each distinct number in `stated` with the `phrases` that hold it.
 ///
 /// `sources` are the caller's texts. A phrase that occurs in none of them, or
-/// that is only the number itself, supports nothing. A number with no phrase
-/// left takes the clause of its one statement, if it has just one.
+/// that is only the number itself, supports nothing, and neither does one about
+/// something else than a number written in words. A number with no phrase left
+/// takes the clause of its one statement, if it has just one that passes too.
 pub(super) fn trace(stated: &[&str], phrases: &[String], sources: &[&str]) -> Vec<NumberSource> {
     let phrases = checked_phrases(phrases, sources);
     let mut seen: Vec<String> = Vec::new();
@@ -60,13 +70,16 @@ pub(super) fn trace(stated: &[&str], phrases: &[String], sources: &[&str]) -> Ve
             if seen.contains(&found.value) {
                 continue;
             }
+            let following = following_words(&found.value, stated);
+            let same_thing = |phrase: &str| following.is_empty() || holds_any(phrase, &following);
             let mut source_phrases: Vec<String> = phrases
                 .iter()
-                .filter(|(_, values)| values.contains(&found.value))
+                .filter(|(phrase, values)| values.contains(&found.value) && same_thing(phrase))
                 .map(|(phrase, _)| phrase.clone())
                 .collect();
             if source_phrases.is_empty() {
-                source_phrases.extend(clause::only_statement(&found.value, stated, sources));
+                let clause = clause::only_statement(&found.value, stated, sources);
+                source_phrases.extend(clause.filter(|clause| same_thing(clause)));
             }
             traced.push(NumberSource {
                 number: text[found.start..found.end].to_string(),
@@ -77,6 +90,51 @@ pub(super) fn trace(stated: &[&str], phrases: &[String], sources: &[&str]) -> Ve
         }
     }
     traced
+}
+
+/// The words that follow `value` where `stated` writes it, each in its
+/// [`singular`] form. Empty when `value` is written in digits anywhere there,
+/// or no word follows it.
+fn following_words(value: &str, stated: &[&str]) -> Vec<String> {
+    let mut words = Vec::new();
+    for text in stated {
+        let tokens = tokens(text);
+        for found in numbers(text).into_iter().filter(|n| n.value == value) {
+            if text[found.start..].starts_with(|c: char| c.is_ascii_digit()) {
+                return Vec::new();
+            }
+            let next = tokens.iter().find(|&&(from, _)| from >= found.end);
+            if let Some(&(from, to)) = next {
+                let word = &text[from..to];
+                // Punctuation that ends a clause also parts the number from
+                // what comes next; hyphens, quotes and emphasis do not.
+                let beside = text[found.end..from]
+                    .chars()
+                    .all(|c| c.is_whitespace() || "-\u{2010}\u{2011}\"'`“‘(*_".contains(c));
+                if beside && word.contains(char::is_alphabetic) {
+                    words.push(singular(word));
+                }
+            }
+        }
+    }
+    words
+}
+
+/// Whether `phrase` holds one of `words`, or a `%` for "percent".
+fn holds_any(phrase: &str, words: &[String]) -> bool {
+    tokens(phrase)
+        .into_iter()
+        .any(|(from, to)| words.contains(&singular(&phrase[from..to])))
+        || (phrase.contains('%') && words.iter().any(|w| w == "percent"))
+}
+
+/// Lowercase and without a final `s`, so singular and plural compare equal.
+fn singular(word: &str) -> String {
+    let mut word = word.to_lowercase();
+    if word.ends_with('s') {
+        word.pop();
+    }
+    word
 }
 
 /// The phrases that occur in a source, each with the numbers it holds there.

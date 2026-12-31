@@ -102,6 +102,14 @@ labels the perspective with it (FR-003).
   no longer than 300 characters. Otherwise the number is `unsourced`. The words "percent"
   and "dollars" are not signs. The server does not judge whether a phrase was read
   correctly.
+  A number that the framing and implication write only in words is held to one more rule, for
+  the pass's phrases and the clause alike: the word right after it must also occur in the
+  phrase, ignoring case and a final `s`, and `percent` also matches a `%` sign (for such a
+  number the clause's `%` then counts as the same sign). A word parted from the number by
+  punctuation other than hyphens, quote marks, `(`, `*` or `_` does not follow it. With no
+  following word the rule does not apply; with several statements of the value, any one of
+  their following words will do; a value also written in digits is treated as digits. When no
+  phrase passes, the number is `unsourced`.
 - `left_out`: every lens that ran and has no perspective: its framing repeated another
   lens's or a listed idea (`repeats` holds that text), or it found nothing beyond the list.
   `nothing_new_reason` is set exactly when `perspectives` is empty, which needs a list.

@@ -63,12 +63,12 @@ fn names_and_the_pronoun_one_are_not_numbers() {
 #[test]
 fn a_misread_number_is_returned_beside_the_words_it_came_from() {
     let out = traced(
-        "Robots refill ten paint per turn",
+        "Robots refill 10 paint per turn",
         &["a refill has  a cooldown of 10"],
         "Rules: a refill has a cooldown\nof 10. Moving costs 5.",
     );
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0].number, "ten");
+    assert_eq!(out[0].number, "10");
     assert_eq!(out[0].source_phrases, ["a refill has  a cooldown of 10"]);
     assert!(!out[0].unsourced);
 }
@@ -146,4 +146,79 @@ fn a_repeated_number_is_listed_once_with_every_phrase_that_holds_it() {
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].source_phrases, ["cooldown of 10", "costs 10 paint"]);
     assert_eq!((out[1].number.as_str(), out[1].unsourced), ("7", true));
+}
+
+/// Whether the one number of `stated` finds a source, first with `phrase` from
+/// the pass and then through the fallback clause alone.
+fn sourced(stated: &str, phrase: &str) -> [bool; 2] {
+    [&[phrase][..], &[]].map(|phrases| !traced(stated, phrases, phrase)[0].unsourced)
+}
+
+#[test]
+fn a_number_in_words_needs_the_word_that_follows_it() {
+    let cheese = "A king eats 2 cheese a round";
+    for stated in [
+        "two phases",
+        "a two-phase plan",
+        "two \"phases\"",
+        "two **phases**",
+        "two cheesecakes",
+    ] {
+        assert_eq!(sourced(stated, cheese), [false, false], "{stated}");
+    }
+    for stated in [
+        "two cheese",
+        "Two CHEESES",
+        "two rounds",
+        "twenty-two or two cheese",
+    ] {
+        let out = traced(stated, &[], cheese);
+        assert!(!out.last().unwrap().unsourced, "{stated}");
+    }
+    assert_eq!(
+        sourced("two turn wait", "cooldown of 2 turns"),
+        [true, true]
+    );
+}
+
+#[test]
+fn percent_in_words_is_met_by_the_sign_or_the_word() {
+    for source in [
+        "paint 70% of it",
+        "paint 70 % of it",
+        "paint 70 percent of it",
+    ] {
+        assert_eq!(sourced("seventy percent", source), [true, true], "{source}");
+    }
+    assert_eq!(sourced("seventy percent", "wait 70 turns"), [false, false]);
+    // In digits the word is still not a sign.
+    assert!(traced("70 percent", &[], "paint 70% of it")[0].unsourced);
+}
+
+#[test]
+fn a_number_no_word_follows_is_sourced_as_before() {
+    let cheese = "A king eats 2 cheese a round";
+    for stated in [
+        "Stop at two",
+        "Of the two, pick",
+        "two. Phases",
+        "two \u{2014} phases",
+    ] {
+        assert_eq!(sourced(stated, cheese), [true, true], "{stated}");
+    }
+}
+
+#[test]
+fn every_statement_of_a_value_in_words_counts() {
+    let cheese = "A king eats 2 cheese a round";
+    for (stated, expected) in [
+        (["two phases", "of two cheese each"], true),
+        (["two phases", "take two"], false),
+        (["two phases", "and two steps"], false),
+        // Once in digits, it is treated as digits.
+        (["two phases", "so 2 again"], true),
+    ] {
+        let out = trace(&stated, &[], &[cheese]);
+        assert_eq!(!out[0].unsourced, expected, "{stated:?}");
+    }
 }
