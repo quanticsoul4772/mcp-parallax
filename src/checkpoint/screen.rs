@@ -2,10 +2,43 @@
 //!
 //! Exact match after normalization; no fuzzy similarity, no model calls.
 //! Tested against ground-truth tables, never mocked.
+//!
+//! Both detectors count only from the last new successful file change on (see
+//! `since_last_new_change`), so editing and retesting is not a loop.
 
 use crate::checkpoint::trajectory::{TrajectoryEntry, TrajectoryWindow};
 use crate::checkpoint::{Signal, SignalKind, FAILURE_THRESHOLD, REPEAT_THRESHOLD, WINDOW_BATCHES};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// The tools that change files, by the lowercased names the reader gives.
+const FILE_CHANGE_TOOLS: &[&str] = &["edit", "write", "multiedit", "notebookedit"];
+
+/// The entries from the last new successful file change on, or all of them if
+/// there is none.
+///
+/// A change is new when no earlier successful file change in the window has the
+/// same tool name and normalized input. A rejected change, or one made before
+/// (two edits flipped back and forth), is not progress and clears nothing.
+fn since_last_new_change(entries: &[TrajectoryEntry]) -> &[TrajectoryEntry] {
+    let mut made = HashSet::new();
+    let mut start = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        if let TrajectoryEntry::ToolCall {
+            tool_name,
+            normalized_input,
+            failed: false,
+            ..
+        } = entry
+        {
+            if FILE_CHANGE_TOOLS.contains(&tool_name.as_str())
+                && made.insert((tool_name, normalized_input))
+            {
+                start = index;
+            }
+        }
+    }
+    &entries[start..]
+}
 
 /// Run both screening detectors over the window.
 #[must_use]
@@ -35,6 +68,9 @@ fn action_display(tool_name: &str, normalized_input: &str) -> String {
 
 /// US1-AS1: the same normalized action ≥ [`REPEAT_THRESHOLD`] times within
 /// the last [`WINDOW_BATCHES`] batches.
+///
+/// A new successful file change clears the counts of every action before it;
+/// the change itself and what follows it are counted.
 #[must_use]
 pub fn repetition(window: &TrajectoryWindow) -> Vec<Signal> {
     let max_batch = window
@@ -49,7 +85,7 @@ pub fn repetition(window: &TrajectoryWindow) -> Vec<Signal> {
     let floor = max_batch.saturating_sub(WINDOW_BATCHES - 1);
 
     let mut counts: HashMap<String, (usize, String)> = HashMap::new();
-    for entry in &window.entries {
+    for entry in since_last_new_change(&window.entries) {
         if let TrajectoryEntry::ToolCall {
             batch_index,
             tool_name,
@@ -93,7 +129,8 @@ pub fn repetition(window: &TrajectoryWindow) -> Vec<Signal> {
 /// [`WINDOW_BATCHES`] batches.
 ///
 /// Consecutive among that action's own invocations — interleaved other
-/// actions don't reset the streak; its own success does. The recency bound
+/// actions don't reset the streak; its own success does, and so does a new
+/// successful file change, for every action. The recency bound
 /// mirrors [`repetition`]'s: without it, a long-resolved streak re-flags
 /// every cooldown expiry for as long as it stays in the entry window
 /// (post-merge live finding, 2026-06-12 — the S1 spike probes re-delivered
@@ -115,7 +152,7 @@ pub fn repeated_failure(window: &TrajectoryWindow) -> Vec<Signal> {
     let mut streaks: HashMap<String, (usize, String, u32)> = HashMap::new();
     let mut fired: HashMap<String, (usize, String, u32)> = HashMap::new();
 
-    for entry in &window.entries {
+    for entry in since_last_new_change(&window.entries) {
         if let TrajectoryEntry::ToolCall {
             batch_index,
             tool_name,
@@ -306,6 +343,87 @@ mod tests {
             call(5, "bash", "{command=cargo test;}", false),
         ]);
         assert!(screen(&w).is_empty());
+    }
+
+    /// Three failures and then a fourth call of `cargo test`, with `between`
+    /// before the last one: both detectors fire unless `between` clears.
+    fn kinds_around(between: Vec<TrajectoryEntry>) -> Vec<SignalKind> {
+        let test = |batch| call(batch, "bash", "{command=cargo test;}", true);
+        let mut entries = vec![test(1), test(2), test(3)];
+        entries.extend(between);
+        entries.push(test(6));
+        screen(&window(entries)).iter().map(|s| s.kind).collect()
+    }
+
+    const BOTH: [SignalKind; 2] = [SignalKind::Repetition, SignalKind::RepeatedFailure];
+
+    #[test]
+    fn a_new_successful_change_by_any_file_tool_clears_both_counts() {
+        for tool in ["edit", "write", "multiedit", "notebookedit"] {
+            let kinds = kinds_around(vec![call(4, tool, "{n=1;}", false)]);
+            assert_eq!(kinds, vec![], "{tool}");
+        }
+    }
+
+    #[test]
+    fn other_tools_and_rejected_changes_clear_nothing() {
+        let read = call(4, "read", "{file_path=a.rs;}", false);
+        assert_eq!(kinds_around(vec![read]), BOTH);
+        let rejected = call(4, "edit", "{n=1;}", true);
+        assert_eq!(kinds_around(vec![rejected]), BOTH);
+    }
+
+    #[test]
+    fn a_repeated_change_clears_nothing_even_from_before_the_batch_window() {
+        let test = |batch| call(batch, "bash", "{command=cargo test;}", true);
+        let edit = |batch| call(batch, "edit", "{n=1;}", false);
+        // The first edit is 19 batches old, outside the lookback, and still
+        // makes the second one a repeat.
+        let w = window(vec![edit(1), test(18), test(19), edit(19), test(20)]);
+        assert_eq!(repeated_failure(&w).len(), 1);
+    }
+
+    #[test]
+    fn the_same_input_is_new_for_another_tool_or_after_a_rejection() {
+        let other_tool = vec![
+            call(1, "edit", "{n=1;}", false),
+            call(1, "bash", "{command=x;}", true),
+            call(2, "bash", "{command=x;}", true),
+            call(3, "write", "{n=1;}", false),
+            call(4, "bash", "{command=x;}", true),
+        ];
+        assert!(repeated_failure(&window(other_tool)).is_empty());
+        let after_rejection = vec![
+            call(1, "edit", "{n=1;}", true),
+            call(1, "bash", "{command=x;}", true),
+            call(2, "bash", "{command=x;}", true),
+            call(3, "edit", "{n=1;}", false),
+            call(4, "bash", "{command=x;}", true),
+        ];
+        assert!(repeated_failure(&window(after_rejection)).is_empty());
+    }
+
+    // The clearing change counts towards its own repeats; earlier rejections
+    // of it do not.
+    #[test]
+    fn counting_starts_at_the_clearing_change_itself() {
+        let edit = |batch, failed| call(batch, "edit", "{n=1;}", failed);
+        let w = window(vec![
+            edit(1, true),
+            edit(2, false),
+            edit(3, false),
+            edit(4, false),
+        ]);
+        assert!(repetition(&w).is_empty());
+        let w = window(vec![
+            edit(1, false),
+            edit(2, false),
+            edit(3, false),
+            edit(4, false),
+        ]);
+        let signals = repetition(&w);
+        assert_eq!(signals.len(), 1);
+        assert!(signals[0].evidence.contains("4 times"));
     }
 
     // SC-007 determinism: same window twice → identical signals.

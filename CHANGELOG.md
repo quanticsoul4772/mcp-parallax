@@ -546,6 +546,10 @@ arc.
 
 ### Fixed
 
+* **The loop screen leaves an edit-and-retest loop alone** — `checkpoint_batch` counted identical actions and
+  consecutive failures whatever files had changed in between, so fixing and rerunning `cargo test` was flagged.
+  A successful file change (`edit`, `write`, `multiedit`, `notebookedit`) now clears the counts of every action
+  before it. A rejected change, or a repeat of an earlier successful one, clears nothing.
 * **`diverge` sources a number the pass gave no usable phrase for** — when the pass gives no phrase, a paraphrase or only
   the number ("70%"), and `problem` and `context` together state that number exactly once, with the same `%` or currency
   sign as the framing, `source_phrases` now holds the clause around it ("first team to paint more than 70% of paintable
