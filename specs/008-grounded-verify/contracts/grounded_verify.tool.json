@@ -205,6 +205,13 @@
         },
         "type": "array"
       },
+      "not_checked": {
+        "description": "What a `supported` verdict did not establish, from the supporting\npasses; at most 5. Empty for any other verdict and for an engine-settled\none. Report it with the verdict.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "passes": {
         "description": "Number of verification passes that completed.",
         "format": "uint32",
@@ -258,6 +265,7 @@
       "confidence",
       "passes",
       "missing_evidence",
+      "not_checked",
       "manifest",
       "refused",
       "refused_count",

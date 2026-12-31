@@ -930,8 +930,9 @@ impl Parallax {
         path inside it (globs are always relative); an error names the root. Files whose names \
         mark them as secrets (for example .env, key files and credential files) are refused. An \
         exact path to one fails the call. A glob leaves them out, lists them under refused and \
-        sets evidence_reduced; if every match is refused the call fails. Use when a claim must be \
-        checked against source you should not be trusted to summarize."
+        sets evidence_reduced; if every match is refused the call fails. A supported verdict \
+        lists not_checked, what it did not establish: report it with the verdict. Use when a claim \
+        must be checked against source you should not be trusted to summarize."
     )]
     pub async fn grounded_verify(
         &self,

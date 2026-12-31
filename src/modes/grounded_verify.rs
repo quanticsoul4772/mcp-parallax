@@ -6,7 +6,7 @@
 //! cannot paraphrase or smuggle a conclusion into the evidence — it is pulled
 //! from disk, never authored by the model. Aggregation is shared with `verify`
 //! ([`crate::modes::verify::aggregate_core`]); only the assembly stage, the
-//! `missing_evidence` field, and the manifest are new.
+//! `missing_evidence` and `not_checked` fields, and the manifest are new.
 
 use crate::error::AppError;
 use crate::grounded::assemble::{assemble, RawUnit};
@@ -18,7 +18,11 @@ use crate::schema::validate;
 use crate::traits::client::ModelClient;
 use crate::traits::source::SourceReader;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
+
+/// The most `not_checked` entries a result lists.
+const MAX_NOT_CHECKED: usize = 5;
 
 /// Injected dependencies for the grounded-verify tool — present only when
 /// `GROUNDED_VERIFY_ROOT` is configured (008 FR-001).
@@ -83,7 +87,8 @@ pub const GROUNDED_VERIFY_DESCRIPTION: &str = "Verify a claim against verbatim s
     absolute path inside it (globs are always relative); an error names the root. Files whose \
     names mark them as secrets (for example .env, key files and credential files) are refused. \
     An exact path to one fails the call. A glob leaves them out, lists them under refused and \
-    sets evidence_reduced; if every match is refused the call fails. Use when a claim must be \
+    sets evidence_reduced; if every match is refused the call fails. A supported verdict lists \
+    not_checked, what it did not establish: report it with the verdict. Use when a claim must be \
     checked against source you should not be trusted to summarize.";
 
 /// The verifier prompt. Placeholders exist for the claim and the assembled
@@ -118,6 +123,12 @@ const PROMPT_TEMPLATE: &str = "You are an independent verifier. Judge the claim 
     your verdict is not used for a computed claim; the engine decides. Do NOT add a refutation \
     finding for a computable claim.\n\
     7. Findings and missing_evidence entries are self-contained single sentences.\n\
+    8. In `not_checked`, name at most three things the claim could be read to cover that your \
+    judgement did not establish from the evidence, for example what happens when two stated \
+    behaviours apply at the same time and one may override the other, an input or state the claim \
+    does not mention, or something only running the code would show. Each is one self-contained \
+    sentence. Leave it empty only when the claim is a single narrow fact that the evidence settles \
+    completely. `not_checked` does not change your verdict.\n\
     \n\
     Claim to verify:\n<<claim>>\n\
     \n\
@@ -157,9 +168,9 @@ pub struct GroundedVerifyParams {
 
 /// What each pass is grammar-constrained to produce.
 ///
-/// Verify's `PassVerdict` plus `missing_evidence` and `needs_computation`. Flat
-/// and closed (Constitution II): all four properties are scalars or arrays of
-/// scalars.
+/// Verify's `PassVerdict` plus `missing_evidence`, `not_checked` and the compute
+/// fields. Flat and closed (Constitution II): every property is a scalar or an
+/// array of scalars.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GroundedPass {
     /// supported | refuted.
@@ -170,6 +181,10 @@ pub struct GroundedPass {
     /// evidence suffices. Advisory completeness signal (008) — it does **not**
     /// trigger abstention.
     pub missing_evidence: Vec<String>,
+    /// What the claim could be read to cover that this pass's judgement did not
+    /// establish; empty only for a narrow fact the evidence settles completely.
+    /// Does not change the verdict.
+    pub not_checked: Vec<String>,
     /// Set when the claim's truth is a computable property of the source the
     /// pass cannot settle by reading (a precise count/measure/comparison). The
     /// **only** abstain trigger (010, FR-005/FR-006): a majority routes the
@@ -231,6 +246,10 @@ pub struct GroundedVerdict {
     /// Union of the passes' `missing_evidence` — empty when nothing material
     /// was omitted. Advisory only; never forces `inconclusive`.
     pub missing_evidence: Vec<String>,
+    /// What a `supported` verdict did not establish, from the supporting
+    /// passes; at most 5. Empty for any other verdict and for an engine-settled
+    /// one. Report it with the verdict.
+    pub not_checked: Vec<String>,
     /// The audit manifest of exactly what was read.
     pub manifest: Vec<ManifestEntry>,
     /// Why the verdict is `inconclusive` (route-to-`check`); absent otherwise.
@@ -336,14 +355,49 @@ pub async fn run(
     let prompt = build_prompt(mode.prompt_template, &params.claim, &assembled.text);
 
     let passes = futures::future::join_all((0..k).map(|_| one_pass(client, mode, &prompt))).await;
+    let not_checked = supported_not_checked(&passes);
 
-    aggregate(
+    let mut run = aggregate(
         passes,
         k,
         assembled.manifest,
         &assembled.units,
         &assembled.refused,
-    )
+    )?;
+    // Only a `supported` the passes judged: an engine-settled one carries the
+    // executed form.
+    if run.verdict.verdict == GroundedVerdictKind::Supported && run.verdict.executed_form.is_none()
+    {
+        run.verdict.not_checked = not_checked;
+    }
+    Ok(run)
+}
+
+/// The supporting passes' `not_checked`, merged: each pass's first entry, then
+/// each one's second, and so on; trimmed, blanks and case-insensitive repeats
+/// dropped, at most [`MAX_NOT_CHECKED`].
+fn supported_not_checked(passes: &[Result<(GroundedPass, u64, u64), AppError>]) -> Vec<String> {
+    let lists: Vec<&[String]> = passes
+        .iter()
+        .filter_map(|p| p.as_ref().ok())
+        .filter(|(pass, _, _)| pass.verdict == VerdictKind::Supported)
+        .map(|(pass, _, _)| pass.not_checked.as_slice())
+        .collect();
+    let longest = lists
+        .iter()
+        .copied()
+        .map(<[String]>::len)
+        .max()
+        .unwrap_or(0);
+    let mut seen = HashSet::new();
+    (0..longest)
+        .flat_map(|i| lists.iter().filter_map(move |list| list.get(i)))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|item| !item.is_empty() && seen.insert(item.to_lowercase()))
+        .take(MAX_NOT_CHECKED)
+        .map(str::to_string)
+        .collect()
 }
 
 /// One blind pass: constrained completion → local validation → typed pass.
@@ -477,6 +531,7 @@ fn aggregate(
             confidence: 1.0, // a deterministic settle, not an agreement ratio
             passes: run.verdict.passes,
             missing_evidence,
+            not_checked: Vec::new(),
             manifest,
             reason: None,
             executed_form: Some(settled.executed_form),
@@ -493,6 +548,7 @@ fn aggregate(
             confidence: run.verdict.confidence,
             passes: run.verdict.passes,
             missing_evidence,
+            not_checked: Vec::new(),
             manifest,
             reason: Some(if left_out.blocked_settling {
                 "files were left out as likely secrets — name the file to count by its exact path"
@@ -514,6 +570,7 @@ fn aggregate(
             confidence: run.verdict.confidence,
             passes: run.verdict.passes,
             missing_evidence,
+            not_checked: Vec::new(), // filled by `run`
             manifest,
             reason: None,
             executed_form: None,
@@ -613,8 +670,81 @@ mod tests {
             "verdict": verdict,
             "findings": findings,
             "missing_evidence": missing,
+            "not_checked": [],
             "needs_computation": needs_computation,
         })
+    }
+
+    /// A judgment pass naming what it did not establish.
+    fn glimits(verdict: &str, not_checked: &[&str]) -> Value {
+        let findings = if verdict == "refuted" {
+            json!(["the named error"])
+        } else {
+            json!([])
+        };
+        let mut pass = gpass(verdict, findings, json!([]), false);
+        pass["not_checked"] = json!(not_checked);
+        pass
+    }
+
+    async fn judge(results: Vec<Value>, text: &str) -> GroundedVerdict {
+        run(
+            &scripted_client(results),
+            &reader_returning(text.to_string()),
+            &test_mode(3),
+            &params("c", &["f"]),
+            limits(),
+            50_000,
+        )
+        .await
+        .unwrap()
+        .verdict
+    }
+
+    // ---- not_checked -------------------------------------------------------
+
+    #[tokio::test]
+    async fn not_checked_is_empty_unless_the_passes_reach_supported() {
+        let refuted = judge(
+            vec![
+                glimits("refuted", &["x"]),
+                glimits("refuted", &["y"]),
+                glimits("supported", &["z"]),
+            ],
+            "x",
+        )
+        .await;
+        assert_eq!(refuted.verdict, GroundedVerdictKind::Refuted);
+        assert!(refuted.not_checked.is_empty());
+
+        let mut computing = glimits("supported", &["x"]);
+        computing["needs_computation"] = json!(true);
+        let inconclusive = judge(vec![computing], "x").await;
+        assert_eq!(inconclusive.verdict, GroundedVerdictKind::Inconclusive);
+        assert!(inconclusive.not_checked.is_empty());
+
+        let mut counted = gcompute("lines", ">", 0, None);
+        counted["not_checked"] = json!(["x"]);
+        let settled = judge(vec![counted], "x\n").await;
+        assert_eq!(settled.verdict, GroundedVerdictKind::Supported);
+        assert!(settled.executed_form.is_some());
+        assert!(settled.not_checked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn not_checked_takes_supporting_passes_in_turn_without_repeats_up_to_five() {
+        // Passes run in order under the mock, so the merged order is fixed.
+        let out = judge(
+            vec![
+                glimits("supported", &[" a1 ", "a2", "a3", "a4"]),
+                glimits("refuted", &["dissent"]),
+                glimits("supported", &["A1", "  ", "b3", "b4", "b5"]),
+            ],
+            "x",
+        )
+        .await;
+        assert_eq!(out.verdict, GroundedVerdictKind::Supported);
+        assert_eq!(out.not_checked, ["a1", "a2", "a3", "b3", "a4"]);
     }
 
     #[test]
@@ -921,6 +1051,7 @@ mod tests {
             "verdict": "supported",
             "findings": [],
             "missing_evidence": [],
+            "not_checked": [],
             "needs_computation": true,
             "compute_property": property,
             "compute_match_literal": literal,
