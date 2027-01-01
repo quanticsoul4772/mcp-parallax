@@ -1151,6 +1151,36 @@ async fn a_rate_limited_research_run_succeeds_and_records_its_exa_cost() {
     );
 }
 
+/// A research call keeps what it was asked and answered, under its record's id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_research_call_keeps_its_arguments_and_result() {
+    let mock = MockServer::start().await;
+    mount_search_and_page(&mock).await;
+    mount_research_llm(&mock, "The claim holds [s1].").await;
+    let (client, storage, _server) = serve_with_research(&mock).await;
+
+    let result = client
+        .call_tool(tool_call(
+            "research",
+            &json!({ "question": "does the documented claim hold?", "depth": "quick" }),
+        ))
+        .await
+        .unwrap();
+
+    let records = storage.list_invocations().await.unwrap();
+    let texts = storage.list_invocation_texts().await.unwrap();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].invocation_id, records[0].id);
+    assert_eq!(texts[0].tool, "research");
+    let arguments: Value = serde_json::from_str(&texts[0].arguments).unwrap();
+    assert_eq!(arguments["question"], "does the documented claim hold?");
+    assert_eq!(arguments["depth"], "quick");
+    let kept: Value = serde_json::from_str(&texts[0].result).unwrap();
+    let structured = result.structured_content.as_ref().unwrap();
+    assert_eq!(kept["answer"], "The claim holds [s1].");
+    assert_eq!(kept["answer"], structured["answer"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn research_round_trip_returns_grounded_citations_and_one_record() {
     let mock = MockServer::start().await;

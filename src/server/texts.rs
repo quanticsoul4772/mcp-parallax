@@ -149,6 +149,60 @@ fn cap(mut text: String) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    /// A log sink the test can read back.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What [`log_recording`] writes at startup.
+    fn startup_log(on: bool) -> String {
+        let sink = Captured::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        // Other tests reach these callsites on threads with no subscriber,
+        // which can cache them as disabled: register them, then rebuild.
+        log_recording(on, "some/parallax.db");
+        tracing::callsite::rebuild_interest_cache();
+        sink.0.lock().unwrap().clear();
+        log_recording(on, "some/parallax.db");
+        let bytes = sink.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn the_startup_log_says_recording_is_on_and_where() {
+        let log = startup_log(true);
+        assert!(log.contains("call text recording on"), "{log}");
+        assert!(log.contains("some/parallax.db"), "{log}");
+        assert!(log.contains("invocation_texts"), "{log}");
+    }
+
+    #[test]
+    fn the_startup_log_says_recording_is_off() {
+        let log = startup_log(false);
+        assert!(
+            log.contains("call text recording off (PARALLAX_RECORD_CONTENT=off)"),
+            "{log}"
+        );
+        assert!(!log.contains("call text recording on"), "{log}");
+    }
 
     #[test]
     fn a_field_at_the_cap_is_left_whole() {
