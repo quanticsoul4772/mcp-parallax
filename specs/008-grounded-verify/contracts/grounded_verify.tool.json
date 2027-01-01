@@ -238,6 +238,20 @@
         "minimum": 0,
         "type": "integer"
       },
+      "repeats_left_out": {
+        "description": "Findings dropped because they made the same point as one that is listed; omitted when none were.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "repeats_skipped": {
+        "description": "Why findings were to be compared for such repeats and were not, so all are listed; omitted otherwise.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "verdict": {
         "description": "Majority verdict across passes; ties resolve to refuted; or\n`inconclusive` when a majority of passes set `needs_computation`.",
         "oneOf": [

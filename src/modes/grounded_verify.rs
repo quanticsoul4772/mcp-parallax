@@ -13,13 +13,14 @@ use crate::grounded::assemble::{assemble, RawUnit};
 use crate::grounded::{AssemblyLimits, ManifestEntry, SourceLocator};
 use crate::modes::grounded_compute::{agreed_spec, settle};
 use crate::modes::verify::{aggregate_core, VerdictKind};
-use crate::modes::{CorrectiveMode, ModeRegistry};
+use crate::modes::{same_point, CorrectiveMode, ModeRegistry};
 use crate::schema::validate;
 use crate::traits::client::ModelClient;
 use crate::traits::source::SourceReader;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 /// The most `not_checked` entries a result lists.
 const MAX_NOT_CHECKED: usize = 5;
@@ -33,6 +34,8 @@ pub struct GroundedDeps {
     pub reader: Arc<dyn SourceReader>,
     /// The registered grounded-verify mode.
     pub mode: CorrectiveMode,
+    /// The registered call that finds repeated findings.
+    pub repeats_mode: CorrectiveMode,
     /// Byte/locator ceilings.
     pub limits: AssemblyLimits,
     /// Claim length bound (`INPUT_MAX_CHARS`).
@@ -61,7 +64,8 @@ impl GroundedDeps {
         params: &GroundedVerifyParams,
         client: &dyn ModelClient,
     ) -> Result<GroundedRun, AppError> {
-        run(
+        let started = Instant::now();
+        let mut run = run(
             client,
             self.reader.as_ref(),
             &self.mode,
@@ -69,7 +73,25 @@ impl GroundedDeps {
             self.limits,
             self.max_claim_chars,
         )
-        .await
+        .await?;
+        // An engine-settled result has one server-written finding.
+        if run.verdict.executed_form.is_none() {
+            let compared = same_point::drop_from_findings(
+                client,
+                &self.repeats_mode,
+                &params.claim,
+                std::mem::take(&mut run.verdict.findings),
+                &run.pass_findings,
+                started,
+            )
+            .await;
+            run.verdict.findings = compared.kept;
+            run.verdict.repeats_left_out = compared.left_out;
+            run.verdict.repeats_skipped = compared.skipped;
+            run.input_tokens = run.input_tokens.saturating_add(compared.tokens.0);
+            run.output_tokens = run.output_tokens.saturating_add(compared.tokens.1);
+        }
+        Ok(run)
     }
 }
 
@@ -88,7 +110,9 @@ pub const GROUNDED_VERIFY_DESCRIPTION: &str = "Verify a claim against verbatim s
     names mark them as secrets (for example .env, key files and credential files) are refused. \
     An exact path to one fails the call. A glob leaves them out, lists them under refused and \
     sets evidence_reduced; if every match is refused the call fails. A supported verdict lists \
-    not_checked, what it did not establish: report it with the verdict. Use when a claim must be \
+    not_checked, what it did not establish: report it with the verdict. Findings that make one \
+    point in other words are listed once; repeats_left_out holds the dropped ones, and \
+    repeats_skipped says why they were not compared. Use when a claim must be \
     checked against source you should not be trusted to summarize.";
 
 /// The verifier prompt. Placeholders exist for the claim and the assembled
@@ -273,6 +297,14 @@ pub struct GroundedVerdict {
     pub evidence_reduced: bool,
     /// Empty, or a server-written notice that files were left out (055).
     pub evidence_note: String,
+    /// Findings dropped because they made the same point as one that is
+    /// listed; omitted when none were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeats_left_out: Vec<String>,
+    /// Why findings were to be compared for such repeats and were not, so all
+    /// are listed; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeats_skipped: Option<String>,
 }
 
 /// One grounded-verify run: the verdict plus summed usage for the record.
@@ -284,6 +316,8 @@ pub struct GroundedRun {
     pub input_tokens: u64,
     /// Output tokens summed across completed passes.
     pub output_tokens: u64,
+    /// The findings each majority-side pass wrote, one list per pass.
+    pub(crate) pass_findings: Vec<Vec<String>>,
 }
 
 /// Register the grounded-verify mode (boot-time; enforces flat+closed).
@@ -540,6 +574,8 @@ fn aggregate(
             refused_count: left_out.count,
             evidence_reduced: left_out.count > 0,
             evidence_note: left_out.note,
+            repeats_left_out: Vec::new(),
+            repeats_skipped: None,
         }
     } else if nc_majority {
         GroundedVerdict {
@@ -562,6 +598,8 @@ fn aggregate(
             refused_count: left_out.count,
             evidence_reduced: left_out.count > 0,
             evidence_note: left_out.note,
+            repeats_left_out: Vec::new(),
+            repeats_skipped: None,
         }
     } else {
         GroundedVerdict {
@@ -579,6 +617,8 @@ fn aggregate(
             refused_count: left_out.count,
             evidence_reduced: left_out.count > 0,
             evidence_note: left_out.note,
+            repeats_left_out: Vec::new(),
+            repeats_skipped: None,
         }
     };
 
@@ -586,6 +626,7 @@ fn aggregate(
         verdict,
         input_tokens: run.input_tokens,
         output_tokens: run.output_tokens,
+        pass_findings: run.pass_findings,
     })
 }
 

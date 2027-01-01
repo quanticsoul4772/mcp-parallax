@@ -23,6 +23,7 @@ use crate::modes::claim_form;
 use crate::modes::decide::{self, DecideParams, DecideResult};
 use crate::modes::diverge::{self, DivergeParams, DivergeResult};
 use crate::modes::elicit::{self, ElicitParams, ElicitResult};
+use crate::modes::same_point;
 use crate::modes::unstick::{self, NextStep, UnstickParams};
 use crate::modes::verify::{Verdict, VerifyParams};
 use crate::observability::CallerTrace;
@@ -53,6 +54,12 @@ impl Parallax {
                     None,
                 )
             })?;
+        let repeats_mode = self
+            .registry
+            .get(same_point::SAME_POINT_ID)
+            .ok_or_else(|| {
+                ErrorData::internal_error("verify repeats mode not registered".to_string(), None)
+            })?;
         self.run_recorded(
             VERIFY_ID,
             self.attributed(CallSite::Verify),
@@ -67,6 +74,7 @@ impl Parallax {
                     mode,
                     form_mode,
                     narrow_mode,
+                    repeats_mode,
                     &params,
                     self.max_claim_chars,
                 )
@@ -119,6 +127,12 @@ impl Parallax {
         let mode = self.registry.get(DECIDE_ID).ok_or_else(|| {
             ErrorData::internal_error("decide mode not registered".to_string(), None)
         })?;
+        let repeats_mode = self
+            .registry
+            .get(same_point::SAME_POINT_ID)
+            .ok_or_else(|| {
+                ErrorData::internal_error("decide repeats mode not registered".to_string(), None)
+            })?;
         self.run_recorded(
             DECIDE_ID,
             self.attributed(CallSite::Decide),
@@ -126,11 +140,12 @@ impl Parallax {
             ct,
             caller,
             async {
-                decide::run(
+                decide::run_compared(
                     self.pool
                         .for_site_with_effort(CallSite::Decide, effort)
                         .as_ref(),
                     mode,
+                    repeats_mode,
                     &params,
                     self.max_claim_chars,
                 )

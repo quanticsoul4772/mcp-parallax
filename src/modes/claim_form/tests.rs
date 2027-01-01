@@ -64,6 +64,7 @@ impl ModelClient for Timed {
 async fn timed(client: &Timed, passes_after: u64, verdict: VerdictKind) -> (VerifyRun, u64) {
     let mut registry = ModeRegistry::new();
     register(&mut registry).unwrap();
+    same_point::register(&mut registry).unwrap();
     let params = VerifyParams {
         claim: "A claim.".to_string(),
         context: None,
@@ -79,6 +80,7 @@ async fn timed(client: &Timed, passes_after: u64, verdict: VerdictKind) -> (Veri
         client,
         registry.get(CLAIM_FORM_ID).unwrap(),
         registry.get(CLAIM_NARROW_ID).unwrap(),
+        registry.get(same_point::SAME_POINT_ID).unwrap(),
         &params,
         passes,
     )
@@ -209,6 +211,7 @@ async fn failed_passes_keep_the_tokens_of_a_finished_form_call() {
     let client = Timed::new(0, "testable", 0);
     let mut registry = ModeRegistry::new();
     register(&mut registry).unwrap();
+    same_point::register(&mut registry).unwrap();
     let params = VerifyParams {
         claim: "A claim.".to_string(),
         context: None,
@@ -223,6 +226,7 @@ async fn failed_passes_keep_the_tokens_of_a_finished_form_call() {
         &client,
         registry.get(CLAIM_FORM_ID).unwrap(),
         registry.get(CLAIM_NARROW_ID).unwrap(),
+        registry.get(same_point::SAME_POINT_ID).unwrap(),
         &params,
         passes,
     )

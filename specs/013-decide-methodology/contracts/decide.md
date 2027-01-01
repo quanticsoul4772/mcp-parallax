@@ -51,6 +51,8 @@ model **does not** name the winner — it only scores.
   "methodology": "weigh",
   "deciding_factors": ["cost", "time-to-value", "reversibility"],
   "missing_options": [],            // always present; at most 3 unlisted options
+  "repeats_left_out": ["..."],      // factors dropped as repeats; omitted when none
+  "repeats_skipped": "...",         // why they were not compared; omitted otherwise
   "assessments": [
     { "option": "option A", "score": 55, "rationale": "..." },
     { "option": "option B", "score": 85, "rationale": "..." }
@@ -65,6 +67,14 @@ model **does not** name the winner — it only scores.
   order first; entries are trimmed, blanks, case-insensitive repeats and listed options are
   dropped, and at most 3 are kept. It changes no score, winner, confidence, spread or
   `order_changed_winner`.
+- `deciding_factors`: the listed order's factors followed by the reversed order's, exact
+  repeats (ignoring case) dropped first. When both orders wrote a factor the other did not,
+  one more model call names the factors that make the same central point as an earlier one
+  (`src/modes/same_point.rs`); the earliest of each group stays, and the rest are returned in
+  `repeats_left_out`. The call is not waited for past 50 s from the start of the tool call or
+  20 s in all, and is not made with under 5 s left. A failed, unusable or late comparison
+  keeps every factor and sets `repeats_skipped`; it never fails the tool and changes no
+  score, winner or confidence.
 - **No** `verdict` (not `verify`), **no** `next_step` (not `unstick`). The choice is
   `argmax(scores)` — deterministic server math, not a model gut call.
 

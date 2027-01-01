@@ -13,6 +13,14 @@ arc.
 
 ### Added
 
+* **`verify`, `grounded_verify` and `decide` list a point once** — each pass writes its findings or deciding factors in
+  its own words, so one point came back about once per pass. One more model call now names the entries that make the
+  same central point as an earlier one; the earliest stays, word for word, and the dropped ones are returned in a new
+  `repeats_left_out` field. The call is made only when two or more passes (for `decide`, both option orders) each wrote
+  an entry the others did not word identically, never for an engine-settled `grounded_verify` result, and in `verify`
+  beside the wording check. If it fails, its reply cannot be used or there is no time (it is not waited for past 50 s
+  from the start of the tool call or 20 s in all), every entry is kept and `repeats_skipped` says why. Verdicts, scores
+  and confidence are unchanged, and research and memory `save` make no such call. Not yet measured live.
 * **`diverge` shows the obvious reframing and steers its passes away from it** — each pass now first writes the framing
   anyone would give and then has to give one with a different central insight and a different kind of action, so that
   fewer lenses return the same idea. A new result field, `common_framing`, shows that obvious reframing once; it is

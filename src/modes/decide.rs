@@ -22,11 +22,12 @@
 
 use crate::error::AppError;
 use crate::modes::verify::dominant_failure_metered;
-use crate::modes::{CorrectiveMode, ModeRegistry};
+use crate::modes::{same_point, CorrectiveMode, ModeRegistry};
 use crate::schema::validate;
 use crate::traits::client::ModelClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 /// Tool id as exposed over MCP.
 pub const DECIDE_ID: &str = "decide";
@@ -53,7 +54,9 @@ pub const DECIDE_DESCRIPTION: &str = "Choose among two to ten options under trad
     removed. Report the lead and the spread in points alongside the recommendation, and say when \
     the lead is small or the order changed the winner. `missing_options` names unlisted options \
     that might beat every listed one; report it with the recommendation and, if one matters, call \
-    again with it listed. The choice is \
+    again with it listed. deciding_factors that make one point in other words are listed once; \
+    repeats_left_out holds the dropped ones, and repeats_skipped says why they were not \
+    compared. The choice is \
     computed from the scores, not asserted - never a menu handed back, never a hidden gut pick. \
     To judge whether a claim is true use verify; for one next step when you are looping use \
     unstick; for a computable comparison use check.";
@@ -331,8 +334,17 @@ pub struct DecideResult {
     pub methodology: Methodology,
     /// The methodology used with the options reversed. When it differs from `methodology`, the averages mix two ways of judging.
     pub methodology_reversed: Methodology,
-    /// The factors either pass used; repeats, ignoring case, are dropped.
+    /// The factors either pass used; repeats, ignoring case or in other words,
+    /// are dropped.
     pub deciding_factors: Vec<String>,
+    /// Factors dropped because they made the same point as one that is listed,
+    /// in other words; omitted when none were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeats_left_out: Vec<String>,
+    /// Why factors were to be compared for such repeats and were not, so all
+    /// are listed; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeats_skipped: Option<String>,
     /// Unlisted options a pass thought could score higher than every listed one, at most three. They change no score.
     pub missing_options: Vec<String>,
     /// The full per-option breakdown, in input order (for audit).
@@ -348,6 +360,8 @@ pub struct DecideRun {
     pub input_tokens: u64,
     /// Output tokens, summed over both passes.
     pub output_tokens: u64,
+    /// The factors each pass wrote: the listed order's, then the reversed.
+    pub(crate) pass_factors: [Vec<String>; 2],
 }
 
 /// The score scale; the margin→confidence map uses it as the full range.
@@ -467,6 +481,34 @@ fn check_input(params: &DecideParams, max_chars: usize) -> Result<(), AppError> 
     Ok(())
 }
 
+/// [`run`], with factors that make one point in other words listed once
+/// ([`same_point`]).
+///
+/// # Errors
+///
+/// Exactly those of [`run`]: the comparison cannot fail the call.
+pub async fn run_compared(
+    client: &dyn ModelClient,
+    mode: &CorrectiveMode,
+    repeats_mode: &CorrectiveMode,
+    params: &DecideParams,
+    max_chars: usize,
+) -> Result<DecideRun, AppError> {
+    let started = Instant::now();
+    let mut run = run(client, mode, params, max_chars).await?;
+    if same_point::contributed_apart(&run.pass_factors, factor_key) {
+        let factors = std::mem::take(&mut run.result.deciding_factors);
+        let compared =
+            same_point::compare(client, repeats_mode, &params.decision, factors, started).await;
+        run.result.deciding_factors = compared.kept;
+        run.result.repeats_left_out = compared.left_out;
+        run.result.repeats_skipped = compared.skipped;
+        run.input_tokens = run.input_tokens.saturating_add(compared.tokens.0);
+        run.output_tokens = run.output_tokens.saturating_add(compared.tokens.1);
+    }
+    Ok(run)
+}
+
 /// Run one Decide invocation: two stance-blind passes in parallel, one per
 /// option order, then deterministic average + rank + confidence.
 ///
@@ -498,6 +540,10 @@ pub async fn run(
     .await;
     match (listed, reversed) {
         (Ok((listed, in_a, out_a)), Ok((reversed, in_b, out_b))) => Ok(DecideRun {
+            pass_factors: [
+                listed.deciding_factors.clone(),
+                reversed.deciding_factors.clone(),
+            ],
             result: assemble(params, listed, reversed),
             input_tokens: in_a + in_b,
             output_tokens: out_a + out_b,
@@ -658,6 +704,8 @@ fn assemble(params: &DecideParams, listed: DecidePass, reversed: DecidePass) -> 
         methodology: listed.methodology,
         methodology_reversed: reversed.methodology,
         deciding_factors: merge_factors(listed.deciding_factors, reversed.deciding_factors),
+        repeats_left_out: Vec::new(),
+        repeats_skipped: None,
         missing_options: merge_missing(
             listed.missing_options,
             reversed.missing_options,
@@ -674,8 +722,13 @@ fn merge_factors(listed: Vec<String>, reversed: Vec<String>) -> Vec<String> {
     listed
         .into_iter()
         .chain(reversed)
-        .filter(|factor| seen.insert(factor.trim().to_lowercase()))
+        .filter(|factor| seen.insert(factor_key(factor)))
         .collect()
+}
+
+/// Factors that read the same under this are exact repeats.
+fn factor_key(factor: &str) -> String {
+    factor.trim().to_lowercase()
 }
 
 /// Both passes' missing options, taken in turn with the listed order's first.
