@@ -231,7 +231,8 @@
       "runner_up_reason": {
         "description": "Why the runner-up lost (server-composed: margin + its rationale, from the order that favored the recommended option more).",
         "type": "string"
-      }
+      },
+      "outside_text": {"type": "object", "description": "Present only when hooks on the computer added their own text to some of the model calls (claude_cli). The text itself is never included.", "properties": {"calls": {"type": "integer", "minimum": 1}, "hooks": {"type": "array", "items": {"type": "string"}}, "characters": {"type": "integer", "minimum": 1}, "note": {"type": "string"}}, "required": ["calls", "hooks", "characters", "note"], "additionalProperties": false}
     },
     "required": [
       "recommended",

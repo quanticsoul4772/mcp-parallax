@@ -404,7 +404,10 @@ mod tests {
             props(&contract["inputSchema"]["properties"]["constraints"])
         );
 
-        let output = serde_json::to_value(schemars::schema_for!(ResearchResult)).unwrap();
+        let output = serde_json::to_value(schemars::schema_for!(
+            crate::server::outside::WithOutsideText<ResearchResult>
+        ))
+        .unwrap();
         assert_eq!(props(&output), props(&contract["outputSchema"]));
         // Stats property set — the honest-accounting contract.
         let derived_stats = serde_json::to_value(schemars::schema_for!(Stats)).unwrap();

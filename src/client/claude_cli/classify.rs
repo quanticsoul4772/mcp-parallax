@@ -1,8 +1,9 @@
 //! The CLI's reply → a [`Completion`] or a classified error.
 //!
 //! 060 research.md D8; `contracts/claude-cli-call.md` §Reply classification.
-//! Pure: reads documented fields of the one JSON object the CLI prints,
-//! nothing else.
+//! Pure: reads documented fields of the reply the CLI prints, nothing else.
+//! The reply is the `result` line of its `stream-json` output; one JSON
+//! object on its own is read as the reply too.
 
 use crate::error::AppError;
 use crate::traits::client::Completion;
@@ -56,21 +57,42 @@ pub fn is_server_error(output: &CliOutput) -> bool {
     })
 }
 
+/// The reply object in `stdout`: the last line typed `result`, else the
+/// whole of stdout when it is one object that carries no other type.
+fn reply_object(stdout: &str) -> Result<Value, String> {
+    let result_line = stdout
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .find(|line| line["type"] == "result");
+    if let Some(reply) = result_line {
+        return Ok(reply);
+    }
+    let whole: Value = serde_json::from_str(stdout.trim()).map_err(|e| e.to_string())?;
+    if whole.is_object() && whole.get("type").is_none() {
+        Ok(whole)
+    } else {
+        Err("no line of type `result`".to_string())
+    }
+}
+
 fn parse(output: &CliOutput) -> Result<Reply, AppError> {
-    serde_json::from_str(output.stdout.trim()).map_err(|e| {
-        let stderr: String = output.stderr.chars().take(STDERR_CAP).collect();
-        AppError::Client(format!(
-            "claude CLI printed no JSON reply (exit {:?}: {e}); stderr: {stderr}",
-            output.exit_code
-        ))
-    })
+    reply_object(&output.stdout)
+        .and_then(|reply| serde_json::from_value(reply).map_err(|e| e.to_string()))
+        .map_err(|e| {
+            let stderr: String = output.stderr.chars().take(STDERR_CAP).collect();
+            AppError::Client(format!(
+                "claude CLI printed no JSON reply (exit {:?}: {e}); stderr: {stderr}",
+                output.exit_code
+            ))
+        })
 }
 
 /// Classify one finished CLI run.
 ///
 /// # Errors
 ///
-/// [`AppError::Client`] when stdout is not one JSON reply (with stderr,
+/// [`AppError::Client`] when stdout holds no JSON reply (with stderr,
 /// capped) or the provider answered 5xx; [`AppError::Refusal`] on a refusal;
 /// [`AppError::ProviderRejected`] on another 4xx (a 401/403 says to sign in);
 /// [`AppError::UsageLimit`] when the subscription's usage limit is reached;
@@ -328,8 +350,30 @@ mod tests {
         }
     }
 
-    /// 060 T008: stdout that is not one JSON object is a client error carrying
-    /// stderr, capped at 2,000 characters.
+    /// The reply of a `stream-json` run is its `result` line; the other lines
+    /// are not read, and a stream without one has no reply.
+    #[test]
+    fn a_stream_is_answered_by_its_result_line() {
+        let stream = |lines: &[serde_json::Value]| CliOutput {
+            exit_code: Some(0),
+            stdout: lines.iter().map(|l| l.to_string() + "\n").collect(),
+            stderr: String::new(),
+        };
+        let init = json!({"type": "system", "subtype": "init"});
+        let assistant = json!({"type": "assistant", "message": {"content": []}});
+        let result = json!({
+            "type": "result", "subtype": "success", "structured_output": {"ok": true}
+        });
+        let out = classify(&stream(&[init.clone(), assistant.clone(), result])).unwrap();
+        assert_eq!(out.value, json!({"ok": true}));
+        for cut in [vec![init.clone()], vec![init, assistant]] {
+            let err = classify(&stream(&cut)).unwrap_err();
+            assert!(matches!(err, AppError::Client(_)), "{err:?}");
+        }
+    }
+
+    /// 060 T008: stdout with no JSON reply is a client error carrying stderr,
+    /// capped at 2,000 characters.
     #[test]
     fn unparseable_stdout_is_a_client_error_with_capped_stderr() {
         let out = CliOutput {

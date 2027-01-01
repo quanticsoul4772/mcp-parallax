@@ -534,11 +534,12 @@ impl JevShadow {
     }
 }
 
-/// One invocation's model cost as the `claude_cli` backend reported it.
+/// One invocation's meter for what the `claude_cli` backend reports per call.
 ///
 /// 060 D11: the sum of the CLI's per-call API-price estimates, in millionths
 /// of a dollar. A call without a figure makes the total unknown, never a
-/// partial sum.
+/// partial sum. Beside it, what hooks added to the calls
+/// ([`OutsideTextTotals`]).
 #[derive(Debug, Default)]
 pub struct CliCost {
     state: std::sync::Mutex<CliCostState>,
@@ -549,6 +550,19 @@ struct CliCostState {
     micros: u64,
     calls: u32,
     unreported: bool,
+    outside_text: OutsideTextTotals,
+}
+
+/// The text hooks on the computer added to one invocation's `claude_cli`
+/// calls. Figures and event names only, never the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutsideTextTotals {
+    /// The model calls that got such text.
+    pub calls: u32,
+    /// Its characters over those calls.
+    pub characters: u64,
+    /// The hook events that added it, sorted.
+    pub hooks: std::collections::BTreeSet<String>,
 }
 
 impl CliCost {
@@ -561,6 +575,25 @@ impl CliCost {
                 None => state.unreported = true,
             }
         }
+    }
+
+    /// One finished CLI run got `characters` of text from the hooks of the
+    /// events in `hooks`.
+    pub fn record_outside_text(&self, characters: u64, hooks: std::collections::BTreeSet<String>) {
+        if let Ok(mut state) = self.state.lock() {
+            let total = &mut state.outside_text;
+            total.calls = total.calls.saturating_add(1);
+            total.characters = total.characters.saturating_add(characters);
+            total.hooks.extend(hooks);
+        }
+    }
+
+    /// What hooks added over the invocation's calls; `None` when no call got
+    /// any.
+    #[must_use]
+    pub fn outside_text(&self) -> Option<OutsideTextTotals> {
+        let state = self.state.lock().ok()?;
+        (state.outside_text.calls > 0).then(|| state.outside_text.clone())
     }
 
     /// The invocation's total in dollars: `None` when no call recorded one or
@@ -739,6 +772,11 @@ pub struct InvocationRecord {
     pub pages_fetched: Option<u32>,
     /// Research only (061): pages that reached extraction.
     pub pages_kept: Option<u32>,
+    /// The model calls that got text from hooks on the computer
+    /// (`claude_cli`); `None` when no call got any.
+    pub outside_text_calls: Option<u32>,
+    /// That text's characters over those calls; `None` when no call got any.
+    pub outside_text_chars: Option<u64>,
     /// Wall-clock latency via [`TimeProvider`].
     pub latency_ms: u64,
     /// Outcome classification.
@@ -798,6 +836,8 @@ impl InvocationRecord {
             cost_basis: Some(CostBasis::PriceTable),
             pages_fetched: None,
             pages_kept: None,
+            outside_text_calls: None,
+            outside_text_chars: None,
             latency_ms,
             outcome,
             created_at,
@@ -837,6 +877,14 @@ impl InvocationRecord {
             self.pages_fetched = Some(fetched);
             self.pages_kept = Some(kept);
         }
+        self
+    }
+
+    /// Stamp what hooks added to the invocation's model calls onto the record.
+    #[must_use]
+    pub fn with_outside_text(mut self, outside: Option<&OutsideTextTotals>) -> Self {
+        self.outside_text_calls = outside.map(|o| o.calls);
+        self.outside_text_chars = outside.map(|o| o.characters);
         self
     }
 

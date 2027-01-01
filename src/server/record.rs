@@ -133,9 +133,15 @@ impl RecordGuard {
         (rows, cost)
     }
 
-    /// The meter the invocation's work runs inside (060 D11).
+    /// The meter the invocation's work runs inside (060 D11), which also
+    /// holds what hooks added to its calls.
     pub(super) fn cli_cost(&self) -> Arc<crate::telemetry::CliCost> {
         Arc::clone(&self.cli_cost)
+    }
+
+    /// What hooks added to the invocation's model calls so far.
+    pub(super) fn outside_text(&self) -> Option<crate::telemetry::OutsideTextTotals> {
+        self.cli_cost.outside_text()
     }
 
     /// A run that did not succeed returns no usage of its own beyond the
@@ -185,6 +191,7 @@ impl RecordGuard {
         .with_passes(self.passes)
         .with_search_cost(self.search_cost.as_ref().and_then(|c| c.total()))
         .with_pages(self.pages.as_ref().and_then(|p| p.get()))
+        .with_outside_text(self.outside_text().as_ref())
         // The CLI's figure only beside the tokens it priced: an exit that
         // records no usage records no cost either.
         .with_cli_cost(if model_usage.is_empty() {
@@ -251,6 +258,7 @@ impl Drop for RecordGuard {
         .with_passes(self.passes)
         .with_search_cost(self.search_cost.as_ref().and_then(|c| c.total()))
         .with_pages(self.pages.as_ref().and_then(|p| p.get()))
+        .with_outside_text(self.outside_text().as_ref())
         .with_id(self.id.clone())
         .with_jev_cost(jev_cost)
         .with_label_usage(self.jev.as_ref().and_then(|shadow| shadow.label_usage()));
@@ -358,6 +366,22 @@ mod tests {
             .map(|(_, u)| u.input_tokens)
             .collect();
         assert_eq!(rerank, vec![100]);
+    }
+
+    /// A call abandoned mid-flight still records what hooks added to the
+    /// model calls it had finished.
+    #[tokio::test]
+    async fn a_dropped_call_records_what_hooks_added() {
+        let (guard, written) = guard_capturing(Arc::default());
+        guard
+            .cli_cost()
+            .record_outside_text(12, ["SessionStart".to_string()].into());
+        drop(guard);
+        tokio::task::yield_now().await;
+        let records = written.lock().unwrap().clone();
+        assert_eq!(records[0].outcome, Outcome::Cancelled);
+        assert_eq!(records[0].outside_text_calls, Some(1));
+        assert_eq!(records[0].outside_text_chars, Some(12));
     }
 
     // ---- 064 T023: research Jev rows on the invocation record ---------------

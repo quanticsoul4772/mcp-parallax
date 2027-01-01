@@ -757,7 +757,10 @@ mod tests {
         );
         crate::schema::assert_constraints_agree(&contract["inputSchema"], &input, "elicit");
 
-        let output = serde_json::to_value(schemars::schema_for!(ElicitResult)).unwrap();
+        let output = serde_json::to_value(schemars::schema_for!(
+            crate::server::outside::WithOutsideText<ElicitResult>
+        ))
+        .unwrap();
         assert_eq!(
             props(&contract["outputSchema"]),
             props(&output),

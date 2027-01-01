@@ -322,7 +322,10 @@ mod tests {
         assert!(derived_required.iter().any(|v| v == "goal"));
         assert!(!derived_required.iter().any(|v| v == "blocked"));
 
-        let output = serde_json::to_value(schemars::schema_for!(NextStep)).unwrap();
+        let output = serde_json::to_value(schemars::schema_for!(
+            crate::server::outside::WithOutsideText<NextStep>
+        ))
+        .unwrap();
         assert_eq!(props(&output), props(&contract["outputSchema"]));
         // watch_for is nullable in both.
         assert_eq!(

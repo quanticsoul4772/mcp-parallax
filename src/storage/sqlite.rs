@@ -266,7 +266,8 @@ impl SqliteStorage {
                     cost_usd, latency_ms, outcome, created_at,
                     models, usage_by_model, depth, effort, passes, search_cost_usd,
                     cost_basis, pages_fetched, pages_kept, jev_cost_usd,
-                    label_input_tokens, label_output_tokens, label_cost_usd
+                    label_input_tokens, label_output_tokens, label_cost_usd,
+                    outside_text_calls, outside_text_chars
              FROM invocation_records ORDER BY created_at DESC",
         )
         .fetch_all(&self.pool)
@@ -354,6 +355,13 @@ impl SqliteStorage {
                     pages_kept: row
                         .get::<Option<i64>, _>("pages_kept")
                         .and_then(|n| u32::try_from(n).ok()),
+                    // NULL when no call got hook text, and on older rows.
+                    outside_text_calls: row
+                        .get::<Option<i64>, _>("outside_text_calls")
+                        .and_then(|n| u32::try_from(n).ok()),
+                    outside_text_chars: row
+                        .get::<Option<i64>, _>("outside_text_chars")
+                        .and_then(|n| u64::try_from(n).ok()),
                     latency_ms,
                     outcome,
                     created_at,
@@ -449,7 +457,7 @@ impl SqliteStorage {
             .await
             .map_err(|e| AppError::Storage(format!("pragma table_info failed: {e}")))?;
         let existing: Vec<String> = rows.iter().map(|r| r.get::<String, _>("name")).collect();
-        let additions: [(&str, &str); 12] = [
+        let additions: [(&str, &str); 14] = [
             (
                 "models",
                 "ALTER TABLE invocation_records ADD COLUMN models TEXT",
@@ -503,6 +511,15 @@ impl SqliteStorage {
             (
                 "label_cost_usd",
                 "ALTER TABLE invocation_records ADD COLUMN label_cost_usd REAL",
+            ),
+            // Text hooks added to `claude_cli` calls; figures only.
+            (
+                "outside_text_calls",
+                "ALTER TABLE invocation_records ADD COLUMN outside_text_calls INTEGER",
+            ),
+            (
+                "outside_text_chars",
+                "ALTER TABLE invocation_records ADD COLUMN outside_text_chars INTEGER",
             ),
         ];
         for (column, ddl) in additions {
@@ -1151,8 +1168,9 @@ impl Storage for SqliteStorage {
                  cost_usd, latency_ms, outcome, created_at,
                  models, usage_by_model, depth, effort, passes, search_cost_usd,
                  cost_basis, pages_fetched, pages_kept, jev_cost_usd,
-                 label_input_tokens, label_output_tokens, label_cost_usd)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 label_input_tokens, label_output_tokens, label_cost_usd,
+                 outside_text_calls, outside_text_chars)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&record.id)
         .bind(&record.session_id)
@@ -1185,6 +1203,12 @@ impl Storage for SqliteStorage {
                 .and_then(|n| i64::try_from(n).ok()),
         )
         .bind(record.label_cost_usd)
+        .bind(record.outside_text_calls.map(i64::from))
+        .bind(
+            record
+                .outside_text_chars
+                .and_then(|n| i64::try_from(n).ok()),
+        )
         .execute(&self.pool)
         .await
         .map_err(|e| AppError::Storage(format!("record write failed: {e}")))?;
@@ -1298,6 +1322,8 @@ mod tests {
             cost_basis: Some(crate::telemetry::CostBasis::PriceTable),
             pages_fetched: None,
             pages_kept: None,
+            outside_text_calls: None,
+            outside_text_chars: None,
             latency_ms: 1200,
             outcome,
             created_at: DateTime::parse_from_rfc3339("2026-06-11T12:00:00Z")
