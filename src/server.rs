@@ -55,6 +55,7 @@ use std::sync::Arc;
 mod record;
 
 mod correctives;
+mod texts;
 use record::{to_error_data, RecordGuard};
 
 /// The per-invocation dimensions an [`InvocationRecord`] stamps beyond tokens
@@ -82,6 +83,9 @@ pub(super) struct RecordDims {
     /// The research run's Jev rows (064); `None` for other tools and when
     /// the research site is off.
     jev: Option<Arc<crate::telemetry::JevShadow>>,
+    /// The call's arguments, for `invocation_texts`; `None` for the tools
+    /// that keep no text and under `PARALLAX_RECORD_CONTENT=off`.
+    arguments: Option<serde_json::Value>,
 }
 
 impl RecordDims {
@@ -95,6 +99,7 @@ impl RecordDims {
             pages: None,
             non_model: None,
             jev: None,
+            arguments: None,
         }
     }
 
@@ -108,7 +113,14 @@ impl RecordDims {
             pages: None,
             non_model: None,
             jev: None,
+            arguments: None,
         }
+    }
+
+    /// These dimensions, with the call's arguments to keep.
+    fn with_arguments(mut self, arguments: Option<serde_json::Value>) -> Self {
+        self.arguments = arguments;
+        self
     }
 }
 
@@ -149,6 +161,8 @@ pub struct Parallax {
     max_claim_chars: usize,
     /// 074 FR-001a: false under `PARALLAX_JEV_074_MEASURE=off`.
     measure_074: bool,
+    /// False under `PARALLAX_RECORD_CONTENT=off`: no call text is kept.
+    record_content: bool,
 }
 
 #[tool_router]
@@ -387,6 +401,7 @@ impl Parallax {
             pool.distinct(),
             Self::resolved_endpoint(config),
         );
+        texts::log_recording(config.record_content, &config.database_path);
         // BYOM §3.4: reasoning effort is a documented no-op on the
         // openai_compat backend. Say so at startup when the operator routed
         // one — silently dropping a routing decision is how "same effort"
@@ -681,7 +696,16 @@ impl Parallax {
             routing: config.routing.clone(),
             max_claim_chars: config.input_max_chars,
             measure_074: config.jev.measure_074,
+            record_content: config.record_content,
         })
+    }
+
+    /// The arguments to keep with this call's record, or `None` when call
+    /// text is off.
+    fn kept_arguments<P: serde::Serialize>(&self, params: &P) -> Option<serde_json::Value> {
+        self.record_content
+            .then(|| texts::arguments_json(params))
+            .flatten()
     }
 
     /// The `verify` tool: k stance-blind passes, aggregated verdict.
@@ -1140,7 +1164,7 @@ impl Parallax {
         self.run_recorded(
             "check",
             self.attributed(CallSite::CheckTranslate),
-            RecordDims::effort(effort),
+            RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
             ct,
             caller,
             async {
@@ -1255,6 +1279,7 @@ impl Parallax {
                     pages: Some(Arc::clone(&pages)),
                     non_model: Some(Arc::clone(&non_model)),
                     jev: jev_dims,
+                    arguments: self.kept_arguments(&params),
                     ..RecordDims::default()
                 },
                 ct,
@@ -1358,7 +1383,8 @@ impl Parallax {
         self.run_recorded(
             GROUNDED_VERIFY_ID,
             self.attributed(CallSite::GroundedVerify),
-            RecordDims::ensemble(effort, params.passes.map(u32::from)),
+            RecordDims::ensemble(effort, params.passes.map(u32::from))
+                .with_arguments(self.kept_arguments(&params)),
             ct,
             caller,
             async {
@@ -1404,6 +1430,7 @@ impl Parallax {
         work: Fut,
     ) -> Result<Json<T>, ErrorData>
     where
+        T: serde::Serialize,
         Fut: std::future::Future<Output = Result<(T, u64, u64), AppError>>,
     {
         let attributed = model.clone();
@@ -1431,10 +1458,11 @@ impl Parallax {
         work: Fut,
     ) -> Result<Json<T>, ErrorData>
     where
+        T: serde::Serialize,
         Fut: std::future::Future<Output = Result<(T, ModelUsage), AppError>>,
     {
         let billed_to = attributed.clone();
-        let guard = RecordGuard::new(
+        let mut guard = RecordGuard::new(
             Arc::clone(&self.storage),
             Arc::clone(&self.clock),
             self.session_id.clone(),
@@ -1449,12 +1477,15 @@ impl Parallax {
         let work = crate::telemetry::CLI_COST.scope(guard.cli_cost(), work);
         tokio::select! {
             () = ct.cancelled() => {
+                let error = to_error_data(&AppError::Cancelled);
+                guard.failed(&error);
                 guard.finish(&ModelUsage::default(), Outcome::Cancelled).await;
-                Err(to_error_data(&AppError::Cancelled))
+                Err(error)
             }
             result = work => {
                 match result {
                     Ok((value, usage)) => {
+                        guard.answered(&value);
                         guard.finish(&usage, Outcome::Success).await;
                         Ok(Json(value))
                     }
@@ -1474,8 +1505,11 @@ impl Parallax {
                         } else {
                             ModelUsage::single(&billed_to, input_tokens, output_tokens)
                         };
-                        guard.finish(&usage, error.outcome()).await;
-                        Err(to_error_data(&error))
+                        let outcome = error.outcome();
+                        let error = to_error_data(&error);
+                        guard.failed(&error);
+                        guard.finish(&usage, outcome).await;
+                        Err(error)
                     }
                 }
             }

@@ -1,6 +1,7 @@
 //! Per-invocation recording plumbing shared by every tool: the drop-guard
 //! around one invocation and the failure-class → MCP error mapping.
 
+use super::texts::PendingText;
 use crate::error::{AppError, Outcome};
 use crate::observability::CallerTrace;
 use crate::telemetry::{InvocationRecord, ModelUsage};
@@ -57,6 +58,9 @@ pub(super) struct RecordGuard {
     /// The invocation's `claude_cli` cost meter (060 D11), scoped around its
     /// work by the server; read when the invocation finishes with usage.
     cli_cost: Arc<crate::telemetry::CliCost>,
+    /// The call's arguments and result, for `invocation_texts`; `None` when
+    /// they are not kept. Written on every exit, drop included.
+    text: Option<PendingText>,
     /// The trace context the request carried (058), or `None`. Held until the
     /// record is published so every exit, cancellation included, exports its
     /// span under the caller's trace. Never stored.
@@ -81,7 +85,9 @@ impl RecordGuard {
         if let Some(jev) = &dims.jev {
             jev.set_run_id(&id);
         }
+        let text = PendingText::new(&tool, dims.arguments);
         Self {
+            text,
             storage,
             clock,
             session_id,
@@ -145,6 +151,20 @@ impl RecordGuard {
         usage
     }
 
+    /// Keep a successful call's result with its text.
+    pub(super) fn answered<T: serde::Serialize>(&mut self, value: &T) {
+        if let Some(text) = &mut self.text {
+            text.answered(value);
+        }
+    }
+
+    /// Keep a failed or cancelled call's error with its text.
+    pub(super) fn failed(&mut self, error: &ErrorData) {
+        if let Some(text) = &mut self.text {
+            text.failed(error);
+        }
+    }
+
     pub(super) async fn finish(mut self, model_usage: &ModelUsage, outcome: Outcome) {
         self.done = true;
         let usage = &self.with_non_model(model_usage, outcome);
@@ -195,6 +215,15 @@ impl RecordGuard {
                 tracing::error!(error = %e, "jev rows write failed");
             }
         }
+        if let Some(text) = self.text.take() {
+            text.write(
+                self.storage.as_ref(),
+                &record.id,
+                &record.tool,
+                record.created_at,
+            )
+            .await;
+        }
     }
 }
 
@@ -205,6 +234,8 @@ impl Drop for RecordGuard {
         }
         // Abandoned mid-flight: the edge case "client disconnects
         // mid-invocation" — record `cancelled` (spec edge case 4).
+        self.failed(&to_error_data(&AppError::Cancelled));
+        let text = self.text.take();
         let (jev_rows, jev_cost) = self.take_jev_rows();
         let record = InvocationRecord::create(
             self.clock.as_ref(),
@@ -241,6 +272,15 @@ impl Drop for RecordGuard {
                     if let Err(e) = storage.record_jev(&jev_rows).await {
                         tracing::error!(error = %e, "cancelled-invocation jev rows write failed");
                     }
+                }
+                if let Some(text) = text {
+                    text.write(
+                        storage.as_ref(),
+                        &record.id,
+                        &record.tool,
+                        record.created_at,
+                    )
+                    .await;
                 }
             });
         } else {
@@ -539,6 +579,76 @@ mod tests {
             .find(|kv| kv.key.as_str() == "parallax.jev.critical_path_ms")
             .map(|kv| kv.value.to_string());
         assert_eq!(critical.as_deref(), Some("7"));
+    }
+
+    // ---- call texts -----------------------------------------------------
+
+    type Texts = Arc<std::sync::Mutex<Vec<crate::storage::invocation_texts::InvocationText>>>;
+
+    /// A guard for `tool` with arguments, whose storage keeps every text.
+    fn text_guard(tool: &str) -> (RecordGuard, Texts) {
+        let texts = Texts::default();
+        let sink = Arc::clone(&texts);
+        let mut storage = MockStorage::new();
+        storage.expect_record_invocation().returning(|_| Ok(()));
+        storage.expect_record_call_text().returning(move |text| {
+            sink.lock().unwrap().push(text.clone());
+            Ok(())
+        });
+        let guard = RecordGuard::new(
+            Arc::new(storage),
+            Arc::new(SystemClock),
+            "s".into(),
+            tool.into(),
+            "claude-sonnet-5-5".into(),
+            super::super::RecordDims {
+                arguments: Some(serde_json::json!({ "claim": "c" })),
+                ..super::super::RecordDims::default()
+            },
+            None,
+        );
+        (guard, texts)
+    }
+
+    #[tokio::test]
+    async fn a_finished_call_keeps_its_text_under_the_record_id() {
+        let (mut guard, texts) = text_guard("verify");
+        let id = guard.id().to_string();
+        guard.answered(&serde_json::json!({ "verdict": "supported" }));
+        guard.finish(&ModelUsage::default(), Outcome::Success).await;
+        let texts = texts.lock().unwrap().clone();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].invocation_id, id);
+        assert_eq!(texts[0].tool, "verify");
+        assert_eq!(texts[0].arguments, r#"{"claim":"c"}"#);
+        assert_eq!(texts[0].result, r#"{"verdict":"supported"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_call_keeps_the_cancelled_error() {
+        let (guard, texts) = text_guard("research");
+        drop(guard);
+        for _ in 0..50 {
+            if !texts.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let texts = texts.lock().unwrap().clone();
+        assert_eq!(texts.len(), 1);
+        assert!(
+            texts[0].result.contains("[cancelled]"),
+            "{}",
+            texts[0].result
+        );
+    }
+
+    #[tokio::test]
+    async fn an_excluded_tool_keeps_no_text() {
+        let (mut guard, texts) = text_guard("save");
+        guard.answered(&serde_json::json!({ "id": "m" }));
+        guard.finish(&ModelUsage::default(), Outcome::Success).await;
+        assert!(texts.lock().unwrap().is_empty());
     }
 
     // 074 T020: the record carries the run's label-pass usage from its Jev

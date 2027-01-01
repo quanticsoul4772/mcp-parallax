@@ -47,6 +47,7 @@ pub fn test_config(timeout_ms: u64) -> Config {
         grounded_verify_max_bytes: 262_144,
         grounded_verify_max_locators: 64,
         database_path: ":memory:".into(),
+        record_content: true,
         log_level: "info".into(),
         request_timeout_ms: timeout_ms,
         max_retries: 1,

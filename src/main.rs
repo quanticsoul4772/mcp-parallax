@@ -288,6 +288,9 @@ CORE (always read):
                                   Below 5, the last lenses do not run. A call may
                                   request fewer via `passes`, never more
     DATABASE_PATH                 SQLite path (default: ./data/parallax.db)
+    PARALLAX_RECORD_CONTENT       on | off; keep each reasoning call's arguments and
+                                  result, redacted, in DATABASE_PATH for 30 days;
+                                  never exported or logged (default: on)
     LOG_LEVEL                     error|warn|info|debug|trace (default: info)
     REQUEST_TIMEOUT_MS            Per-request timeout in ms (default: 120000)
     MAX_RETRIES                   Maximum API retry attempts (default: 3)

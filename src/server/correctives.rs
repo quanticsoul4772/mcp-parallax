@@ -63,7 +63,8 @@ impl Parallax {
         self.run_recorded(
             VERIFY_ID,
             self.attributed(CallSite::Verify),
-            RecordDims::ensemble(effort, params.passes.map(u32::from)),
+            RecordDims::ensemble(effort, params.passes.map(u32::from))
+                .with_arguments(self.kept_arguments(&params)),
             ct,
             caller,
             async {
@@ -98,7 +99,7 @@ impl Parallax {
         self.run_recorded(
             UNSTICK_ID,
             self.attributed(CallSite::Unstick),
-            RecordDims::effort(effort),
+            RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
             ct,
             caller,
             async {
@@ -136,7 +137,7 @@ impl Parallax {
         self.run_recorded(
             DECIDE_ID,
             self.attributed(CallSite::Decide),
-            RecordDims::effort(effort),
+            RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
             ct,
             caller,
             async {
@@ -171,7 +172,7 @@ impl Parallax {
         self.run_recorded(
             ELICIT_ID,
             self.attributed(CallSite::Elicit),
-            RecordDims::effort(effort),
+            RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
             ct,
             caller,
             async {
@@ -207,7 +208,8 @@ impl Parallax {
         self.run_recorded(
             DIVERGE_ID,
             self.attributed(CallSite::Diverge),
-            RecordDims::ensemble(effort, params.passes.map(u32::from)),
+            RecordDims::ensemble(effort, params.passes.map(u32::from))
+                .with_arguments(self.kept_arguments(&params)),
             ct,
             caller,
             async {

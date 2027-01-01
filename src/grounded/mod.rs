@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 /// Interpreted within the configured source root: a locator is *either* an
 /// exact `path` (optionally with a line range, 008) *or* a `glob` pattern (009)
 /// — never both.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct SourceLocator {
     /// Exact path to one file: relative to the configured source root, or
     /// absolute inside it. Mutually exclusive with `glob`.

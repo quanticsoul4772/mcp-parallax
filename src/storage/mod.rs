@@ -1,5 +1,6 @@
 //! Storage implementations behind the [`crate::traits::Storage`] seam.
 
+pub mod invocation_texts;
 pub mod jev;
 pub mod jev_claim_revert;
 pub mod jev_confirm_look;

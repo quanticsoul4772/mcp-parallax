@@ -12,7 +12,7 @@ use crate::research::{Depth, Support};
 use serde::{Deserialize, Serialize};
 
 /// `research` input.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct ResearchParams {
     /// The research question, in natural language.
     #[schemars(length(min = 1))]
@@ -28,7 +28,7 @@ pub struct ResearchParams {
 }
 
 /// Caller constraints (all optional; FR-006).
-#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct Constraints {
     /// Hard cap on fetched sources; overrides the tier default.
     pub max_sources: Option<u32>,

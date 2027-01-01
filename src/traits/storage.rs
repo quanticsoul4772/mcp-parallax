@@ -5,6 +5,7 @@ use crate::error::AppError;
 use crate::memory::consolidate::ConsolidationRecord;
 use crate::memory::push::PushRecord;
 use crate::memory::{Memory, Status};
+use crate::storage::invocation_texts::InvocationText;
 use crate::storage::jev::JevRecord;
 use crate::telemetry::InvocationRecord;
 use chrono::{DateTime, Utc};
@@ -35,6 +36,13 @@ pub trait Storage: Send + Sync {
     ///
     /// Returns [`AppError`] if the write fails.
     async fn record_invocation(&self, record: &InvocationRecord) -> Result<(), AppError>;
+
+    /// Persist one call's redacted text, keyed by its invocation record's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError`] if the write fails.
+    async fn record_call_text(&self, text: &InvocationText) -> Result<(), AppError>;
 
     /// Persist one memory (memory capability).
     ///

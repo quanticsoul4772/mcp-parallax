@@ -16,7 +16,7 @@ use crate::deterministic::{Direction, Engine, OptimumStatus, Verdict};
 use serde::{Deserialize, Serialize};
 
 /// `check` input.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct CheckParams {
     /// The claim to check, in natural language. Best for arithmetic,
     /// quantitative comparisons, and logical/constraint consistency.
