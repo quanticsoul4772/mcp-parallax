@@ -230,7 +230,13 @@ async fn part_b(config: &Config, recording: &Arc<Recording>) -> bool {
     let mut overheads: Vec<i128> = entries
         .iter()
         .filter_map(|(_, wall, out)| {
-            let reply: Value = serde_json::from_str(out.as_ref()?.stdout.trim()).ok()?;
+            // The stream's `result` line carries the durations.
+            let reply = out
+                .as_ref()?
+                .stdout
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|line| line["type"] == "result")?;
             let api = i128::from(reply.get("duration_api_ms")?.as_u64()?);
             Some(i128::try_from(*wall).ok()? - api)
         })

@@ -39,7 +39,7 @@ use crate::research::contract::{ResearchParams, ResearchResult};
 use crate::research::pipeline::{self, ResearchDeps};
 use crate::research::Depth;
 use crate::routing::{CallSite, RoutingTable};
-use crate::telemetry::ModelUsage;
+use crate::telemetry::{ModelUsage, OutsideTextTotals};
 use crate::traits::client::ModelClient;
 use crate::traits::clock::TimeProvider;
 use crate::traits::embedder::Embedder;
@@ -55,7 +55,9 @@ use std::sync::Arc;
 mod record;
 
 mod correctives;
+pub mod outside;
 mod texts;
+use outside::WithOutsideText;
 use record::{to_error_data, RecordGuard};
 
 /// The per-invocation dimensions an [`InvocationRecord`] stamps beyond tokens
@@ -730,7 +732,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<VerifyParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<Verdict>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<Verdict>>, ErrorData> {
         // context.ct fires on an MCP cancellation notification and on service
         // shutdown (client disconnect ends the stdio service).
         self.verify_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
@@ -750,7 +752,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<UnstickParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<NextStep>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<NextStep>>, ErrorData> {
         self.unstick_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
             .await
     }
@@ -775,7 +777,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<DivergeParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<DivergeResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<DivergeResult>>, ErrorData> {
         self.diverge_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
             .await
     }
@@ -809,7 +811,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<DecideParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<DecideResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<DecideResult>>, ErrorData> {
         self.decide_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
             .await
     }
@@ -832,7 +834,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<ElicitParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<ElicitResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<ElicitResult>>, ErrorData> {
         self.elicit_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
             .await
     }
@@ -945,7 +947,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<ResearchParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<ResearchResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<ResearchResult>>, ErrorData> {
         self.research_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
             .await
     }
@@ -974,7 +976,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<GroundedVerifyParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<GroundedVerdict>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<GroundedVerdict>>, ErrorData> {
         self.grounded_verify_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
             .await
     }
@@ -988,7 +990,7 @@ impl Parallax {
         &self,
         Parameters(params): Parameters<CheckParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<Json<CheckResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<CheckResult>>, ErrorData> {
         self.check_with_ct(params, context.ct, CallerTrace::from_meta(&context.meta))
             .await
     }
@@ -1157,11 +1159,11 @@ impl Parallax {
         params: CheckParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<CheckResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<CheckResult>>, ErrorData> {
         let effort = params.effort;
         let deps = Arc::clone(&self.deterministic);
         // Translation is the only metered call — anthropic-model attribution.
-        self.run_recorded(
+        self.run_reported(
             "check",
             self.attributed(CallSite::CheckTranslate),
             RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
@@ -1182,7 +1184,7 @@ impl Parallax {
         params: ResearchParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<ResearchResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<ResearchResult>>, ErrorData> {
         let deps = Arc::clone(self.research.as_ref().ok_or_else(|| {
             ErrorData::internal_error(
                 "research capability is disabled (EXA_API_KEY is not configured)".to_string(),
@@ -1266,7 +1268,7 @@ impl Parallax {
             }
         }
         let result = self
-            .run_recorded_usage(
+            .run_recorded_as(
                 "research",
                 self.attributed(CallSite::ResearchScope),
                 // `research` exposes no effort argument (028 FR-011): its four
@@ -1296,6 +1298,7 @@ impl Parallax {
                     )
                     .await
                 },
+                WithOutsideText::new,
             )
             .await;
         // 073: the run's rows are recorded; check the claims drift window
@@ -1370,7 +1373,7 @@ impl Parallax {
         params: GroundedVerifyParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<GroundedVerdict>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<GroundedVerdict>>, ErrorData> {
         let effort = params.effort;
         let deps = Arc::clone(self.grounded.as_ref().ok_or_else(|| {
             ErrorData::internal_error(
@@ -1380,7 +1383,7 @@ impl Parallax {
             )
         })?);
         // The stance-blind passes dominate cost — attribute to the anthropic model.
-        self.run_recorded(
+        self.run_reported(
             GROUNDED_VERIFY_ID,
             self.attributed(CallSite::GroundedVerify),
             RecordDims::ensemble(effort, params.passes.map(u32::from))
@@ -1415,9 +1418,6 @@ impl Parallax {
         .await
     }
 
-    /// The shared per-invocation wrapper: single exit point where every path —
-    /// success, each failure class, cancellation (ct select arm), abandonment
-    /// (guard Drop backstop) — leaves exactly one record (FR-010).
     /// Record an invocation whose call sites all run on one model — eleven of
     /// the twelve, and every invocation when nothing is routed.
     async fn run_recorded<T, Fut>(
@@ -1433,22 +1433,42 @@ impl Parallax {
         T: serde::Serialize,
         Fut: std::future::Future<Output = Result<(T, u64, u64), AppError>>,
     {
-        let attributed = model.clone();
-        self.run_recorded_usage(tool_id, model, dims, ct, caller, async move {
-            work.await.map(|(value, input_tokens, output_tokens)| {
-                (
-                    value,
-                    ModelUsage::single(&attributed, input_tokens, output_tokens),
-                )
-            })
-        })
-        .await
+        let work = one_model(model.clone(), work);
+        self.run_recorded_as(tool_id, model, dims, ct, caller, work, |value, _| value)
+            .await
     }
 
-    /// Record an invocation that may span models (018 FR-007). `attributed` is
-    /// the fallback model name for exits that carry no usage at all — a
-    /// cancellation or a failure before any pass completed.
-    async fn run_recorded_usage<T, Fut>(
+    /// [`Self::run_recorded`] for a reasoning tool: its result also says what
+    /// hooks on the computer added to its model calls.
+    async fn run_reported<T, Fut>(
+        &self,
+        tool_id: &'static str,
+        model: String,
+        dims: RecordDims,
+        ct: tokio_util::sync::CancellationToken,
+        caller: Option<CallerTrace>,
+        work: Fut,
+    ) -> Result<Json<WithOutsideText<T>>, ErrorData>
+    where
+        T: serde::Serialize,
+        Fut: std::future::Future<Output = Result<(T, u64, u64), AppError>>,
+    {
+        let work = one_model(model.clone(), work);
+        self.run_recorded_as(tool_id, model, dims, ct, caller, work, WithOutsideText::new)
+            .await
+    }
+
+    /// The shared per-invocation wrapper: single exit point where every path —
+    /// success, each failure class, cancellation (ct select arm), abandonment
+    /// (guard Drop backstop) — leaves exactly one record (FR-010).
+    ///
+    /// The invocation may span models (018 FR-007). `attributed` is the
+    /// fallback model name for exits that carry no usage at all — a
+    /// cancellation or a failure before any pass completed. `answer` makes the
+    /// returned and kept result from the work's value and what hooks added to
+    /// its model calls.
+    #[allow(clippy::too_many_arguments)] // the record's dimensions plus the work and its answer
+    async fn run_recorded_as<T, R, Fut>(
         &self,
         tool_id: &'static str,
         attributed: String,
@@ -1456,9 +1476,10 @@ impl Parallax {
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
         work: Fut,
-    ) -> Result<Json<T>, ErrorData>
+        answer: fn(T, Option<OutsideTextTotals>) -> R,
+    ) -> Result<Json<R>, ErrorData>
     where
-        T: serde::Serialize,
+        R: serde::Serialize,
         Fut: std::future::Future<Output = Result<(T, ModelUsage), AppError>>,
     {
         let billed_to = attributed.clone();
@@ -1485,6 +1506,7 @@ impl Parallax {
             result = work => {
                 match result {
                     Ok((value, usage)) => {
+                        let value = answer(value, guard.outside_text());
                         guard.answered(&value);
                         guard.finish(&usage, Outcome::Success).await;
                         Ok(Json(value))
@@ -1515,6 +1537,19 @@ impl Parallax {
             }
         }
     }
+}
+
+/// A single-model invocation's tokens as its usage, attributed to `model`.
+async fn one_model<T>(
+    model: String,
+    work: impl std::future::Future<Output = Result<(T, u64, u64), AppError>>,
+) -> Result<(T, ModelUsage), AppError> {
+    work.await.map(|(value, input_tokens, output_tokens)| {
+        (
+            value,
+            ModelUsage::single(&model, input_tokens, output_tokens),
+        )
+    })
 }
 
 // The router expression must be the instance field — the macro default

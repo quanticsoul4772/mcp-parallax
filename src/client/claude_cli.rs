@@ -16,6 +16,7 @@ use tokio::process::Command;
 
 pub mod classify;
 pub mod invocation;
+pub mod outside_text;
 
 /// One routed `(model, effort)` on the `claude_cli` backend: each
 /// [`ModelClient::complete`] runs one isolated `claude -p` process through the
@@ -174,6 +175,12 @@ impl ModelClient for ClaudeCliClient {
                     return Err(e);
                 }
             };
+            // Every finished run, a failed or retried one too, says what the
+            // computer's hooks added to it; only the figures are kept.
+            if let Some(added) = outside_text::added_text(&output.stdout) {
+                let _outside_an_invocation = crate::telemetry::CLI_COST
+                    .try_with(|m| m.record_outside_text(added.characters, added.hooks));
+            }
             if !classify::is_server_error(&output) {
                 let result = classify::classify(&output);
                 // 060 D11: the invocation's meter gets this call's figure; a
@@ -919,6 +926,46 @@ mod tests {
                 .to_string(),
             stderr: String::new(),
         }
+    }
+
+    /// A retried 5xx run got the hooks' text too: each finished run is one
+    /// call, whatever became of it.
+    #[tokio::test]
+    async fn every_retried_run_counts_the_text_hooks_added() {
+        let mut runner = crate::traits::runner::MockCliRunner::new();
+        runner.expect_run().times(2).returning(|_| {
+            let lines = [
+                serde_json::json!({
+                    "type": "system", "subtype": "hook_response",
+                    "hook_event": "SessionStart", "stdout": "abc", "exit_code": 0
+                }),
+                serde_json::json!({"type": "assistant", "message": {"content": []}}),
+                serde_json::json!({
+                    "type": "result", "is_error": true, "api_error_status": 500
+                }),
+            ];
+            Ok(crate::traits::runner::CliOutput {
+                exit_code: Some(1),
+                stdout: lines.iter().map(|l| l.to_string() + "\n").collect(),
+                stderr: String::new(),
+            })
+        });
+        let client = retrying_client(runner);
+        let meter = Arc::new(crate::telemetry::CliCost::default());
+        crate::telemetry::CLI_COST
+            .scope(meter.clone(), async {
+                client
+                    .complete("a", &serde_json::json!({}))
+                    .await
+                    .unwrap_err();
+            })
+            .await;
+        let added = meter.outside_text().unwrap();
+        assert_eq!((added.calls, added.characters), (2, 6));
+        assert_eq!(
+            added.hooks.into_iter().collect::<Vec<_>>(),
+            ["SessionStart"]
+        );
     }
 
     fn retrying_client(runner: crate::traits::runner::MockCliRunner) -> ClaudeCliClient {

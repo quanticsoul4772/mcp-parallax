@@ -1660,7 +1660,10 @@ mod tests {
             "grounded_verify",
         );
 
-        let output = serde_json::to_value(schemars::schema_for!(GroundedVerdict)).unwrap();
+        let output = serde_json::to_value(schemars::schema_for!(
+            crate::server::outside::WithOutsideText<GroundedVerdict>
+        ))
+        .unwrap();
         assert_eq!(
             props(&contract["outputSchema"]),
             props(&output),

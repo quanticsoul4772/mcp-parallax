@@ -525,6 +525,18 @@ impl JevSpanSummary {
     }
 }
 
+/// Text hooks added to `claude_cli` calls, present when a call got any.
+fn outside_text_attributes(record: &InvocationRecord) -> impl Iterator<Item = KeyValue> {
+    let calls = record
+        .outside_text_calls
+        .map(|calls| KeyValue::new("parallax.outside_text.calls", i64::from(calls)));
+    let characters = record.outside_text_chars.map(|characters| {
+        let characters = i64::try_from(characters).unwrap_or(i64::MAX);
+        KeyValue::new("parallax.outside_text.characters", characters)
+    });
+    calls.into_iter().chain(characters)
+}
+
 /// Export one invocation record (data-model §3). Fire-and-forget; a single
 /// atomic load when telemetry is disabled. The span starts under `caller`'s
 /// trace when given (058).
@@ -605,6 +617,7 @@ pub fn emit_invocation(
     if let Some(cost) = record.label_cost_usd {
         attributes.push(KeyValue::new("parallax.jev.label_cost_usd", cost));
     }
+    attributes.extend(outside_text_attributes(record));
     // 060: what the cost figure rests on; both bases are estimates.
     if let Some(basis) = record.cost_basis {
         attributes.push(KeyValue::new("parallax.cost_basis", basis.as_str()));
@@ -1213,6 +1226,8 @@ mod tests {
             cost_basis: Some(crate::telemetry::CostBasis::PriceTable),
             pages_fetched: None,
             pages_kept: None,
+            outside_text_calls: None,
+            outside_text_chars: None,
             latency_ms: 1200,
             outcome,
             created_at: DateTime::parse_from_rfc3339("2026-06-12T12:00:00Z")
@@ -2566,6 +2581,37 @@ mod tests {
                 value("parallax.no_label_usage_probe", key).is_none(),
                 "{key}"
             );
+        }
+    }
+
+    /// The span carries the record's hook-text figures; a record without them
+    /// carries no such attribute.
+    #[test]
+    fn the_outside_text_figures_are_on_the_span_only_when_the_record_has_them() {
+        let (spans, _, guard) = test_handles();
+        let mut told = sample_invocation(Outcome::Success);
+        told.tool = "outside_text_probe".into();
+        told.outside_text_calls = Some(2);
+        told.outside_text_chars = Some(40);
+        emit_invocation(&told, None, None);
+        let mut plain = sample_invocation(Outcome::Success);
+        plain.tool = "no_outside_text_probe".into();
+        emit_invocation(&plain, None, None);
+        guard.tracer_provider.force_flush().unwrap();
+        let exported = spans.get_finished_spans().unwrap();
+        let value = |name: &str, key: &str| {
+            let span = exported.iter().find(|s| s.name == name).unwrap();
+            attr(&span.attributes, key).map(|v| v.as_str().to_string())
+        };
+        for (key, expected) in [
+            ("parallax.outside_text.calls", "2"),
+            ("parallax.outside_text.characters", "40"),
+        ] {
+            assert_eq!(
+                value("parallax.outside_text_probe", key).as_deref(),
+                Some(expected)
+            );
+            assert!(value("parallax.no_outside_text_probe", key).is_none());
         }
     }
 }

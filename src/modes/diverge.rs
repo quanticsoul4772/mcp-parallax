@@ -1233,7 +1233,10 @@ mod tests {
         );
         crate::schema::assert_constraints_agree(&contract["inputSchema"], &input, "diverge");
 
-        let output = serde_json::to_value(schemars::schema_for!(DivergeResult)).unwrap();
+        let output = serde_json::to_value(schemars::schema_for!(
+            crate::server::outside::WithOutsideText<DivergeResult>
+        ))
+        .unwrap();
         assert_eq!(
             props(&contract["outputSchema"]),
             props(&output),

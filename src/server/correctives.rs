@@ -13,11 +13,11 @@
 //! file is a move: no behaviour change, and the diff should read as one.
 //!
 //! A child module of `server`, so it reaches `Parallax`'s private fields and
-//! `run_recorded` without widening any visibility.
+//! `run_reported` without widening any visibility.
 
 use super::{
-    CallSite, ErrorData, Json, Parallax, RecordDims, DECIDE_ID, DIVERGE_ID, ELICIT_ID, UNSTICK_ID,
-    VERIFY_ID,
+    CallSite, ErrorData, Json, Parallax, RecordDims, WithOutsideText, DECIDE_ID, DIVERGE_ID,
+    ELICIT_ID, UNSTICK_ID, VERIFY_ID,
 };
 use crate::modes::claim_form;
 use crate::modes::decide::{self, DecideParams, DecideResult};
@@ -34,7 +34,7 @@ impl Parallax {
         params: VerifyParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<Verdict>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<Verdict>>, ErrorData> {
         let effort = params.effort;
         let mode = self.registry.get(VERIFY_ID).ok_or_else(|| {
             ErrorData::internal_error("verify mode not registered".to_string(), None)
@@ -60,7 +60,7 @@ impl Parallax {
             .ok_or_else(|| {
                 ErrorData::internal_error("verify repeats mode not registered".to_string(), None)
             })?;
-        self.run_recorded(
+        self.run_reported(
             VERIFY_ID,
             self.attributed(CallSite::Verify),
             RecordDims::ensemble(effort, params.passes.map(u32::from))
@@ -91,12 +91,12 @@ impl Parallax {
         params: UnstickParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<NextStep>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<NextStep>>, ErrorData> {
         let effort = params.effort;
         let mode = self.registry.get(UNSTICK_ID).ok_or_else(|| {
             ErrorData::internal_error("unstick mode not registered".to_string(), None)
         })?;
-        self.run_recorded(
+        self.run_reported(
             UNSTICK_ID,
             self.attributed(CallSite::Unstick),
             RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
@@ -123,7 +123,7 @@ impl Parallax {
         params: DecideParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<DecideResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<DecideResult>>, ErrorData> {
         let effort = params.effort;
         let mode = self.registry.get(DECIDE_ID).ok_or_else(|| {
             ErrorData::internal_error("decide mode not registered".to_string(), None)
@@ -134,7 +134,7 @@ impl Parallax {
             .ok_or_else(|| {
                 ErrorData::internal_error("decide repeats mode not registered".to_string(), None)
             })?;
-        self.run_recorded(
+        self.run_reported(
             DECIDE_ID,
             self.attributed(CallSite::Decide),
             RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
@@ -162,14 +162,14 @@ impl Parallax {
         params: ElicitParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<ElicitResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<ElicitResult>>, ErrorData> {
         let effort = params.effort;
         let mode = self.registry.get(ELICIT_ID).ok_or_else(|| {
             ErrorData::internal_error("elicit mode not registered".to_string(), None)
         })?;
         // Memory only enriches: pass it when configured, run without it otherwise.
         let memory = self.memory.as_deref();
-        self.run_recorded(
+        self.run_reported(
             ELICIT_ID,
             self.attributed(CallSite::Elicit),
             RecordDims::effort(effort).with_arguments(self.kept_arguments(&params)),
@@ -197,7 +197,7 @@ impl Parallax {
         params: DivergeParams,
         ct: tokio_util::sync::CancellationToken,
         caller: Option<CallerTrace>,
-    ) -> Result<Json<DivergeResult>, ErrorData> {
+    ) -> Result<Json<WithOutsideText<DivergeResult>>, ErrorData> {
         let effort = params.effort;
         let mode = self.registry.get(DIVERGE_ID).ok_or_else(|| {
             ErrorData::internal_error("diverge mode not registered".to_string(), None)
@@ -205,7 +205,7 @@ impl Parallax {
         let repeats_mode = self.registry.get(diverge::REPEATS_MODE_ID).ok_or_else(|| {
             ErrorData::internal_error("diverge repeats mode not registered".to_string(), None)
         })?;
-        self.run_recorded(
+        self.run_reported(
             DIVERGE_ID,
             self.attributed(CallSite::Diverge),
             RecordDims::ensemble(effort, params.passes.map(u32::from))

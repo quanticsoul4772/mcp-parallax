@@ -171,7 +171,10 @@ mod tests {
         // name-only comparison — `effort` as an untyped string, and `passes`
         // publishing `minimum: 0` while the server rejects zero.
         crate::schema::assert_constraints_agree(&contract["inputSchema"], &input, "check");
-        let output = serde_json::to_value(schemars::schema_for!(CheckResult)).unwrap();
+        let output = serde_json::to_value(schemars::schema_for!(
+            crate::server::outside::WithOutsideText<CheckResult>
+        ))
+        .unwrap();
         assert_eq!(props(&output), props(&contract["outputSchema"]));
 
         // The verdict enum matches the contract's values.

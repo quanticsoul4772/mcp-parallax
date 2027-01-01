@@ -124,6 +124,8 @@ async fn main() {
         cost_basis: Some(mcp_parallax::telemetry::CostBasis::PriceTable),
         pages_fetched: None,
         pages_kept: None,
+        outside_text_calls: None,
+        outside_text_chars: None,
         latency_ms: 1,
         outcome: mcp_parallax::error::Outcome::Success,
         created_at: chrono::Utc::now(),

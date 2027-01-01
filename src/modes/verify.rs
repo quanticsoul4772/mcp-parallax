@@ -632,7 +632,10 @@ mod tests {
         assert_eq!(contract["inputSchema"]["required"], json!(["claim"]));
 
         // Output (aggregated Verdict): property set, required, verdict enum.
-        let output = serde_json::to_value(schemars::schema_for!(Verdict)).unwrap();
+        let output = serde_json::to_value(schemars::schema_for!(
+            crate::server::outside::WithOutsideText<Verdict>
+        ))
+        .unwrap();
         let contract_out: Vec<&str> = contract["outputSchema"]["properties"]
             .as_object()
             .unwrap()

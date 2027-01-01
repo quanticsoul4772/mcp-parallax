@@ -13,6 +13,16 @@ arc.
 
 ### Added
 
+* **Text that hooks add to a `claude_cli` call is said to be outside the request, and reported** — the computer's
+  managed hooks run inside every `claude -p` call, and what they add reaches the model beside Parallax's prompt. The
+  system prompt now says such text is not part of the request, is not evidence about it and must not change or appear in
+  the answer. Calls now ask for `--output-format stream-json --verbose --include-hook-events`, which only report: which
+  hooks run is unchanged. When hooks added text, the results of `verify`, `unstick`, `diverge`, `decide`, `elicit`,
+  `grounded_verify`, `check` and `research` carry a new `outside_text` field (calls, hook events, characters, a note),
+  and every invocation record has `outside_text_calls` and `outside_text_chars` (span attributes
+  `parallax.outside_text.calls` / `.characters`). The text itself is never kept, returned or logged. Whether the added
+  instruction changes any answer is not measured.
+
 * **What each reasoning call was asked and answered is now kept, by default** — the arguments and the result (or error)
   of every `verify`, `unstick`, `diverge`, `decide`, `elicit`, `grounded_verify`, `check` and `research` call are stored
   in a new `invocation_texts` table of the local database (`DATABASE_PATH`, `./data/parallax.db` unless set), so that an
