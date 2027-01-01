@@ -4,9 +4,10 @@
 //! It is the clause around the number, and only when the caller's texts state
 //! that number exactly once, with the `%` or currency sign the framing gives it:
 //! a second statement could be about something else. The words "percent" and
-//! "dollars" are not signs.
+//! "dollars" are not signs, except that a number written only in words and
+//! followed by "percent" may be sourced by a `%`.
 
-use super::{numbers, tokens, Found, MAX_PHRASE_CHARS};
+use super::{following_words, numbers, tokens, Found, MAX_PHRASE_CHARS};
 
 /// The clause of `sources` that states `value`, when they state it exactly
 /// once, every statement of it in `stated` has the same sign as that one, and
@@ -21,10 +22,15 @@ pub(super) fn only_statement(value: &str, stated: &[&str], sources: &[&str]) -> 
         return None;
     };
     let there = sign(text, found);
+    let in_percent = following_words(value, stated)
+        .iter()
+        .any(|w| w == "percent");
     let another_sign = stated.iter().any(|said| {
-        numbers(said)
-            .iter()
-            .any(|n| n.value == value && sign(said, n) != there)
+        numbers(said).iter().any(|n| {
+            let here = sign(said, n);
+            let spelled_out = in_percent && here.is_none() && there == Some('%');
+            n.value == value && here != there && !spelled_out
+        })
     });
     if another_sign {
         return None;

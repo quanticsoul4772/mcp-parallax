@@ -558,6 +558,11 @@ arc.
 
 ### Fixed
 
+* **`diverge` no longer gives a false source to a number written in words** — a framing's own count, such as "two
+  phases", was sourced to any 2 in the caller's text ("A king eats 2 cheese a round"). A number the framing or
+  implication writes in words now gets a source phrase, from the pass or from the clause around its one statement,
+  only if the phrase also holds the word that follows the number (singular or plural; "percent" also matches `%`);
+  otherwise it is marked `unsourced`. Numbers written in digits, and words that no word follows, are unchanged.
 * **`verify` no longer says a refuted `cannot_fail` verdict says little** — when the passes refuted the claim, the
   `caution` now says that the refutation rests on a measure the passes supplied and to read the findings for what they
   measured. A supported verdict keeps the old sentence. The form call's prompt has two new rules: a term with an
