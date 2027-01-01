@@ -490,6 +490,44 @@ impl Additions {
     }
 }
 
+/// What [`aggregate`] counts over the completed passes.
+struct Tally<'a> {
+    /// The union of the passes' `missing_evidence`, blanks and repeats dropped.
+    missing_evidence: Vec<String>,
+    /// How many passes completed.
+    completed: usize,
+    /// The passes that set `needs_computation`, for the compute spec.
+    nc_passes: Vec<&'a GroundedPass>,
+    /// A computable pass should carry no judgment finding (analyze M1/M2); if
+    /// one does, the claim is compound — settle nothing, abstain (M2).
+    compound: bool,
+}
+
+/// Union the completeness signals and collect the abstain self-reports.
+fn tally(passes: &[Result<(GroundedPass, u64, u64), AppError>]) -> Tally<'_> {
+    let mut tally = Tally {
+        missing_evidence: Vec::new(),
+        completed: 0,
+        nc_passes: Vec::new(),
+        compound: false,
+    };
+    for (pass, _, _) in passes.iter().filter_map(|p| p.as_ref().ok()) {
+        tally.completed += 1;
+        if pass.needs_computation {
+            tally.nc_passes.push(pass);
+            if pass.findings.iter().any(|f| !f.trim().is_empty()) {
+                tally.compound = true;
+            }
+        }
+        for item in &pass.missing_evidence {
+            if !item.trim().is_empty() && !tally.missing_evidence.contains(item) {
+                tally.missing_evidence.push(item.clone());
+            }
+        }
+    }
+    tally
+}
+
 /// Aggregate: union the completeness signals, count the abstain self-reports,
 /// then either **settle** a computable claim (011) or share verify's verdict
 /// math. `needs_computation` (a majority of completed passes) routes to compute:
@@ -503,33 +541,14 @@ fn aggregate(
     units: &[RawUnit],
     refused: &[String],
 ) -> Result<GroundedRun, AppError> {
-    // Completeness is the union/dedup of every completed pass's missing list;
-    // tally the abstain self-reports and collect the `needs_computation` passes
-    // (for the compute spec) over the same completed passes.
-    let mut missing_evidence: Vec<String> = Vec::new();
-    let mut completed = 0_usize;
-    let mut needs_computation = 0_usize;
-    let mut nc_passes: Vec<&GroundedPass> = Vec::new();
-    // A computable pass should carry no judgment finding (analyze M1/M2); if one
-    // does, the claim is compound — settle nothing, abstain (M2).
-    let mut compound = false;
-    for (pass, _, _) in passes.iter().filter_map(|p| p.as_ref().ok()) {
-        completed += 1;
-        if pass.needs_computation {
-            needs_computation += 1;
-            nc_passes.push(pass);
-            if pass.findings.iter().any(|f| !f.trim().is_empty()) {
-                compound = true;
-            }
-        }
-        for item in &pass.missing_evidence {
-            if !item.trim().is_empty() && !missing_evidence.contains(item) {
-                missing_evidence.push(item.clone());
-            }
-        }
-    }
+    let Tally {
+        missing_evidence,
+        completed,
+        nc_passes,
+        compound,
+    } = tally(&passes);
 
-    let nc_majority = needs_computation * 2 > completed;
+    let nc_majority = nc_passes.len() * 2 > completed;
     // Settle only an agreed, in-class, single-source, purely-computable claim
     // (T006). The else-branch (no agreed spec / multi-source / compound / engine
     // error) falls through to the 010 abstain below (T008). Computed before
