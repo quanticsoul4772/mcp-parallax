@@ -1090,6 +1090,30 @@ mod tests {
         assert!(out.reason.is_none());
     }
 
+    #[tokio::test]
+    async fn a_single_needs_computation_among_two_is_not_a_majority() {
+        // Exactly half is not a majority — the judged verdict stands.
+        let client = scripted_client(vec![
+            gpass("supported", json!([]), json!([]), true),
+            gpass("supported", json!([]), json!([]), false),
+        ]);
+
+        let out = run(
+            &client,
+            &ok_reader(),
+            &test_mode(2),
+            &params("c", &["a.rs"]),
+            limits(),
+            50_000,
+        )
+        .await
+        .unwrap()
+        .verdict;
+        assert_eq!(out.passes, 2);
+        assert_eq!(out.verdict, GroundedVerdictKind::Supported);
+        assert!(out.reason.is_none());
+    }
+
     #[test]
     fn grounded_verdict_kind_maps_from_pass_verdict() {
         assert_eq!(
