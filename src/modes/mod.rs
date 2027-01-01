@@ -12,6 +12,7 @@ pub mod diverge;
 pub mod elicit;
 pub mod grounded_compute;
 pub mod grounded_verify;
+pub mod same_point;
 pub mod unstick;
 pub mod verify;
 

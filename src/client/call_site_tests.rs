@@ -37,6 +37,7 @@ fn full_registry() -> ModeRegistry {
     let mut registry = ModeRegistry::new();
     crate::modes::verify::register(&mut registry, 3).unwrap();
     crate::modes::claim_form::register(&mut registry).unwrap();
+    crate::modes::same_point::register(&mut registry).unwrap();
     crate::modes::unstick::register(&mut registry).unwrap();
     crate::modes::diverge::register(&mut registry, 3).unwrap();
     crate::modes::decide::register(&mut registry).unwrap();
@@ -141,6 +142,10 @@ fn call_site_ops() -> Vec<(String, CorrectiveMode)> {
             "verify claim narrowing (unrouted, borrows Verify's client)",
             crate::modes::claim_form::CLAIM_NARROW_ID,
         ),
+        (
+            "same point check (unrouted, borrows the client of the tool that asks)",
+            crate::modes::same_point::SAME_POINT_ID,
+        ),
     ] {
         ops.push((label.to_string(), registry.get(id).unwrap().clone()));
     }
@@ -148,12 +153,12 @@ fn call_site_ops() -> Vec<(String, CorrectiveMode)> {
 }
 
 /// The list itself is the coverage claim: 12 sites in `CallSite::ALL` order
-/// plus the unrouted consolidation judge, research claim merge, diverge repeat check and
-/// verify's two claim wording calls. If a 13th site is ever routed, this fails until its mode joins the list.
+/// plus the unrouted consolidation judge, research claim merge, diverge repeat check,
+/// verify's two claim wording calls and the same point check. If a 13th site is ever routed, this fails until its mode joins the list.
 #[test]
 fn the_op_list_covers_every_site_plus_the_unrouted_modes() {
     let ops = call_site_ops();
-    assert_eq!(ops.len(), CallSite::ALL.len() + 5);
+    assert_eq!(ops.len(), CallSite::ALL.len() + 6);
     for (index, site) in CallSite::ALL.iter().enumerate() {
         assert_eq!(ops[index].0, format!("CallSite::{site:?}"));
     }

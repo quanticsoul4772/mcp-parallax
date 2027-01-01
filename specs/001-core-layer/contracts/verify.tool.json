@@ -1,7 +1,7 @@
 {
-  "$comment": "MCP tool contract for `verify`. inputSchema/outputSchema are what the server advertises in its tool catalog. outputSchema is the AGGREGATED tool result; the per-pass model schema holds only `verdict` and `findings` (see data-model.md §3-4). The four claim wording fields come from separate calls that only the `verify` tool makes (data-model.md §4, amendment 2026-12-31). The sanitized (Anthropic-grammar) form is derived from this by the schema sanitizer at startup; the constraints below that the grammar cannot enforce (minimum/maximum on confidence, minLength on claim) are enforced by the local validator. Neither `claim` nor `context` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the two fields **combined**, since both reach the prompt (052, which applied the same rule to `diverge` and `check`; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
+  "$comment": "MCP tool contract for `verify`. inputSchema/outputSchema are what the server advertises in its tool catalog. outputSchema is the AGGREGATED tool result; the per-pass model schema holds only `verdict` and `findings` (see data-model.md §3-4). The four claim wording fields come from separate calls that only the `verify` tool makes (data-model.md §4, amendment 2026-12-31). So do `repeats_left_out` and `repeats_skipped`: when two or more passes each wrote a finding the others did not word identically, one more call names the findings that repeat an earlier one (`src/modes/same_point.rs`). The sanitized (Anthropic-grammar) form is derived from this by the schema sanitizer at startup; the constraints below that the grammar cannot enforce (minimum/maximum on confidence, minLength on claim) are enforced by the local validator. Neither `claim` nor `context` carries a `maxLength`: the size bound is `INPUT_MAX_CHARS`, a deployment setting, and a schema cannot state a number the operator chooses. It applies to the two fields **combined**, since both reach the prompt (052, which applied the same rule to `diverge` and `check`; before it, `context` was not bounded at all, so a request with a large context that this server previously accepted is now rejected).",
   "name": "verify",
-  "description": "Independently verify a claim. Runs multiple parallel verification passes that see only the claim and optional context - never the requester's stance or conversation. Returns a structured verdict: supported or refuted, specific concrete findings (every refutation names the exact error), and a confidence score derived from cross-pass agreement. Further model calls report claim_form (testable, absolute or cannot_fail) for how the claim is worded; when caution is set, report it with the verdict; claim_to_test, offered for a refuted absolute, is a proposal that is not verified. Passes judge from the claim, the context and the model's own training knowledge only, so for anything newer than that training (recent releases, versions, current status) pass the evidence as context; without it a true recent fact can be refuted with high confidence. Claim and context together are limited by INPUT_MAX_CHARS. Use when an assertion matters and being confidently wrong is costly.",
+  "description": "Independently verify a claim. Runs multiple parallel verification passes that see only the claim and optional context - never the requester's stance or conversation. Returns a structured verdict: supported or refuted, specific concrete findings (every refutation names the exact error), and a confidence score derived from cross-pass agreement. Findings that make one point in other words are listed once; repeats_left_out holds the dropped ones, and repeats_skipped says why they were not compared. Further model calls report claim_form (testable, absolute or cannot_fail) for how the claim is worded; when caution is set, report it with the verdict; claim_to_test, offered for a refuted absolute, is a proposal that is not verified. Passes judge from the claim, the context and the model's own training knowledge only, so for anything newer than that training (recent releases, versions, current status) pass the evidence as context; without it a true recent fact can be refuted with high confidence. Claim and context together are limited by INPUT_MAX_CHARS. Use when an assertion matters and being confidently wrong is costly.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -92,6 +92,20 @@
           "null"
         ],
         "description": "Which part of the wording check did not run or gave no answer, and why; null otherwise."
+      },
+      "repeats_left_out": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Findings dropped because they made the same point as one that is listed; omitted when none were."
+      },
+      "repeats_skipped": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Why findings were to be compared for such repeats and were not, so all are listed; omitted otherwise."
       }
     },
     "required": [

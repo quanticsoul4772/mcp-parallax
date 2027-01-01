@@ -37,9 +37,19 @@ is configured. Sibling of `verify`; distinct from `check`.
   "refused": ["..."],                // 055: glob matches refused as likely secrets; sorted, at most 50
   "refused_count": 0,                // 055: how many in all
   "evidence_reduced": false,         // 055: true when refused_count > 0
-  "evidence_note": ""                // 055: the notice, or empty
+  "evidence_note": "",               // 055: the notice, or empty
+  "repeats_left_out": ["..."],       // findings dropped as repeats; omitted when none
+  "repeats_skipped": "..."           // why they were not compared; omitted otherwise
 }
 ```
+
+When two or more majority-side passes each wrote a finding the others did not word
+identically, one more model call names the findings that make the same central point as an
+earlier one (`src/modes/same_point.rs`). The earliest of each group stays, word for word and
+in order; the server's tie note is not compared and stays last. No call is made for an
+engine-settled result. The call is not waited for past 50 s from the start of the tool call
+or 20 s in all, and is not made with under 5 s left. A failed, unusable or late comparison
+keeps every finding and sets `repeats_skipped`; it never fails the tool.
 
 ## Model-pass schema (constrained output, per pass — flat + closed)
 

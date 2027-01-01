@@ -8,7 +8,7 @@
 
 use crate::error::AppError;
 use crate::modes::verify::{self, VerdictKind, VerifyParams, VerifyRun};
-use crate::modes::{CorrectiveMode, ModeRegistry};
+use crate::modes::{same_point, CorrectiveMode, ModeRegistry};
 use crate::schema::validate;
 use crate::traits::client::ModelClient;
 use serde::de::DeserializeOwned;
@@ -27,8 +27,8 @@ pub const CLAIM_NARROW_ID: &str = "claim_narrow";
 const CALL_BUDGET: Duration = Duration::from_secs(50);
 /// The longest either call is waited for once the verdict is ready.
 const MAX_WAIT: Duration = Duration::from_secs(20);
-/// With less than this left, the narrowing call is not made.
-const MIN_TO_NARROW: Duration = Duration::from_secs(5);
+/// With less than this left, no further call is made.
+pub(super) const MIN_TO_CALL: Duration = Duration::from_secs(5);
 
 /// The form call gets the claim and context only.
 const FORM_PROMPT: &str = "\
@@ -154,16 +154,18 @@ pub fn register(registry: &mut ModeRegistry) -> Result<(), AppError> {
     )
 }
 
-/// [`verify::run`], with the claim's wording checked beside it.
+/// [`verify::run`], with the claim's wording checked beside it and findings
+/// that repeat one another listed once ([`same_point`]).
 ///
 /// # Errors
 ///
-/// Exactly those of [`verify::run`]: neither added call can fail the run.
+/// Exactly those of [`verify::run`]: no added call can fail the run.
 pub async fn run(
     client: &dyn ModelClient,
     mode: &CorrectiveMode,
     form_mode: &CorrectiveMode,
     narrow_mode: &CorrectiveMode,
+    repeats_mode: &CorrectiveMode,
     params: &VerifyParams,
     max_claim_chars: usize,
 ) -> Result<VerifyRun, AppError> {
@@ -172,7 +174,7 @@ pub async fn run(
     verify::check_input(params, max_claim_chars)?;
     super::resolve_passes(params.passes, mode.ensemble_k)?;
     let passes = verify::run(client, mode, params, max_claim_chars);
-    check_beside(client, form_mode, narrow_mode, params, passes).await
+    check_beside(client, form_mode, narrow_mode, repeats_mode, params, passes).await
 }
 
 /// Run `passes` with the form call beside them, then apply the rules.
@@ -180,6 +182,7 @@ async fn check_beside<P>(
     client: &dyn ModelClient,
     form_mode: &CorrectiveMode,
     narrow_mode: &CorrectiveMode,
+    repeats_mode: &CorrectiveMode,
     params: &VerifyParams,
     passes: P,
 ) -> Result<VerifyRun, AppError>
@@ -207,22 +210,56 @@ where
         let (input, output) = early.as_ref().map_or((0, 0), |(_, tokens)| *tokens);
         error.metered(input, output)
     })?;
+    // The comparison runs beside the rest of the wording check, so that
+    // neither is waited for after the other.
+    let by_pass = std::mem::take(&mut run.pass_findings);
+    let findings = run.verdict.findings.clone();
+    let repeats = same_point::drop_from_findings(
+        client,
+        repeats_mode,
+        &params.claim,
+        findings,
+        &by_pass,
+        started,
+    );
+    let wording = add_wording(client, narrow_mode, params, &mut run, early, form, started);
+    let (compared, ()) = futures::future::join(repeats, wording).await;
+    bill(&mut run, compared.tokens);
+    run.verdict.findings = compared.kept;
+    run.verdict.repeats_left_out = compared.left_out;
+    run.verdict.repeats_skipped = compared.skipped;
+    Ok(run)
+}
+
+/// Wait for the form call, narrow a refuted absolute, and write the wording
+/// fields. `early` is the form call's reply if it beat the passes.
+async fn add_wording<F>(
+    client: &dyn ModelClient,
+    narrow_mode: &CorrectiveMode,
+    params: &VerifyParams,
+    run: &mut VerifyRun,
+    mut early: Option<Reply<FormOut>>,
+    form_call: F,
+    started: Instant,
+) where
+    F: Future<Output = Reply<FormOut>> + Send,
+{
     // `timeout` polls the call before the clock, so a finished answer is
     // used even when no time is left.
     if early.is_none() {
-        early = timeout(time_left(started), form).await.ok();
+        early = timeout(time_left(started), form_call).await.ok();
     }
 
     let Some((answer, tokens)) = early else {
-        skip(&mut run, "form check: no answer in time".to_string());
-        return Ok(run);
+        skip(run, "form check: no answer in time".to_string());
+        return;
     };
-    bill(&mut run, tokens);
+    bill(run, tokens);
     let form = match answer {
         Ok(form) => form,
         Err(error) => {
-            skip(&mut run, format!("form check failed: {error}"));
-            return Ok(run);
+            skip(run, format!("form check failed: {error}"));
+            return;
         }
     };
 
@@ -230,21 +267,21 @@ where
     let mut narrower = None;
     if narrows(form.claim_form, refuted) {
         let wait = time_left(started);
-        if wait < MIN_TO_NARROW {
+        if wait < MIN_TO_CALL {
             skip(
-                &mut run,
+                run,
                 "narrowing call not made: under 5 s of the call's 50 s was left".to_string(),
             );
         } else {
             let prompt = narrow_prompt(narrow_mode, params, &run.verdict.findings);
             let call = ask::<NarrowOut>(client, narrow_mode, &prompt);
             match timeout(wait, call).await {
-                Err(_) => skip(&mut run, "narrowing call: no answer in time".to_string()),
+                Err(_) => skip(run, "narrowing call: no answer in time".to_string()),
                 Ok((answer, tokens)) => {
-                    bill(&mut run, tokens);
+                    bill(run, tokens);
                     match answer {
                         Ok(out) => narrower = offered(out, &params.claim),
-                        Err(error) => skip(&mut run, format!("narrowing call failed: {error}")),
+                        Err(error) => skip(run, format!("narrowing call failed: {error}")),
                     }
                 }
             }
@@ -254,11 +291,10 @@ where
     run.verdict.claim_form = Some(form.claim_form.as_str().to_string());
     run.verdict.caution = caution(form.claim_form, refuted, &form.reason, narrower.is_some());
     run.verdict.claim_to_test = narrower;
-    Ok(run)
 }
 
 /// How long a call may still be waited for.
-fn time_left(started: Instant) -> Duration {
+pub(super) fn time_left(started: Instant) -> Duration {
     CALL_BUDGET.saturating_sub(started.elapsed()).min(MAX_WAIT)
 }
 

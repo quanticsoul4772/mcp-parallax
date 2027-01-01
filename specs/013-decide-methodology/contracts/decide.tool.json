@@ -144,7 +144,7 @@
         "type": "number"
       },
       "deciding_factors": {
-        "description": "The factors either pass used; repeats, ignoring case, are dropped.",
+        "description": "The factors either pass used; repeats, ignoring case or in other words, are dropped.",
         "items": {
           "type": "string"
         },
@@ -213,6 +213,20 @@
       "runner_up": {
         "description": "The option with the second-highest average score.",
         "type": "string"
+      },
+      "repeats_left_out": {
+        "description": "Factors dropped because they made the same point as one that is listed, in other words; omitted when none were.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "repeats_skipped": {
+        "description": "Why factors were to be compared for such repeats and were not, so all are listed; omitted otherwise.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "runner_up_reason": {
         "description": "Why the runner-up lost (server-composed: margin + its rationale, from the order that favored the recommended option more).",

@@ -20,7 +20,9 @@ pub const VERIFY_DESCRIPTION: &str = "Independently verify a claim. Runs multipl
     verification passes that see only the claim and optional context - never the requester's \
     stance or conversation. Returns a structured verdict: supported or refuted, specific \
     concrete findings (every refutation names the exact error), and a confidence score derived \
-    from cross-pass agreement. Further model calls report claim_form (testable, absolute or \
+    from cross-pass agreement. Findings that make one point in other words are listed once; \
+    repeats_left_out holds the dropped ones, and repeats_skipped says why they were not \
+    compared. Further model calls report claim_form (testable, absolute or \
     cannot_fail) for how the claim is worded; when caution is set, report it with the verdict; \
     claim_to_test, offered for a refuted absolute, is a proposal that is not verified. \
     Passes judge from the claim, the context and the model's own \
@@ -181,6 +183,14 @@ pub struct Verdict {
     /// Which part of the wording check did not run or gave no answer, and
     /// why; null otherwise.
     pub claim_check_skipped: Option<String>,
+    /// Findings dropped because they made the same point as one that is
+    /// listed; omitted when none were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeats_left_out: Vec<String>,
+    /// Why findings were to be compared for such repeats and were not, so all
+    /// are listed; omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeats_skipped: Option<String>,
 }
 
 /// One completed pass reduced to what aggregation needs: verdict, findings, and
@@ -198,6 +208,8 @@ pub struct VerifyRun {
     pub input_tokens: u64,
     /// Output tokens summed across completed passes.
     pub output_tokens: u64,
+    /// The findings each majority-side pass wrote, one list per pass.
+    pub(crate) pass_findings: Vec<Vec<String>>,
 }
 
 /// Register the verify mode (boot-time; enforces flat+closed).
@@ -360,12 +372,15 @@ pub(crate) fn aggregate_core(
         VerdictKind::Supported
     };
 
+    let pass_findings: Vec<Vec<String>> = completed
+        .iter()
+        .filter(|p| p.0 == verdict)
+        .map(|p| p.1.clone())
+        .collect();
     let mut findings: Vec<String> = Vec::new();
-    for pass in completed.iter().filter(|p| p.0 == verdict) {
-        for finding in &pass.1 {
-            if !finding.trim().is_empty() && !findings.contains(finding) {
-                findings.push(finding.clone());
-            }
+    for finding in pass_findings.iter().flatten() {
+        if !finding.trim().is_empty() && !findings.contains(finding) {
+            findings.push(finding.clone());
         }
     }
     if tie {
@@ -392,9 +407,13 @@ pub(crate) fn aggregate_core(
             caution: None,
             claim_to_test: None,
             claim_check_skipped: None,
+            // Filled where a tool compares the findings (`same_point`).
+            repeats_left_out: Vec::new(),
+            repeats_skipped: None,
         },
         input_tokens,
         output_tokens,
+        pass_findings,
     })
 }
 

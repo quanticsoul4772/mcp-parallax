@@ -64,6 +64,7 @@ impl ModelClient for Timed {
 async fn timed(client: &Timed, passes_after: u64, verdict: VerdictKind) -> (VerifyRun, u64) {
     let mut registry = ModeRegistry::new();
     register(&mut registry).unwrap();
+    same_point::register(&mut registry).unwrap();
     let params = VerifyParams {
         claim: "A claim.".to_string(),
         context: None,
@@ -79,6 +80,7 @@ async fn timed(client: &Timed, passes_after: u64, verdict: VerdictKind) -> (Veri
         client,
         registry.get(CLAIM_FORM_ID).unwrap(),
         registry.get(CLAIM_NARROW_ID).unwrap(),
+        registry.get(same_point::SAME_POINT_ID).unwrap(),
         &params,
         passes,
     )
@@ -123,6 +125,7 @@ async fn the_narrowing_call_gets_what_is_left_and_is_skipped_under_5_s() {
         (1, 30, 2, false, 21),
         (40, 15, 2, false, 50),
         (44, 3, 2, true, 47),
+        (45, 3, 2, true, 48),
         (46, 0, 1, false, 46),
     ] {
         let client = Timed::new(0, "absolute", narrow_after);
@@ -209,6 +212,7 @@ async fn failed_passes_keep_the_tokens_of_a_finished_form_call() {
     let client = Timed::new(0, "testable", 0);
     let mut registry = ModeRegistry::new();
     register(&mut registry).unwrap();
+    same_point::register(&mut registry).unwrap();
     let params = VerifyParams {
         claim: "A claim.".to_string(),
         context: None,
@@ -223,6 +227,7 @@ async fn failed_passes_keep_the_tokens_of_a_finished_form_call() {
         &client,
         registry.get(CLAIM_FORM_ID).unwrap(),
         registry.get(CLAIM_NARROW_ID).unwrap(),
+        registry.get(same_point::SAME_POINT_ID).unwrap(),
         &params,
         passes,
     )

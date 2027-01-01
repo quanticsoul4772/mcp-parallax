@@ -30,6 +30,7 @@ use crate::modes::elicit::{self, ElicitParams, ElicitResult, ELICIT_ID};
 use crate::modes::grounded_verify::{
     self, GroundedDeps, GroundedVerdict, GroundedVerifyParams, GROUNDED_VERIFY_ID,
 };
+use crate::modes::same_point;
 use crate::modes::unstick::{self, NextStep, UnstickParams, UNSTICK_ID};
 use crate::modes::verify::{self, Verdict, VerifyParams, VERIFY_ID};
 use crate::modes::ModeRegistry;
@@ -317,6 +318,7 @@ impl Parallax {
         let mut registry = ModeRegistry::new();
         verify::register(&mut registry, config.verify_ensemble_k)?;
         claim_form::register(&mut registry)?;
+        same_point::register(&mut registry)?;
         unstick::register(&mut registry)?;
         diverge::register(&mut registry, config.diverge_ensemble_k)?;
         decide::register(&mut registry)?;
@@ -476,6 +478,7 @@ impl Parallax {
                     model_client: pool.for_site(CallSite::GroundedVerify),
                     reader: Arc::new(reader),
                     mode: mode(GROUNDED_VERIFY_ID)?,
+                    repeats_mode: mode(same_point::SAME_POINT_ID)?,
                     limits: crate::grounded::AssemblyLimits {
                         max_bytes: config.grounded_verify_max_bytes,
                         max_locators: config.grounded_verify_max_locators,
@@ -688,7 +691,9 @@ impl Parallax {
         that see only the claim and optional context - never the requester's stance or \
         conversation. Returns a structured verdict: supported or refuted, specific concrete \
         findings (every refutation names the exact error), and a confidence score derived from \
-        cross-pass agreement. Further model calls report claim_form (testable, absolute or \
+        cross-pass agreement. Findings that make one point in other words are listed once; \
+        repeats_left_out holds the dropped ones, and repeats_skipped says why they were not \
+        compared. Further model calls report claim_form (testable, absolute or \
         cannot_fail) for how the claim is worded; when caution is set, report it with the \
         verdict; claim_to_test, offered for a refuted absolute, is a proposal that is not \
         verified. Passes judge from the claim, the context and the model's own \
@@ -769,7 +774,9 @@ impl Parallax {
         removed. Report the lead and the spread in points alongside the recommendation, and say when \
         the lead is small or the order changed the winner. `missing_options` names unlisted options \
         that might beat every listed one; report it with the recommendation and, if one matters, call \
-        again with it listed. The choice is \
+        again with it listed. deciding_factors that make one point in other words are listed once; \
+        repeats_left_out holds the dropped ones, and repeats_skipped says why they were not \
+        compared. The choice is \
         computed from the scores, not asserted - never a menu handed back, never a hidden gut pick. \
         To judge whether a claim is true use verify; for one next step when you are looping use \
         unstick; for a computable comparison use check."
@@ -934,7 +941,9 @@ impl Parallax {
         mark them as secrets (for example .env, key files and credential files) are refused. An \
         exact path to one fails the call. A glob leaves them out, lists them under refused and \
         sets evidence_reduced; if every match is refused the call fails. A supported verdict \
-        lists not_checked, what it did not establish: report it with the verdict. Use when a claim \
+        lists not_checked, what it did not establish: report it with the verdict. Findings that \
+        make one point in other words are listed once; repeats_left_out holds the dropped ones, \
+        and repeats_skipped says why they were not compared. Use when a claim \
         must be checked against source you should not be trusted to summarize."
     )]
     pub async fn grounded_verify(
