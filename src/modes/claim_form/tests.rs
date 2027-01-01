@@ -125,6 +125,7 @@ async fn the_narrowing_call_gets_what_is_left_and_is_skipped_under_5_s() {
         (1, 30, 2, false, 21),
         (40, 15, 2, false, 50),
         (44, 3, 2, true, 47),
+        (45, 3, 2, true, 48),
         (46, 0, 1, false, 46),
     ] {
         let client = Timed::new(0, "absolute", narrow_after);

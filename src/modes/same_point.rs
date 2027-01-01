@@ -313,6 +313,7 @@ mod tests {
     async fn an_unusable_reply_keeps_every_entry_and_its_tokens() {
         for reply in [
             json!(["E9=E1"]),
+            json!(["E5=E1"]),
             json!(["E0=E1"]),
             json!(["E2=E2"]),
             json!(["E2"]),
