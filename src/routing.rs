@@ -55,8 +55,10 @@ pub const EFFORT_PREFIX: &str = "PARALLAX_EFFORT_";
 /// the request body is byte-identical to before this feature. The provider's
 /// own default is `high`, so unset and `High` behave the same, but only unset
 /// is provably unchanged on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, schemars::JsonSchema)]
-// rename_all kept for schemars: the published schema names variants lowercase.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, schemars::JsonSchema,
+)]
+// rename_all: the published schema and the serialized form are lowercase.
 // Deserialization itself is the manual impl below (case-insensitive, trim).
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)] // flat + closed: no $ref/$defs in a tool input schema

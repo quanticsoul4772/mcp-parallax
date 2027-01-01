@@ -159,7 +159,7 @@ const PROMPT_TEMPLATE: &str = "You are an independent verifier. Judge the claim 
     Source evidence (verbatim):\n<<evidence>>\n";
 
 /// Tool input: the claim plus the locators to read.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct GroundedVerifyParams {
     /// The claim to verify, stated neutrally — the only caller prose the passes
     /// ever see.

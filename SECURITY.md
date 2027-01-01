@@ -19,6 +19,18 @@ sessions, so its security posture is part of its design:
 - **Redaction**: text sent to Voyage and to TypeSafe is redacted first
   (secret-shaped environment values, common password, token and key forms, and
   long random-looking strings). It is pattern matching, not a guarantee.
+- **Call text is stored by default**: the arguments and the result (or error)
+  of each `verify`, `unstick`, `diverge`, `decide`, `elicit`,
+  `grounded_verify`, `check` and `research` call are kept in the
+  `invocation_texts` table of the local database (`DATABASE_PATH`). They are
+  redacted first, by the same pattern matching, so a secret in an unusual form
+  can be stored; if redaction fails, nothing is stored. A result can quote
+  file or web text, such as what `grounded_verify` read. Each field is cut at
+  64,000 characters. Rows older than 30 days are deleted when a server opens
+  the database; deleted bytes can stay in the file until SQLite reuses the
+  space. The database is not encrypted. The text is never exported to
+  telemetry, sent to another service or logged. Set
+  `PARALLAX_RECORD_CONTENT=off` to store none.
 - **No page fetches**: research gets search results and page text from Exa;
   Parallax requests no source page itself, and the removed
   `FETCH_ALLOW_PRIVATE` and `FETCH_TIMEOUT_MS` stop startup if set.

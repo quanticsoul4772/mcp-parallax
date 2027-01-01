@@ -94,6 +94,23 @@ Table `invocation_records` (SQLite, created by idempotent startup migration):
 | `outcome` | TEXT | one of the Outcome taxonomy values (below) |
 | `created_at` | TEXT | RFC 3339, via `TimeProvider` |
 
+Table `invocation_texts` holds what a call was asked and answered, beside its
+record, for `verify`, `unstick`, `diverge`, `decide`, `elicit`,
+`grounded_verify`, `check` and `research` only (none under
+`PARALLAX_RECORD_CONTENT=off`):
+
+| Column | Type | Notes |
+|---|---|---|
+| `invocation_id` | TEXT PK | the `id` of the `invocation_records` row |
+| `tool` | TEXT | tool name |
+| `created_at` | TEXT | RFC 3339, the record's |
+| `arguments` | TEXT | tool arguments as JSON, redacted, at most 64,000 characters |
+| `result` | TEXT | structured result, or `{"error": ...}` with the caller's message, as JSON, redacted, at most 64,000 characters |
+
+A cut field ends in a mark and is then not valid JSON. If redaction fails there
+is no row. A failed write is logged and does not fail the call. Rows older than
+30 days are deleted when the database is opened. The text is not exported.
+
 **Invariant** (FR-010 / SC-007): exactly one row per invocation, written on
 every exit path — success and each failure class. Enforced by writing the record
 in a single exit point that all paths funnel through.

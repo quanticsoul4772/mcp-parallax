@@ -143,7 +143,7 @@ const LENSES: &[Lens] = &[
 ];
 
 /// Tool input: the problem the caller is anchored on, plus optional neutral context.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct DivergeParams {
     /// The framing the caller is anchored on, stated neutrally.
     pub problem: String,

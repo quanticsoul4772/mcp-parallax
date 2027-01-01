@@ -684,6 +684,10 @@ pub struct Config {
     pub grounded_verify_max_locators: usize,
     /// Path to the SQLite database file. `DATABASE_PATH`, default `./data/parallax.db`.
     pub database_path: String,
+    /// Whether each reasoning call's arguments and result are kept, redacted,
+    /// in the database. `PARALLAX_RECORD_CONTENT` = `on` | `off`, default
+    /// `on`.
+    pub record_content: bool,
     /// Log-level filter. `LOG_LEVEL`, default `info`.
     pub log_level: String,
     /// Per-request timeout in milliseconds. `REQUEST_TIMEOUT_MS`, default
@@ -833,6 +837,9 @@ impl Config {
         )?;
         let database_path =
             std::env::var("DATABASE_PATH").unwrap_or_else(|_| "./data/parallax.db".to_string());
+        let record_content_raw =
+            std::env::var("PARALLAX_RECORD_CONTENT").unwrap_or_else(|_| "on".to_string());
+        let record_content = parse_record_content(&record_content_raw)?;
         let log_level =
             std::env::var("LOG_LEVEL").unwrap_or_else(|_| DEFAULT_LOG_LEVEL.to_string());
         // 018 D7 step 3: raised with the output budget. A ceiling four times
@@ -923,6 +930,7 @@ impl Config {
             grounded_verify_max_bytes,
             grounded_verify_max_locators,
             database_path,
+            record_content,
             log_level,
             request_timeout_ms,
             max_retries,
@@ -1108,6 +1116,15 @@ fn validate_exa_max_age_hours(hours: i32) -> Result<i32, ConfigError> {
     }
 }
 
+/// `PARALLAX_RECORD_CONTENT` is `on` or `off`; anything else is an error.
+fn parse_record_content(raw: &str) -> Result<bool, ConfigError> {
+    match raw {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(ConfigError::Invalid("PARALLAX_RECORD_CONTENT")),
+    }
+}
+
 /// Parse `CHECKPOINT_GATE_PATTERNS`: comma-separated, trimmed, all entries
 /// non-empty. Unset → empty (built-ins only). A present-but-malformed value
 /// (an empty entry) is an error, never a silent skip.
@@ -1182,6 +1199,7 @@ pub(crate) fn test_config() -> Config {
         grounded_verify_max_bytes: DEFAULT_GROUNDED_VERIFY_MAX_BYTES,
         grounded_verify_max_locators: DEFAULT_GROUNDED_VERIFY_MAX_LOCATORS,
         database_path: ":memory:".into(),
+        record_content: true,
         log_level: DEFAULT_LOG_LEVEL.into(),
         request_timeout_ms: 2_000,
         max_retries: 2,
@@ -1465,6 +1483,19 @@ mod tests {
             backend_default(Backend::OpenAiCompat, "a", "o", "c"),
             ("o", DefaultVar::OpenAiModel)
         );
+    }
+
+    #[test]
+    fn record_content_takes_on_or_off_and_refuses_anything_else() {
+        assert!(parse_record_content("on").unwrap());
+        assert!(!parse_record_content("off").unwrap());
+        for value in ["", "true", "ON", "0", " off"] {
+            let err = parse_record_content(value).unwrap_err();
+            assert!(
+                err.to_string().contains("PARALLAX_RECORD_CONTENT"),
+                "{value}: {err}"
+            );
+        }
     }
 
     /// 060 T005: `CLAUDE_CLI_CONCURRENCY` loads in 1..=32; anything outside is

@@ -80,7 +80,7 @@ pub enum SignalLevel {
 }
 
 /// Tool input: the task plus optional neutral context.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct ElicitParams {
     /// What the caller is about to do, stated neutrally.
     pub task: String,

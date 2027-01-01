@@ -106,7 +106,7 @@ const LENSES: &[Lens] = &[
 ];
 
 /// Tool input (data-model.md §2).
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct VerifyParams {
     /// The claim to verify, stated neutrally.
     #[schemars(length(min = 1))]

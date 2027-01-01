@@ -46,7 +46,7 @@ const PROMPT_TEMPLATE: &str = "You are an external unsticker. A worker is stuck 
     Already tried:\n<<tried>>\n";
 
 /// Tool input (data-model.md §2).
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct UnstickParams {
     /// What you are ultimately trying to accomplish. Arg-drop fallback: if your client cannot reliably
     /// serialize `blocked` (it arrives missing), append it here as `||BLOCKED|| <the blocker>` — the

@@ -13,6 +13,14 @@ arc.
 
 ### Added
 
+* **What each reasoning call was asked and answered is now kept, by default** — the arguments and the result (or error)
+  of every `verify`, `unstick`, `diverge`, `decide`, `elicit`, `grounded_verify`, `check` and `research` call are stored
+  in a new `invocation_texts` table of the local database (`DATABASE_PATH`, `./data/parallax.db` unless set), so that an
+  answer can be checked later. Both are redacted first (nothing is stored if redaction fails), each is cut at 64,000
+  characters, and rows older than 30 days are deleted when the server starts. The text is not exported to telemetry,
+  sent to any service or logged. Checkpoint and memory tools are not included. Set `PARALLAX_RECORD_CONTENT=off` to keep
+  none; rows already kept stay until they expire.
+
 * **`verify`, `grounded_verify` and `decide` list a point once** — each pass writes its findings or deciding factors in
   its own words, so one point came back about once per pass. One more model call now names the entries that make the
   same central point as an earlier one; the earliest stays, word for word, and the dropped ones are returned in a new

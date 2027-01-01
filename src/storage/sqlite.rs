@@ -10,6 +10,7 @@ use crate::error::{AppError, Outcome};
 use crate::memory::consolidate::{ConsolidationAction, ConsolidationRecord};
 use crate::memory::push::PushRecord;
 use crate::memory::{Kind, Memory, Status, Trust};
+use crate::storage::invocation_texts::InvocationText;
 use crate::telemetry::{InvocationRecord, ModelUsage};
 use crate::traits::storage::Storage;
 use chrono::{DateTime, Utc};
@@ -80,6 +81,13 @@ CREATE TABLE IF NOT EXISTS push_records (
     input_tokens INTEGER NOT NULL,
     created_at   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS invocation_texts (
+    invocation_id TEXT PRIMARY KEY,
+    tool          TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    arguments     TEXT NOT NULL,
+    result        TEXT NOT NULL
+);
 ";
 
 /// SQLite-backed [`Storage`].
@@ -146,6 +154,11 @@ impl SqliteStorage {
             .execute(&pool)
             .await
             .map_err(|e| AppError::Storage(format!("jev_claim_reverts migration failed: {e}")))?;
+        // Retention: a failed cleanup (another process holding the database)
+        // must not stop the server; the next start tries again.
+        if let Err(e) = super::invocation_texts::purge_expired(&pool, Utc::now()).await {
+            tracing::warn!(error = %e, "expired call texts not deleted");
+        }
 
         Ok(Self { pool })
     }
@@ -1124,6 +1137,10 @@ impl Storage for SqliteStorage {
                 .map_err(|e| AppError::Storage(format!("reinforcement update failed: {e}")))?;
         }
         Ok(())
+    }
+
+    async fn record_call_text(&self, text: &InvocationText) -> Result<(), AppError> {
+        super::invocation_texts::insert(&self.pool, text).await
     }
 
     async fn record_invocation(&self, record: &InvocationRecord) -> Result<(), AppError> {
