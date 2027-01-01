@@ -34,7 +34,10 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
             /usr/local/share/boost "$AGENT_TOOLSDIRECTORY"
+      # Install the rust-toolchain.toml components now: added by the first cargo call, rustup can fail on cargo-clippy.
       - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: clippy, rustfmt, llvm-tools-preview, rust-analyzer
       - name: Prebuilt Z3
         run: |
           python3 -m venv "$RUNNER_TEMP/z3"
