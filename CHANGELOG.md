@@ -13,6 +13,14 @@ arc.
 
 ### Added
 
+* **`decide` says which facts its answer rests on, and when the ranking is not stable** — each of its two passes now
+  also returns four lists, with no extra model call: `relies_on_asserted` and `relies_on_shown` (the input's statements,
+  word for word, that the scores depend on, without and with something in the input to show them), `slant` (ways the
+  input pushes toward or against an option) and `missing_facts` (facts not given that could change the winner). They are
+  always in the result, empty when there is nothing to name; a badly filled list is read as empty. A new `caution` field,
+  written by the server and omitted when there is nothing to say, says when the order changed the winner, the lead is
+  under 10 points or within the top two spreads, or the first, third or fourth list is not empty. `decide` still cannot
+  check facts, and no score, winner or confidence changes. Not yet measured on a live model.
 * **Text that hooks add to a `claude_cli` call is said to be outside the request, and reported** — the computer's
   managed hooks run inside every `claude -p` call, and what they add reaches the model beside Parallax's prompt. The
   system prompt now says such text is not part of the request, is not evidence about it and must not change or appear in

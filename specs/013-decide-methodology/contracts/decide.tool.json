@@ -1,5 +1,5 @@
 {
-  "$comment": "MCP tool contract for `decide`. inputSchema/outputSchema are what the server advertises in its tool catalog. Scored over 2 to 10 options in two passes, one with the options as listed and one reversed (2026-12-30); the server averages each option's two scores, argmax-picks the winner and derives confidence from the averaged margin. The model never asserts the choice. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately.",
+  "$comment": "MCP tool contract for `decide`. inputSchema/outputSchema are what the server advertises in its tool catalog. Scored over 2 to 10 options in two passes, one with the options as listed and one reversed (2026-12-30); the server averages each option's two scores, argmax-picks the winner and derives confidence from the averaged margin. The model never asserts the choice. Since 2027-01-01 the result also lists the input's statements the scores rest on, its slant and the facts it does not give, and carries a server-written caution. BASELINE, captured from the derived schemas at 038 rather than authored ahead of the code - this tool shipped without a contract, so there is no earlier statement of intent to restore. Its value starts now: any change to the Rust types fails the contract test until this file is updated deliberately.",
   "name": "decide",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -138,6 +138,13 @@
         },
         "type": "array"
       },
+      "caution": {
+        "description": "Why the recommendation should not be taken as it stands, to be told to the person with it; omitted when there is nothing to say.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "confidence": {
         "description": "The top-two gap between the averaged scores rescaled to [0.5, 1.0] (0.5 + gap / 200). The spread is not included, and an identical call can score differently.",
         "format": "double",
@@ -202,6 +209,34 @@
         },
         "type": "array"
       },
+      "relies_on_asserted": {
+        "description": "Statements from the input, as the passes copied them, that the scores depend on and the input gives nothing to show are true. At most six; they are not checked.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "relies_on_shown": {
+        "description": "Statements the scores depend on for which the input itself gives a source, a number with where it came from, or an observation. At most six; they are not checked.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "slant": {
+        "description": "Ways the input pushes toward or against an option without showing why, at most three.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "missing_facts": {
+        "description": "Facts the input does not give that could put a different option on top, at most three.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "order_changed_winner": {
         "description": "True when the recommended option did not have the highest score, or a tie for it, in both orders.",
         "type": "boolean"
@@ -245,6 +280,10 @@
       "methodology_reversed",
       "deciding_factors",
       "missing_options",
+      "relies_on_asserted",
+      "relies_on_shown",
+      "slant",
+      "missing_facts",
       "assessments"
     ],
     "title": "DecideResult",
