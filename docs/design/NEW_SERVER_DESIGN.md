@@ -333,6 +333,22 @@ diversity critical ([multiagent debate](https://www.emergentmind.com/papers/2305
 > The narrowing call also gives the form of its own proposal, and only a
 > `testable` one is offered. That is the same model's label of its own proposal,
 > so an absolute can still get through.
+>
+> **2027-01-01 amendment (facts behind a `decide` result).** Two real results
+> reversed once the facts the calling agent had put in `context` were corrected:
+> one rested on a bare "cannot be specified", the other on an overstated claim
+> and a false one. `decide` cannot check facts. Its two passes now also name the
+> input's statements the scores depend on (split by whether the input shows
+> them), the slant in the input and the facts it does not give, and the server
+> writes a `caution` from those lists and from an unstable ranking. No model call
+> is added.
+>
+> It is **advice**. The lists are the scoring model's own report, not a check:
+> "shown" means only that the input gives a source, number or observation, not
+> that it is right. No score, winner or confidence changes. The 10-point lead in
+> the caution is a choice, not a measured threshold; the 2026-11 sample saw
+> winners reverse at much larger leads, so no caution does not mean a stable
+> ranking. Whether a real model names the right statements is not yet measured.
 
 ---
 

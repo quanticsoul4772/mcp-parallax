@@ -23,13 +23,18 @@ recommendation with its scored rationale. No verdict, no gate.
 ```json
 {
   "type": "object", "additionalProperties": false,
-  "required": ["methodology", "option_scores", "option_rationales", "deciding_factors", "missing_options"],
+  "required": ["methodology", "option_scores", "option_rationales", "deciding_factors", "missing_options",
+               "relies_on_asserted", "relies_on_shown", "slant", "missing_facts"],
   "properties": {
     "methodology": { "type": "string", "enum": ["weigh", "causal", "probabilistic"] },
     "option_scores": { "type": "array", "items": { "type": "integer" } },
     "option_rationales": { "type": "array", "items": { "type": "string" } },
     "deciding_factors": { "type": "array", "items": { "type": "string" } },
-    "missing_options": { "type": "array", "items": { "type": "string" } }
+    "missing_options": { "type": "array", "items": { "type": "string" } },
+    "relies_on_asserted": { "type": "array", "items": { "type": "string" } },
+    "relies_on_shown": { "type": "array", "items": { "type": "string" } },
+    "slant": { "type": "array", "items": { "type": "string" } },
+    "missing_facts": { "type": "array", "items": { "type": "string" } }
   }
 }
 ```
@@ -39,6 +44,14 @@ array of objects is illegal under the flat-schema gate). The server validates
 `option_scores.len() == option_rationales.len() == options.len()` **and every score within
 0–100**; a mismatch or out-of-range score is a failed pass (loud, never clamped). The
 model **does not** name the winner — it only scores.
+
+The four last lists are about the input's facts (2027-01-01). The prompt asks each pass to
+copy word for word the statements the scores depend on, as `relies_on_shown` when the input
+itself gives a source, a sourced number or an observation for one and `relies_on_asserted`
+otherwise (at most three each); to name up to three ways the input is slanted (`slant`) and
+up to three missing facts that could change the winner (`missing_facts`). They change no
+score. They are advice: a list that is absent or not an array, and an entry that is not a
+string, are read as empty, with no retry and no error.
 
 ## Tool output (server-assembled)
 
@@ -51,6 +64,11 @@ model **does not** name the winner — it only scores.
   "methodology": "weigh",
   "deciding_factors": ["cost", "time-to-value", "reversibility"],
   "missing_options": [],            // always present; at most 3 unlisted options
+  "relies_on_asserted": ["..."],    // always present; at most 6
+  "relies_on_shown": ["..."],       // always present; at most 6
+  "slant": [],                      // always present; at most 3
+  "missing_facts": [],              // always present; at most 3
+  "caution": "...",                 // server-written; omitted when there is nothing to say
   "repeats_left_out": ["..."],      // factors dropped as repeats; omitted when none
   "repeats_skipped": "...",         // why they were not compared; omitted otherwise
   "assessments": [
@@ -67,6 +85,28 @@ model **does not** name the winner — it only scores.
   order first; entries are trimmed, blanks, case-insensitive repeats and listed options are
   dropped, and at most 3 are kept. It changes no score, winner, confidence, spread or
   `order_changed_winner`.
+- `relies_on_asserted`, `relies_on_shown`, `slant`, `missing_facts`: both passes' lists,
+  merged in turn, listed order first; entries are trimmed and blanks dropped. Two entries are
+  the same statement when they match after removing surrounding quote marks and a trailing
+  full stop, ignoring case; the first seen is kept as written. A statement that either pass
+  put in `relies_on_asserted` is not listed in `relies_on_shown`. The first two keep at most
+  6 each, the last two at most 3 each. `decide` does not check any of them. They change no
+  score, winner, confidence, spread or `order_changed_winner`.
+- `caution`: the sentences that apply, in this order, joined by a space; the field is omitted
+  when none does. `relies_on_shown` alone causes none.
+  1. The ranking is not stable when `order_changed_winner` is true, the averaged lead is under
+     10 points, or the lead is not larger than the bigger of the top's and runner-up's
+     `spread`. If the order changed the winner: "The ranking is not stable: listing the options
+     in the other order put a different option on top." Otherwise: "The ranking is not stable:
+     the lead is {lead} points and the top two scores moved by up to {spread} points between
+     the two orders."
+  2. `relies_on_asserted` not empty: "The scores rest on statements the input asserts without
+     showing them (relies_on_asserted): check them first."
+  3. `slant` not empty: "The input pushes toward or against an option (slant): reword it
+     neutrally and call again."
+  4. `missing_facts` not empty: "Facts that were not given could change the winner
+     (missing_facts)."
+  5. After any of the above: "Tell the person this with the recommendation."
 - `deciding_factors`: the listed order's factors followed by the reversed order's, exact
   repeats (ignoring case) dropped first. When both orders wrote a factor the other did not,
   one more model call names the factors that make the same central point as an earlier one
@@ -84,6 +124,9 @@ model **does not** name the winner — it only scores.
 > explicit decision methodology (weigh named criteria, trace what each option causes, or
 > reason under uncertainty), scores every option, and returns the recommended option, the
 > runner-up and why it lost, the deciding factors, the methodology used, and a confidence.
+> You must report `caution`, when present, with the recommendation. decide cannot check facts:
+> `relies_on_asserted` and `relies_on_shown` quote the input's statements the scores rest on,
+> `slant` names wording that pushes an option, and `missing_facts` what was not given.
 > Confidence restates this run's top-two score gap (0.5 + gap / 200). Scores come from one
 > pass: an identical call can give different scores and a different winner (seen on one
 > input with leads of 38 points one way and 33 the other), and the winner has changed when

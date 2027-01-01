@@ -790,7 +790,10 @@ impl Parallax {
         reasoning shown. Applies an explicit decision methodology (weigh named criteria, trace what \
         each option causes, or reason under uncertainty), scores every option, and returns the \
         recommended option, the runner-up and why it lost, the deciding factors, the methodology \
-        used, and a confidence. Every option is scored twice, once with the options as listed and once \
+        used, and a confidence. You must report `caution`, when present, with the recommendation. \
+        decide cannot check facts: `relies_on_asserted` and `relies_on_shown` quote the input's \
+        statements the scores rest on, `slant` names wording that pushes an option, and \
+        `missing_facts` what was not given. Every option is scored twice, once with the options as listed and once \
         reversed; its score is the average, and its spread is the difference in points. \
         `order_changed_winner` is true when the recommended option was not on top in both orders. \
         Confidence restates the top-two gap between the averages (0.5 + gap / 200) and does not \
